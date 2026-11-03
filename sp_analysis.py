@@ -178,12 +178,17 @@ def build_index(file_bytes, total_pages, progress_cb=None, only_pages=None,
     so one unreadable title block doesn't cost the other seven.
 
     only_pages lets you re-run just the ones that failed instead of all of them.
-    Returns (index, failures) where failures is a list of page numbers.
+    Returns (index, failures, diagnosis) -- diagnosis is None on success, or a
+    dict {"kind", "message"} explaining WHY sheets couldn't be read. Previously
+    the reason was swallowed, so a rate limit and an unreadable title block were
+    indistinguishable from the UI.
     """
     index = dict(existing or {})
     pages = list(only_pages) if only_pages else list(range(1, total_pages + 1))
     failures = []
     done = 0
+    last_error = None
+    fatal_kind = None
 
     def record(page, text):
         cleaned = str(text or "").strip().replace("\n", " ")
@@ -216,11 +221,20 @@ def build_index(file_bytes, total_pages, progress_cb=None, only_pages=None,
                 progress_cb(done, len(pages))
             continue
 
-        got = ai.generate_json(
+        got, err = ai.generate_json(
             payload,
             "You are a meticulous document archivist. Output only the requested JSON.",
-            temperature=0.1, default=None,
+            temperature=0.1, default=None, with_error=True,
         )
+        if err is not None:
+            last_error = err
+            kind = ai.classify_error(err)
+            # Firing 8 more individual calls into an auth/quota/model wall just
+            # burns quota and guarantees the same failure. Stop immediately.
+            if kind in ("auth", "quota", "model"):
+                fatal_kind = kind
+                failures.extend(p for p in batch if p not in failures)
+                break
         if isinstance(got, dict):
             for v in got.values():
                 if isinstance(v, list):
@@ -257,8 +271,17 @@ def build_index(file_bytes, total_pages, progress_cb=None, only_pages=None,
                 )
                 if not record(page, res):
                     failures.append(page)
-            except Exception:
+            except Exception as e:
+                last_error = e
+                kind = ai.classify_error(e)
                 failures.append(page)
+                if kind in ("auth", "quota", "model"):
+                    fatal_kind = kind
+                    break
+
+        if fatal_kind:
+            failures.extend(p for p in batch if p not in failures and p not in resolved)
+            break
 
         done += len(batch)
         if progress_cb:
@@ -268,7 +291,28 @@ def build_index(file_bytes, total_pages, progress_cb=None, only_pages=None,
     for page in pages:
         index.setdefault(str(page), f"Page {page}")
 
-    return index, failures
+    diagnosis = None
+    if failures:
+        if fatal_kind:
+            diagnosis = {"kind": fatal_kind,
+                         "message": ai.explain_error(fatal_kind, last_error),
+                         "stopped_early": True}
+        elif last_error is not None:
+            kind = ai.classify_error(last_error)
+            diagnosis = {"kind": kind,
+                         "message": ai.explain_error(kind, last_error),
+                         "stopped_early": False}
+        else:
+            # No API error at all -- the model read the sheets and found no
+            # legible title block. A genuinely different problem.
+            diagnosis = {"kind": "unreadable",
+                         "message": "The API worked, but no sheet number/title could be "
+                                    "read on these pages. Common on scanned sets, "
+                                    "rotated sheets, or non-drawing pages (covers, "
+                                    "photos, specs). Name them manually below.",
+                         "stopped_early": False}
+
+    return index, failures, diagnosis
 
 
 def unnamed_pages(index):

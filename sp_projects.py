@@ -73,15 +73,33 @@ def get_project(pid):
 
 
 def update_project(pid, **fields):
+    """Returns where it landed: "cloud", "session", or "lost".
+
+    "lost" is the dangerous one and used to be invisible: Firebase is
+    connected, the write fails, and the project isn't in the local store
+    either (because it was loaded FROM Firestore) -- so the change survives
+    only until the tab closes. For a drawing index that costs ~100 AI calls to
+    rebuild, that silence is expensive.
+    """
     fields["updated"] = datetime.now().isoformat()
+    status = "cloud"
     if not firebase.doc_set(COL_PROJECTS, pid, fields):
         store = _local_store()
         if pid in store:
             store[pid].update(fields)
-    # keep the in-session copy hot so the UI reflects changes immediately
+        else:
+            # Keep a local copy regardless, so the work isn't thrown away
+            store[pid] = {**(get_project(pid) or {"id": pid}), **fields}
+        # Status reflects what the user EXPECTED, not what we salvaged. With
+        # Firebase connected, a failed write is "lost" every time -- otherwise
+        # the warning would fire once and then go quiet while cloud saving
+        # stayed broken.
+        status = "lost" if firebase.is_live() else "session"
+
     active = st.session_state.get("active_project")
     if isinstance(active, dict) and active.get("id") == pid:
         active.update(fields)
+    return status
 
 
 def delete_project(pid):
@@ -100,8 +118,9 @@ def next_rfi_number(pid):
 # ---------------------------------------------------------------- drawings
 
 def save_drawing_index(pid, index):
-    """The expensive artifact -- saved once, recalled forever."""
-    update_project(pid, drawing_index=index, sheet_count=len(index))
+    """The expensive artifact -- saved once, recalled forever.
+    Returns the persistence status so the caller can warn on a silent miss."""
+    return update_project(pid, drawing_index=index, sheet_count=len(index))
 
 
 def save_pdf(pid, file_bytes, filename):

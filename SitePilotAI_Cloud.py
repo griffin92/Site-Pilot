@@ -177,11 +177,13 @@ def _ensure_index(proj, file_bytes):
             bar.progress(min(100, int(done / max(1, tot) * 100)))
             note.caption(f"Read {done} of {tot} sheets")
 
-        new_index, failures = analysis.build_index(
+        new_index, failures, diagnosis = analysis.build_index(
             file_bytes, total, cb, only_pages=only, existing=index)
-        projects.save_drawing_index(pid, new_index)
+        save_status = projects.save_drawing_index(pid, new_index)
         st.session_state.active_project["drawing_index"] = new_index
         st.session_state.index_failures = failures
+        st.session_state.index_diagnosis = diagnosis
+        st.session_state.index_save_status = save_status
         bar.empty()
         note.empty()
         st.rerun()
@@ -197,13 +199,33 @@ def _ensure_index(proj, file_bytes):
                 _run(None)
             st.markdown("</div>", unsafe_allow_html=True)
 
+    if st.session_state.get("index_save_status") == "lost":
+        st.error("**Indexing finished but could not be saved to the cloud.** The names "
+                 "are live for this session only and will be gone when you close the "
+                 "tab. Check Firestore is reachable, then re-run so the work persists.")
+
     fails = st.session_state.get("index_failures")
+    diag = st.session_state.get("index_diagnosis")
     if fails:
-        st.warning(f"{len(fails)} sheet(s) couldn't be read: "
-                   f"{', '.join(str(p) for p in fails[:20])}"
-                   f"{' …' if len(fails) > 20 else ''}. "
-                   f"They keep their page numbers and stay usable — you can also "
-                   f"rename them by hand below.")
+        # Lead with the CAUSE. "Couldn't be read" alone is undiagnosable --
+        # a rate limit and an unreadable title block need opposite responses.
+        if diag:
+            if diag["kind"] in ("auth", "quota", "model"):
+                st.error(f"**Indexing stopped — {diag['kind'].replace('_', ' ')}.**  \n"
+                         f"{diag['message']}")
+            elif diag["kind"] == "rate_limit":
+                st.warning(f"**Rate limited.** {diag['message']}")
+            else:
+                st.warning(f"**{len(fails)} sheet(s) unread.** {diag['message']}")
+            if diag.get("stopped_early"):
+                st.caption("Indexing stopped early to avoid burning quota on calls that "
+                           "would fail the same way. Sheets already named are saved — "
+                           "fix the cause above, then press the retry button.")
+        else:
+            st.warning(f"{len(fails)} sheet(s) couldn't be read.")
+        st.caption(f"Unread: {', '.join(str(p) for p in fails[:25])}"
+                   f"{' …' if len(fails) > 25 else ''}. They keep their page numbers "
+                   f"and stay fully usable — or name them by hand below.")
 
     # Manual override -- some title blocks simply aren't machine-readable
     if unnamed:

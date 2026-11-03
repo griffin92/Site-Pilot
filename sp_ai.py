@@ -9,6 +9,8 @@ next one starts.
 import gc
 import io
 import json
+import random
+import time
 
 import streamlit as st
 from google import genai
@@ -65,8 +67,58 @@ def page_jpeg(file_bytes, page_num, width=VIEWER_WIDTH, quality=85):
 
 # ------------------------------------------------------------------ calling
 
+def classify_error(exc):
+    """Sort an API failure into something we can act on and explain.
+
+    This matters because the three cases need completely different responses:
+    a rate limit wants backoff, an exhausted quota wants you to stop and wait,
+    and an unreadable drawing wants a manual override. Previously all three
+    surfaced identically as 'couldn't be read'.
+    """
+    msg = str(exc).lower()
+    # Order matters: "deadline exceeded" must not match the quota check, or a
+    # transient timeout gets treated as fatal and stops the whole run.
+    if "deadline" in msg or "timeout" in msg or "timed out" in msg \
+            or "504" in msg or "503" in msg:
+        return "timeout"
+    if "429" in msg or "rate limit" in msg or "too many requests" in msg:
+        return "rate_limit"
+    if "quota" in msg or "resource_exhausted" in msg or "quota exceeded" in msg \
+            or "billing" in msg:
+        return "quota"
+    if "api key" in msg or "401" in msg or "403" in msg or "permission" in msg \
+            or "unauthenticated" in msg:
+        return "auth"
+    if "not found" in msg or "404" in msg or "is not supported" in msg \
+            or "invalid model" in msg:
+        return "model"
+    if "safety" in msg or "blocked" in msg or "recitation" in msg:
+        return "blocked"
+    return "other"
+
+
+def explain_error(kind, exc=None):
+    """Plain-language cause, for the UI."""
+    return {
+        "rate_limit": "Hit Gemini's per-minute rate limit. Wait a minute and retry — "
+                      "the work already done is saved.",
+        "quota": "Gemini API quota exhausted. Free-tier daily limits reset at midnight "
+                 "Pacific. Check your usage at aistudio.google.com/apikey.",
+        "auth": "The API key was rejected. Check GEMINI_API_KEY in your Streamlit secrets.",
+        "model": f"The model '{MODEL_NAME}' was rejected — it may have been retired. "
+                 f"Check ai.google.dev/gemini-api/docs/deprecations.",
+        "blocked": "Gemini blocked the response for this content.",
+        "timeout": "The request timed out. Usually transient — retry.",
+    }.get(kind, f"Unexpected API error: {str(exc)[:160]}" if exc else "Unexpected API error.")
+
+
 def generate(contents, system_prompt, temperature=0.2, json_mode=False, retries=2):
-    """Single call with retry. Returns text, or raises the last exception."""
+    """Single call with retry. Returns text, or raises the last exception.
+
+    Retries now back off. The old version fired all three attempts within
+    milliseconds, which meant a rate limit was guaranteed to fail all three
+    and look like a permanent error.
+    """
     cfg = {"system_instruction": system_prompt, "temperature": temperature}
     if json_mode:
         cfg["response_mime_type"] = "application/json"
@@ -82,17 +134,33 @@ def generate(contents, system_prompt, temperature=0.2, json_mode=False, retries=
             return res.text
         except Exception as e:
             last = e
+            kind = classify_error(e)
+            # Never burn retries on failures a retry cannot fix
+            if kind in ("auth", "model", "quota"):
+                break
+            if attempt < retries:
+                # 2s, 6s for rate limits; 1s, 3s otherwise, plus jitter
+                base = 2.0 if kind == "rate_limit" else 1.0
+                time.sleep(base * (3 ** attempt) + random.uniform(0, 0.6))
     raise last
 
 
-def generate_json(contents, system_prompt, temperature=0.1, default=None):
-    """JSON-mode call that never raises -- returns `default` on failure.
-    Used where a malformed response should degrade, not crash the page."""
+def generate_json(contents, system_prompt, temperature=0.1, default=None,
+                  with_error=False):
+    """JSON-mode call that never raises.
+
+    with_error=True returns (value, error) so callers can report WHY it failed
+    instead of silently substituting the default — the gap that made indexing
+    failures impossible to diagnose.
+    """
     try:
         raw = generate(contents, system_prompt, temperature, json_mode=True)
         cleaned = raw.strip().replace("```json", "").replace("```", "").strip()
-        return json.loads(cleaned)
-    except Exception:
+        value = json.loads(cleaned)
+        return (value, None) if with_error else value
+    except Exception as e:
+        if with_error:
+            return default, e
         return default
 
 
