@@ -423,3 +423,38 @@ def unnamed_pages(index):
             except ValueError:
                 pass
     return sorted(out)
+
+
+def quota_hints(raw):
+    """Read Gemini's raw error and say what it actually means.
+
+    The quota metric name is the ground truth that separates three very
+    different situations which otherwise look identical to the user: the key
+    is on a free-tier project, the daily cap is genuinely spent, or it's a
+    per-minute throttle that a short pause clears.
+    """
+    low = str(raw or "").lower()
+    out = []
+    if "free_tier" in low or "freetier" in low:
+        out.append("**This key is still billing as FREE TIER.** Enabling billing on a "
+                   "Firebase project does not upgrade a key that lives in a different "
+                   "Google Cloud project. Create a NEW API key inside the project you "
+                   "enabled billing on (aistudio.google.com/apikey → the project "
+                   "selector), and replace GEMINI_API_KEY in your Streamlit secrets.")
+    if "per minute" in low or "perminute" in low or "per_minute" in low:
+        out.append("This names a **per-minute** limit, not a daily one — wait about a "
+                   "minute and press retry. Nothing is lost.")
+    if "per day" in low or "perday" in low or "per_day" in low:
+        out.append("This names a **per-day** limit. It resets at midnight Pacific "
+                   "(3:00 AM Eastern).")
+    if "input_token" in low or "input tokens" in low or "tpm" in low:
+        out.append("This is a **token** limit rather than a request-count limit — the "
+                   "images per call are too large for the window. Lowering INDEX_BATCH "
+                   "in sp_config.py would fix it.")
+    if "billing" in low and "enable" in low:
+        out.append("Gemini is reporting that billing is **not enabled on this key's "
+                   "project**. That's the project to enable it on.")
+    if not out:
+        out.append("No recognizable quota metric in the text above — paste it to Claude "
+                   "and it can be read directly.")
+    return out
