@@ -47,7 +47,7 @@ VIEWER_CACHE_ENTRIES = 24
 # ---- Gantt template ----
 GANTT_TEMPLATE_PATH = "gantt_template.xlsx"
 GANTT_TASK_START_ROW = 14
-GANTT_MAX_TASK_ROWS = 50
+GANTT_MAX_TASK_ROWS = 150  # template extended to WBS rows 14-163
 
 # ---- Firestore collections ----
 COL_PROJECTS = "projects"

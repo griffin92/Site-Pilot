@@ -239,20 +239,42 @@ def render(proj, file_bytes, drawing_index):
 
             if st.button("Build Gantt (.xlsx)", key="run_gantt"):
                 with st.spinner("Filling your Gantt template..."):
+                    # Messages go to session state, NOT straight to the screen.
+                    # The st.rerun() below restarts the script immediately, so
+                    # anything written here was erased before it could be read
+                    # -- which is why a truncated Gantt looked like a clean one.
+                    msg = None
                     try:
                         tasks = schedule.extract_tasks(timeline)
                         if not tasks:
-                            st.error("Couldn't extract tasks from the timeline.")
+                            msg = ("error", "Couldn't extract tasks from the timeline. "
+                                            "Re-generate the timeline and try again.")
+                            st.session_state.pop("gantt_bytes", None)
+                            st.session_state.pop("gantt_summary", None)
                         else:
-                            data, truncated = schedule.fill_gantt(start, tasks)
+                            data, truncated, kept = schedule.fill_gantt(start, tasks)
                             st.session_state.gantt_bytes = data
-                            st.session_state.gantt_summary = schedule.duration_summary(start, tasks)
+                            st.session_state.gantt_summary = schedule.duration_summary(
+                                start, tasks[:kept])
                             if truncated:
-                                st.warning("More tasks than the template's 50 rows — "
-                                           "truncated. Group smaller tasks together.")
+                                msg = ("warning",
+                                       f"Your timeline has **{len(tasks)} tasks** but the "
+                                       f"template holds {kept} rows, so the last "
+                                       f"{len(tasks) - kept} were left out of the file. "
+                                       f"The dates shown below cover only the {kept} that "
+                                       f"fit. Group minor tasks together, or ask Claude to "
+                                       f"extend the template further.")
                     except Exception as e:
-                        st.error(f"Gantt build failed: {e}")
+                        # Don't leave a stale download sitting there after a failure.
+                        st.session_state.pop("gantt_bytes", None)
+                        st.session_state.pop("gantt_summary", None)
+                        msg = ("error", f"Gantt build failed: {e}")
+                    st.session_state.gantt_msg = msg
                     st.rerun()
+
+            gmsg = st.session_state.get("gantt_msg")
+            if gmsg:
+                (st.warning if gmsg[0] == "warning" else st.error)(gmsg[1])
 
             # Target vs. what the dates actually compute to. The AI proposes
             # durations; only this arithmetic says whether they land in time.

@@ -131,7 +131,9 @@ def fill_gantt(project_start, tasks):
     locked formula (End, Cal Days, Days Done/Left) is left untouched so the
     workbook behaves exactly as the original does.
 
-    Returns (xlsx_bytes, truncated_flag).
+    Returns (xlsx_bytes, truncated_flag, rows_written) -- the caller needs
+    the count so it can say how many tasks were left out, and so the duration
+    summary describes the file rather than the full task list.
     """
     wb = openpyxl.load_workbook(GANTT_TEMPLATE_PATH)
     ws = wb["GanttChart"]
@@ -158,4 +160,4 @@ def fill_gantt(project_start, tasks):
 
     buf = io.BytesIO()
     wb.save(buf)
-    return buf.getvalue(), truncated
+    return buf.getvalue(), truncated, len(scheduled)
