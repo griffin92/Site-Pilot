@@ -226,3 +226,9 @@ div[data-testid="stTabs"] button[aria-selected="true"] { color: var(--text-color
 .hero-sub { font-size: 1.08em; opacity: 0.75; color: var(--text-color); margin-bottom: 32px; max-width: 520px; margin-left: auto; margin-right: auto; }
 </style>
 """
+
+# ---- Schedule holidays ----
+# How many years of holidays to write into the Gantt workbook, starting from
+# the project's start year. The shipped Vertex42 template listed 2012-2022,
+# all in the past, so WORKDAY() excluded nothing.
+HOLIDAY_YEARS = 8
