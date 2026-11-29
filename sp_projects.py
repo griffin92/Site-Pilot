@@ -161,12 +161,24 @@ def save_artifact(pid, kind, payload, label=""):
 
 
 def list_artifacts(pid, kind=None):
+    """Artifacts for a project, newest first.
+
+    The kind is pushed INTO the query rather than filtered afterwards. It used
+    to fetch every artifact for the project under a 200-document cap and filter
+    in Python -- and since every Q&A writes an artifact, a working project
+    crosses 200 quickly. Past that, the cap returned an arbitrary subset and
+    the saved timeline could silently vanish from it. Filtering server-side
+    keeps each kind well inside the cap and cuts the read volume too.
+    """
     if firebase.is_live():
-        items = firebase.doc_list(COL_ARTIFACTS, where=("project_id", "==", pid))
+        clauses = [("project_id", "==", pid)]
+        if kind:
+            clauses.append(("kind", "==", kind))
+        items = firebase.doc_list(COL_ARTIFACTS, where=clauses)
     else:
         items = list(_local_artifacts().get(pid, []))
-    if kind:
-        items = [i for i in items if i.get("kind") == kind]
+        if kind:
+            items = [i for i in items if i.get("kind") == kind]
     return sorted(items, key=lambda a: a.get("created", ""), reverse=True)
 
 

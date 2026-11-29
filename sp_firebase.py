@@ -96,21 +96,31 @@ def doc_get(collection, doc_id):
 
 
 def doc_list(collection, where=None, order_by=None, limit=200):
-    """where: optional (field, op, value) tuple."""
+    """where: a (field, op, value) tuple, or a list of them.
+
+    Several equality filters are fine without a composite index -- Firestore
+    merges single-field indexes for those. An order_by alongside a filter is
+    NOT, so ordering is deliberately left to the caller in Python; adding it
+    here would throw on a missing index and, because failures return [], would
+    look exactly like "you have no saved timeline".
+    """
     _init()
     if not _FB["live"]:
         return []
     try:
         q = _FB["db"].collection(collection)
+        clauses = []
         if where:
+            clauses = [where] if isinstance(where, tuple) else list(where)
+        for c in clauses:
             # Positional .where(field, op, value) is deprecated in current
             # firebase-admin and warns loudly; FieldFilter is the supported
             # form. Fall back for older installs.
             try:
                 from google.cloud.firestore_v1.base_query import FieldFilter
-                q = q.where(filter=FieldFilter(where[0], where[1], where[2]))
+                q = q.where(filter=FieldFilter(c[0], c[1], c[2]))
             except ImportError:
-                q = q.where(where[0], where[1], where[2])
+                q = q.where(c[0], c[1], c[2])
         if order_by:
             q = q.order_by(order_by)
         docs = q.limit(limit).stream()
@@ -120,8 +130,15 @@ def doc_list(collection, where=None, order_by=None, limit=200):
             item["_id"] = d.id
             out.append(item)
         return out
-    except Exception:
+    except Exception as e:
+        # Record the cause. Returning a bare [] made a quota-exhausted or
+        # index-missing Firestore indistinguishable from an empty project.
+        _FB["last_error"] = str(e)
         return []
+
+
+def last_error():
+    return _FB.get("last_error")
 
 
 def doc_delete(collection, doc_id):
