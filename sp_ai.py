@@ -20,7 +20,9 @@ from pdf2image import convert_from_bytes, pdfinfo_from_bytes
 
 from sp_config import (MODEL_NAME, ANALYSIS_WIDTH, VIEWER_WIDTH, THUMB_WIDTH,
                        TITLE_BLOCK_DPI, MAX_RENDER_PX, TITLE_CROP_W, TITLE_CROP_H,
-                       TITLE_CROP_MAX_PX, TITLE_CACHE_ENTRIES)
+                       TITLE_CROP_MAX_PX, TITLE_CACHE_ENTRIES,
+                       VIEWER_DPI, MAX_VIEWER_PX, VIEWER_QUALITY,
+                       VIEWER_CACHE_ENTRIES)
 
 _client = None
 
@@ -43,7 +45,7 @@ def page_count(file_bytes):
     return pdfinfo_from_bytes(file_bytes)["Pages"]
 
 
-@st.cache_data(show_spinner=False, max_entries=40)
+@st.cache_data(show_spinner=False, max_entries=12)
 def render_page(file_bytes, page_num, width=ANALYSIS_WIDTH):
     """Render one page. Cached, so re-viewing a sheet is instant.
     max_entries caps the cache so a big set can't balloon memory."""
@@ -119,13 +121,34 @@ def title_block_dpi(file_bytes):
     return crop_px / crop_in
 
 
-def page_jpeg(file_bytes, page_num, width=VIEWER_WIDTH, quality=85):
-    """JPEG bytes for the HTML viewer. Smaller over the wire than PNG for
-    scanned sheets, and the viewer does its own zoom client-side."""
-    img = render_page(file_bytes, page_num, width)
-    buf = io.BytesIO()
-    img.convert("RGB").save(buf, format="JPEG", quality=quality, optimize=True)
-    return buf.getvalue()
+@st.cache_data(show_spinner=False, max_entries=VIEWER_CACHE_ENTRIES)
+def page_jpeg(file_bytes, page_num, quality=VIEWER_QUALITY):
+    """JPEG bytes for the HTML viewer, rendered at a real DPI.
+
+    The viewer zooms client-side, so sharpness at 4x is set entirely by how
+    much detail is in the image it was handed. At the old fixed 1500 px a
+    36" sheet was ~42 DPI, and zooming in just magnified blur -- there was no
+    more detail to find. Rendering by DPI instead means a big sheet gets more
+    pixels, not fewer.
+
+    Caches the ENCODED BYTES (a couple of hundred KB), never the PIL image.
+    A 150 DPI render of a D-size sheet is ~58 MB as a bitmap, so caching
+    those would be gigabytes on a 1 GB host -- the same trap that made the
+    original app die with no traceback.
+    """
+    w_in, _ = page_inches(file_bytes)
+    target = int(max(VIEWER_WIDTH, min(w_in * VIEWER_DPI, MAX_VIEWER_PX)))
+    img = convert_from_bytes(
+        file_bytes, first_page=page_num, last_page=page_num, size=(target, None)
+    )[0]
+    try:
+        buf = io.BytesIO()
+        img.convert("RGB").save(buf, format="JPEG", quality=quality, optimize=True)
+        return buf.getvalue()
+    finally:
+        img.close()
+        del img
+        gc.collect()
 
 
 # ------------------------------------------------------------------ calling

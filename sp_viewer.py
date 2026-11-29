@@ -180,7 +180,7 @@ def _btn():
 def render(file_bytes, page_num, sheet_label, height=760):
     """Draw the pan/zoom viewer for one sheet."""
     try:
-        jpeg = ai.page_jpeg(file_bytes, page_num, VIEWER_WIDTH)
+        jpeg = ai.page_jpeg(file_bytes, page_num)
         b64 = base64.b64encode(jpeg).decode("ascii")
         components.html(_viewer_html(b64, sheet_label, height), height=height + 8)
     except Exception as e:

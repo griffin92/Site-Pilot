@@ -32,6 +32,18 @@ TITLE_CROP_H = 0.55      # keep the bottom 55% of height
 TITLE_CROP_MAX_PX = 1800 # downscale the crop past this width
 TITLE_CACHE_ENTRIES = 6  # crops are small, but don't pin the whole set
 
+# ---- Drawing viewer ----
+# The viewer zooms in the browser, so detail at 4x comes entirely from how
+# much was in the image it was given. VIEWER_WIDTH alone meant a 36" sheet
+# arrived at ~42 DPI and zooming only magnified blur. Rendering by DPI makes
+# the big sheets -- the ones carrying the fine print -- get more pixels.
+# Payload stays modest: ~190 KB at 150 DPI for line work, and only the
+# encoded bytes are cached, never the (very large) bitmap.
+VIEWER_DPI = 150
+MAX_VIEWER_PX = 5600
+VIEWER_QUALITY = 88
+VIEWER_CACHE_ENTRIES = 24
+
 # ---- Gantt template ----
 GANTT_TEMPLATE_PATH = "gantt_template.xlsx"
 GANTT_TASK_START_ROW = 14
