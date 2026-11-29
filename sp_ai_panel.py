@@ -203,6 +203,23 @@ def render(proj, file_bytes, drawing_index):
         st.markdown("**Timeline**")
         start = st.date_input("Project start", value=datetime.now().date(), key="sched_start")
 
+        dc_job = st.checkbox(
+            "DC jobsite — use DOB no-construction holidays", key="dc_calendar",
+            help="In DC, permitted construction is ILLEGAL on the DOB holiday list "
+                 "and no inspections can be booked. That list is longer than the "
+                 "usual crew holidays: it adds MLK, Presidents Day, Emancipation "
+                 "Day, Juneteenth, Indigenous Peoples' Day and Veterans Day, and "
+                 "drops the day after Thanksgiving.",
+        )
+        cal = schedule.CAL_DC if dc_job else schedule.CAL_STANDARD
+        with st.expander(f"Holidays in {start.year} · "
+                         f"{schedule.CALENDAR_LABELS[cal]}", expanded=False):
+            for d, name in schedule.holidays_for_year(start.year, cal):
+                weekend = " · falls on a weekend, no schedule impact" if d.weekday() >= 5 else ""
+                st.caption(f"{d.strftime('%a %b %d')} — {name}{weekend}")
+            if dc_job:
+                st.caption("Source: dob.dc.gov/no-construction-holidays")
+
         use_target = st.checkbox("Work to a deadline", key="use_target",
                                  help="Sequence the schedule toward a fixed duration. "
                                       "Leave off for an unconstrained timeline.")
@@ -222,10 +239,12 @@ def render(proj, file_bytes, drawing_index):
                 st.warning("Select sheets first.")
             else:
                 res = schedule.generate_timeline(file_bytes, scope, start,
-                                                 target_weeks=target_weeks, label_fn=label_fn)
+                                                 target_weeks=target_weeks, label_fn=label_fn,
+                                                 calendar=cal)
                 projects.save_artifact(pid, "timeline", res,
                                        f"{start.strftime('%m/%d/%Y')}"
-                                       + (f" · {int(target_weeks)}wk target" if target_weeks else ""))
+                                       + (f" · {int(target_weeks)}wk target" if target_weeks else "")
+                                       + (" · DC" if dc_job else ""))
                 st.session_state.last_timeline = res
                 st.session_state.timeline_target = int(target_weeks) if target_weeks else None
                 st.rerun()
@@ -252,10 +271,10 @@ def render(proj, file_bytes, drawing_index):
                             st.session_state.pop("gantt_bytes", None)
                             st.session_state.pop("gantt_summary", None)
                         else:
-                            data, truncated, kept = schedule.fill_gantt(start, tasks)
+                            data, truncated, kept = schedule.fill_gantt(start, tasks, calendar=cal)
                             st.session_state.gantt_bytes = data
                             st.session_state.gantt_summary = schedule.duration_summary(
-                                start, tasks[:kept])
+                                start, tasks[:kept], calendar=cal)
                             if truncated:
                                 msg = ("warning",
                                        f"Your timeline has **{len(tasks)} tasks** but the "

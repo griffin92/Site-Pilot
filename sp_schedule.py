@@ -43,12 +43,22 @@ def _observed(d):
     return d
 
 
-def holidays_for_year(year):
-    """The days a commercial GC typically does not work.
+CAL_STANDARD = "standard"
+CAL_DC = "dc"
 
-    Deliberately NOT all federal holidays -- most jobsites run on Columbus
-    Day, Veterans Day and Presidents Day, and marking those off would pad
-    every schedule. Edit this list if your crews differ.
+CALENDAR_LABELS = {
+    CAL_STANDARD: "Standard crew holidays",
+    CAL_DC: "DC DOB — no-construction holidays",
+}
+
+
+def _standard_year(year):
+    """Days a commercial GC crew typically does not work.
+
+    Deliberately NOT every federal holiday -- most jobsites run on Veterans
+    Day, Presidents Day and Indigenous Peoples' Day, and marking those off
+    would pad every schedule. Observed-date rules apply, because a company
+    that gives Christmas off still gives it when the 25th is a Saturday.
     """
     thanksgiving = _nth_weekday(year, 11, 3, 4)
     return [
@@ -62,16 +72,54 @@ def holidays_for_year(year):
     ]
 
 
-def holiday_calendar(first_year, years=HOLIDAY_YEARS):
+def _dc_year(year):
+    """Days DC prohibits permitted construction and DOB is closed.
+
+    Source: dob.dc.gov/no-construction-holidays. This is a LEGAL constraint,
+    not a staffing preference -- work requiring a permit is illegal on these
+    dates -- and it also means no inspections can be booked.
+
+    NO observed-date shifting here, unlike the crew calendar. DOB publishes
+    the actual dates (it lists Independence Day as Saturday 7/4/2026 rather
+    than moving it to the Friday). Shifting a weekend holiday onto a Friday
+    would wrongly delete a day the site could legally work.
+
+    Note there is no day-after-Thanksgiving: DC works it even though many
+    contractors don't. Combine the two calendars if your crews take it.
+    """
+    return [
+        (date(year, 1, 1), "New Year's Day"),
+        (_nth_weekday(year, 1, 0, 3), "Dr. Martin Luther King, Jr.'s Birthday"),
+        (_nth_weekday(year, 2, 0, 3), "President's Day"),
+        (date(year, 4, 16), "DC Emancipation Day"),
+        (_nth_weekday(year, 5, 0, -1), "Memorial Day"),
+        (date(year, 6, 19), "Juneteenth National Independence Day"),
+        (date(year, 7, 4), "Independence Day"),
+        (_nth_weekday(year, 9, 0, 1), "Labor Day"),
+        (_nth_weekday(year, 10, 0, 2), "Indigenous Peoples' Day"),
+        (date(year, 11, 11), "Veterans Day"),
+        (_nth_weekday(year, 11, 3, 4), "Thanksgiving Day"),
+        (date(year, 12, 25), "Christmas Day"),
+    ]
+
+
+_CALENDARS = {CAL_STANDARD: _standard_year, CAL_DC: _dc_year}
+
+
+def holidays_for_year(year, calendar=CAL_STANDARD):
+    return _CALENDARS.get(calendar, _standard_year)(year)
+
+
+def holiday_calendar(first_year, years=HOLIDAY_YEARS, calendar=CAL_STANDARD):
     """[(date, name), ...] covering first_year through first_year+years-1."""
     out = []
     for y in range(first_year, first_year + years):
-        out.extend(holidays_for_year(y))
+        out.extend(holidays_for_year(y, calendar))
     return sorted(out)
 
 
-def holiday_set(first_year, years=HOLIDAY_YEARS):
-    return {d for d, _ in holiday_calendar(first_year, years)}
+def holiday_set(first_year, years=HOLIDAY_YEARS, calendar=CAL_STANDARD):
+    return {d for d, _ in holiday_calendar(first_year, years, calendar)}
 
 
 # ------------------------------------------------------------- date helpers
@@ -98,13 +146,13 @@ def next_business_day(d, hols=frozenset()):
     return d
 
 
-def schedule_tasks(project_start, tasks, hols=None):
+def schedule_tasks(project_start, tasks, hols=None, calendar=CAL_STANDARD):
     """Computes start/end dates. Honours holidays, not just weekends --
     previously a task could start on Christmas, and a chain running through
     Thanksgiving week came out days early against the workbook's own
     WORKDAY() result."""
     if hols is None:
-        hols = holiday_set(project_start.year)
+        hols = holiday_set(project_start.year, calendar=calendar)
     end_by_wbs = {}
     # A project whose start lands on a holiday or weekend begins the next
     # working day rather than silently counting a day nobody worked.
@@ -122,7 +170,8 @@ def schedule_tasks(project_start, tasks, hols=None):
 
 # ---------------------------------------------------------------- generation
 
-def generate_timeline(file_bytes, pages, start_date, target_weeks=None, label_fn=None):
+def generate_timeline(file_bytes, pages, start_date, target_weeks=None, label_fn=None,
+                      calendar=CAL_STANDARD):
     """target_weeks: optional deadline. The model sequences toward it, but is
     told to flag infeasibility rather than silently shrink task durations --
     a schedule that only fits because the AI shaved every duration is worse
@@ -130,6 +179,17 @@ def generate_timeline(file_bytes, pages, start_date, target_weeks=None, label_fn
     user = (f"Analyze these drawings. Project start date is {start_date.strftime('%b %d, %Y')}. "
             f"Produce a chronological construction timeline broken into discrete sequential "
             f"tasks, grouped by phase, with a working-day duration and prerequisites for each.")
+
+    hols = [d for d, _ in holidays_for_year(start_date.year, calendar)
+            if d >= start_date and d.weekday() < 5]
+    if hols:
+        names = ", ".join(f"{d.strftime('%b %d')}" for d in hols[:8])
+        user += (f"\n\nNON-WORKING DAYS: the site is shut on {names}"
+                 f"{' and further dates in later years' if len(hols) > 8 else ''}. "
+                 f"Account for these when sequencing; durations are in WORKING days.")
+        if calendar == CAL_DC:
+            user += (" This is a Washington DC jobsite, where permitted construction is "
+                     "prohibited on those dates and no inspections can be scheduled.")
 
     if target_weeks:
         work_days = int(target_weeks) * 5
@@ -155,7 +215,7 @@ def generate_timeline(file_bytes, pages, start_date, target_weeks=None, label_fn
     )
 
 
-def duration_summary(project_start, tasks):
+def duration_summary(project_start, tasks, calendar=CAL_STANDARD):
     """Actual duration of the scheduled tasks, computed in Python.
 
     This is the honest check on the target: the AI proposes durations and
@@ -164,7 +224,7 @@ def duration_summary(project_start, tasks):
     """
     if not tasks:
         return None
-    scheduled = schedule_tasks(project_start, [dict(t) for t in tasks])
+    scheduled = schedule_tasks(project_start, [dict(t) for t in tasks], calendar=calendar)
     finish = max(t["end"] for t in scheduled)
     calendar_days = (finish - project_start).days + 1
     weeks = calendar_days / 7.0
@@ -198,7 +258,7 @@ Timeline:
     )
 
 
-def _write_holidays(wb, first_year, years=HOLIDAY_YEARS):
+def _write_holidays(wb, first_year, years=HOLIDAY_YEARS, calendar=CAL_STANDARD):
     """Rewrite the workbook's Holidays sheet for the project's own years.
 
     The shipped template listed 2012-2022 -- every date in the past, so
@@ -212,14 +272,14 @@ def _write_holidays(wb, first_year, years=HOLIDAY_YEARS):
         ws.cell(row=row, column=1).value = None
         ws.cell(row=row, column=2).value = None
 
-    for i, (d, name) in enumerate(holiday_calendar(first_year, years)):
+    for i, (d, name) in enumerate(holiday_calendar(first_year, years, calendar)):
         cell = ws.cell(row=11 + i, column=1)
         cell.value = d
         cell.number_format = "mm/dd/yyyy"
         ws.cell(row=11 + i, column=2).value = name
 
 
-def fill_gantt(project_start, tasks):
+def fill_gantt(project_start, tasks, calendar=CAL_STANDARD):
     """Writes only the plain input cells of the Vertex42 template; every
     locked formula (End, Cal Days, Days Done/Left) is left untouched so the
     workbook behaves exactly as the original does.
@@ -231,13 +291,13 @@ def fill_gantt(project_start, tasks):
     wb = openpyxl.load_workbook(GANTT_TEMPLATE_PATH)
     ws = wb["GanttChart"]
 
-    hols = holiday_set(project_start.year)
-    _write_holidays(wb, project_start.year)
+    hols = holiday_set(project_start.year, calendar=calendar)
+    _write_holidays(wb, project_start.year, calendar=calendar)
 
     project_start = next_business_day(project_start, hols)
     ws["G6"] = project_start
 
-    scheduled = schedule_tasks(project_start, tasks, hols)
+    scheduled = schedule_tasks(project_start, tasks, hols, calendar)
     truncated = len(scheduled) > GANTT_MAX_TASK_ROWS
     scheduled = scheduled[:GANTT_MAX_TASK_ROWS]
 
