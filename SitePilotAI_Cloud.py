@@ -4,6 +4,7 @@ Layout intent: the drawing owns the main canvas; AI lives in the collapsible
 sidebar. Project selection sits in a title block across the top, the way a
 real sheet is identified.
 """
+import hmac
 from datetime import datetime
 
 import streamlit as st
@@ -250,7 +251,62 @@ def _ensure_index(proj, file_bytes):
     return index
 
 
+# ------------------------------------------------------------------- access
+
+def _require_password():
+    """Password gate.
+
+    This app is deployed publicly on Streamlit Community Cloud, so without a
+    gate anyone with the URL sees the full project list -- client names,
+    addresses, RFIs -- and can spend the Gemini and Firestore quota.
+
+    Deliberately fails OPEN with a loud banner rather than closed: locking the
+    owner out of his own app over a missing secret would be worse than the
+    exposure it prevents, and the banner makes the gap impossible to ignore.
+    Set APP_PASSWORD in Streamlit secrets to turn the gate on.
+    """
+    try:
+        expected = st.secrets.get("APP_PASSWORD")
+    except Exception:
+        expected = None
+
+    if not expected:
+        st.warning(
+            "**This app has no password and is publicly reachable.** Anyone with the "
+            "URL can read your projects and spend your API quota. Add `APP_PASSWORD` "
+            "to your Streamlit secrets to switch on the login.",
+            icon="⚠️",
+        )
+        return
+
+    if st.session_state.get("_authed"):
+        return
+
+    st.markdown("""
+        <div style="text-align:center;padding:70px 20px 24px;">
+            <div class="hero-eyebrow">Field Intelligence System</div>
+            <h1 class="hero-title">Site Pilot</h1>
+        </div>
+    """, unsafe_allow_html=True)
+
+    _, mid, _ = st.columns([1, 1.1, 1])
+    with mid:
+        with st.form("login"):
+            pw = st.text_input("Password", type="password", label_visibility="collapsed",
+                               placeholder="Password")
+            if st.form_submit_button("Sign in"):
+                # compare_digest avoids leaking length//prefix via timing
+                if hmac.compare_digest(str(pw), str(expected)):
+                    st.session_state._authed = True
+                    st.rerun()
+                else:
+                    st.error("Incorrect password.")
+    st.stop()
+
+
 # --------------------------------------------------------------------- main
+
+_require_password()
 
 proj = st.session_state.get("active_project")
 

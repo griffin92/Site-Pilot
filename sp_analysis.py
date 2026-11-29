@@ -108,26 +108,60 @@ def takeoff(file_bytes, pages, label_fn=None):
         progress_label="Counting materials",
     )
 
-    clean = []
+    clean, unparsed = [], 0
     for r in records:
         try:
             r["quantity"] = float(str(r.get("quantity", "")).replace(",", ""))
         except (TypeError, ValueError):
+            # Dropping these silently understated the takeoff. Count them.
+            unparsed += 1
             continue
         clean.append(r)
 
-    items = _dedupe(clean, ["item", "unit"])
+    # CRITICAL: the dedupe key MUST include sheet and material.
+    # Keying on item+unit alone kept the first row and threw away every later
+    # quantity: 4 floor drains on P-101 plus 3 on P-102 reported as 4, while
+    # citing both sheets -- wrong numbers that looked thorough. Batches never
+    # overlap, so the only true duplicates are repeats of the same item on the
+    # same sheet; those still collapse, and genuinely separate rows survive.
+    items = _dedupe(clean, ["item", "material", "unit", "sheet"])
     items.sort(key=lambda r: (str(r.get("division", "zz")), str(r.get("item", ""))))
 
     warnings = []
     if failed:
         warnings.append(f"{len(failed)} sheet group(s) returned unreadable output: "
                         f"{'; '.join(failed)[:120]}")
+    if unparsed:
+        warnings.append(f"{unparsed} line(s) had an unreadable quantity and were dropped — "
+                        f"this takeoff is incomplete.")
     derived = sum(1 for i in items if str(i.get("basis", "")).upper() == "DERIVED")
     if derived:
         warnings.append(f"{derived} of {len(items)} quantities were calculated rather than "
                         f"read directly off the drawings - verify before ordering.")
     return items, warnings
+
+
+def takeoff_totals(items):
+    """Roll up quantities across sheets, per item+unit.
+
+    Rows stay per-sheet so nothing is lost and every number is traceable to a
+    drawing; this gives the summed figure you'd actually order against. Only
+    returns entries that genuinely span more than one row.
+    """
+    buckets = {}
+    for r in items:
+        key = (_norm(r.get("item")), _norm(r.get("unit")))
+        b = buckets.setdefault(key, {"item": r.get("item", ""), "unit": r.get("unit", ""),
+                                     "total": 0.0, "sheets": [], "rows": 0})
+        try:
+            b["total"] += float(r.get("quantity", 0) or 0)
+        except (TypeError, ValueError):
+            continue
+        b["rows"] += 1
+        s = str(r.get("sheet", "")).strip()
+        if s and s not in b["sheets"]:
+            b["sheets"].append(s)
+    return {k: v for k, v in buckets.items() if v["rows"] > 1}
 
 
 def group_by_division(items):

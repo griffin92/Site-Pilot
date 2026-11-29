@@ -160,17 +160,42 @@ def render(proj, file_bytes, drawing_index):
                     st.info("Takeoff complete — nothing quantifiable on those sheets. "
                             "Plan and schedule sheets work better than details.")
             else:
+                def _qty(v):
+                    """Whole numbers stay clean; fractions keep their decimals.
+                    ',.0f' turned 2.5 CY into '2' and 0.4 TON into '0'."""
+                    try:
+                        f = float(v)
+                    except (TypeError, ValueError):
+                        return str(v)
+                    return f"{f:,.0f}" if abs(f - round(f)) < 0.005 else f"{f:,.2f}"
+
+                totals = analysis.takeoff_totals(takeoff)
                 with st.expander(f"Takeoff — {len(takeoff)} items", expanded=False):
+                    if totals:
+                        st.markdown("**Totals across sheets**")
+                        for v in totals.values():
+                            st.markdown(
+                                f"- **{_qty(v['total'])} {v['unit']}** {v['item']}  \n"
+                                f"<span style='opacity:.6;font-size:.8em'>"
+                                f"summed from {len(v['sheets'])} sheets: "
+                                f"{', '.join(v['sheets'][:6])}</span>",
+                                unsafe_allow_html=True)
+                        st.caption("Per-sheet rows below — every figure traces to one drawing.")
+                        st.markdown("---")
                     for div, rows in analysis.group_by_division(takeoff).items():
                         st.markdown(f"**{div}**")
-                        for r in rows[:20]:
+                        shown = rows[:20]
+                        for r in shown:
                             flag = "" if str(r.get("basis", "")).upper() == "LABELED" else " ⚠"
                             st.markdown(
-                                f"- {r.get('quantity'):,.0f} {r.get('unit','')} — "
+                                f"- {_qty(r.get('quantity'))} {r.get('unit','')} — "
                                 f"{r.get('item','')}{flag}  \n"
                                 f"<span style='opacity:.6;font-size:.8em'>"
                                 f"{r.get('material','')} · {r.get('sheet','')}</span>",
                                 unsafe_allow_html=True)
+                        if len(rows) > len(shown):
+                            st.caption(f"+ {len(rows) - len(shown)} more in {div} "
+                                       f"(not shown here — use the PDF export for the full list)")
                     st.caption("⚠ = quantity derived, not read directly off the drawing")
 
     # --------------------------------------------------------------- PLAN

@@ -9,6 +9,7 @@ next one starts.
 import gc
 import io
 import json
+import re
 import random
 import time
 
@@ -76,21 +77,54 @@ def classify_error(exc):
     surfaced identically as 'couldn't be read'.
     """
     msg = str(exc).lower()
-    # Order matters: "deadline exceeded" must not match the quota check, or a
-    # transient timeout gets treated as fatal and stops the whole run.
-    if "deadline" in msg or "timeout" in msg or "timed out" in msg \
-            or "504" in msg or "503" in msg:
-        return "timeout"
-    if "429" in msg or "rate limit" in msg or "too many requests" in msg:
+
+    # Prefer the SDK's structured code over string sniffing when it exists.
+    code = getattr(exc, "code", None) or getattr(exc, "status_code", None)
+    try:
+        code = int(code)
+    except (TypeError, ValueError):
+        code = None
+
+    def has_status(n):
+        """Match an HTTP status as a standalone token.
+
+        Bare substring matching was badly wrong: a request id containing
+        '403' classified a generic 400 as an auth failure and stopped the
+        run blaming the API key, and an id containing '503' made a 500 look
+        like a transient timeout.
+        """
+        if code == n:
+            return True
+        return re.search(rf"(?<!\d){n}(?!\d)", msg) is not None
+
+    # Gemini sends BOTH per-minute throttling and daily exhaustion as
+    # "429 RESOURCE_EXHAUSTED: Quota exceeded", so the wording -- not the
+    # status -- is what separates them. Getting this backwards is costly in
+    # both directions: treating a daily limit as transient retries until
+    # midnight, and treating a per-minute limit as fatal aborts a run that
+    # would have succeeded after a short backoff.
+    flat = msg.replace(" ", "").replace("_", "").replace("-", "")
+    per_day = "perday" in flat or "daily" in flat
+    per_minute = "perminute" in flat or "permin" in flat or "persecond" in flat
+    quota_words = ("quota exceeded" in msg or "resource_exhausted" in msg
+                   or "billing" in msg)
+
+    if has_status(429) or "rate limit" in msg or "too many requests" in msg:
+        # Fatal only when it's a daily cap, or an unqualified quota error
+        # with no per-minute hint (safer to stop than to hammer it).
+        if per_day or (quota_words and not per_minute):
+            return "quota"
         return "rate_limit"
-    if "quota" in msg or "resource_exhausted" in msg or "quota exceeded" in msg \
-            or "billing" in msg:
+    if quota_words:
         return "quota"
-    if "api key" in msg or "401" in msg or "403" in msg or "permission" in msg \
-            or "unauthenticated" in msg:
+    if "deadline" in msg or "timeout" in msg or "timed out" in msg \
+            or has_status(504) or has_status(503):
+        return "timeout"
+    if "api key" in msg or "unauthenticated" in msg or "permission denied" in msg \
+            or has_status(401) or has_status(403):
         return "auth"
-    if "not found" in msg or "404" in msg or "is not supported" in msg \
-            or "invalid model" in msg:
+    if "is not supported" in msg or "invalid model" in msg \
+            or (has_status(404) and "model" in msg):
         return "model"
     if "safety" in msg or "blocked" in msg or "recitation" in msg:
         return "blocked"
