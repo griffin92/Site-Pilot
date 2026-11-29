@@ -1,71 +1,134 @@
 """RFI generation UI.
 
-Flow: quick field notes -> AI drafts formal language -> you review and edit
--> download PDF. The edit step is deliberate: this document goes to a client,
-so nothing gets sent that you haven't read.
+Three deliberate steps, because this document goes to the design team under
+your name:
+  1. NOTES    -- say it the way you'd say it in the field
+  2. REVIEW   -- the AI's formal draft, every field editable
+  3. ISSUE    -- assigns the number, logs it, and produces the PDF
+
+The number is assigned at ISSUE, not at draft. Numbering drafts meant every
+abandoned draft left a hole in the log, and a gap in RFI numbers is exactly
+what gets questioned at closeout.
 """
+import json
 from datetime import datetime, timedelta
 
+import pandas as pd
 import streamlit as st
 
+import sp_compat as compat
 import sp_firebase as firebase
 import sp_projects as projects
 import sp_rfi as rfi_engine
 from sp_config import COL_RFIS
 
+DRAFT_FIELDS = ("subject", "background", "question", "impact", "suggested_resolution")
 
-def _save_rfi(pid, record):
-    if not firebase.doc_set(COL_RFIS, f"{pid}_{record['number']}", record):
+
+def _rfis(pid):
+    """Issued RFIs, newest first. Fetched once per session."""
+    store = st.session_state.setdefault("_rfi_list", {})
+    if pid not in store:
+        remote = firebase.doc_list(COL_RFIS, where=("project_id", "==", pid), limit=1000) \
+            if firebase.is_live() else []
+        seen = {r.get("number") for r in remote}
+        local = [r for r in st.session_state.get("_session_rfis", {}).get(pid, [])
+                 if r.get("number") not in seen]
+        store[pid] = remote + local
+    return sorted(store[pid], key=lambda r: int(r.get("number") or 0), reverse=True)
+
+
+def _issue(pid, record):
+    """Log the RFI and claim its number. Returns the save status."""
+    ok = firebase.doc_set(COL_RFIS, f"{pid}_{record['number']}", record)
+    if not ok:
         st.session_state.setdefault("_session_rfis", {}).setdefault(pid, []).append(record)
+    _rfis(pid)                                  # make sure the list is loaded
+    st.session_state["_rfi_list"][pid].append(record)
+    projects.claim_rfi_number(pid, record["number"])
+    return "cloud" if ok else ("lost" if firebase.is_live() else "session")
 
 
-def _list_rfis(pid):
-    if firebase.is_live():
-        remote = firebase.doc_list(COL_RFIS, where=("project_id", "==", pid))
-        if remote:
-            return sorted(remote, key=lambda r: r.get("created", ""), reverse=True)
-    return sorted(st.session_state.get("_session_rfis", {}).get(pid, []),
-                  key=lambda r: r.get("created", ""), reverse=True)
+@st.cache_data(show_spinner=False, max_entries=40)
+def _pdf(record_json, project_json):
+    r = json.loads(record_json)
+    return rfi_engine.build_pdf(r, json.loads(project_json), r.get("recipient", {}),
+                                r.get("company", ""))
+
+
+def _pdf_for(record, proj):
+    slim = {k: proj.get(k, "") for k in ("name", "number", "location")}
+    return _pdf(json.dumps(record, sort_keys=True, default=str),
+                json.dumps(slim, sort_keys=True))
+
+
+def _filename(record, proj):
+    return f"RFI_{int(record['number']):03d}_{proj.get('number') or proj.get('name', 'project')}.pdf"
 
 
 def render(proj, drawing_index):
     pid = proj["id"]
-    st.markdown('<div class="section-title">Request for Information</div>', unsafe_allow_html=True)
+    st.markdown('<div class="section-title">Request for Information</div>',
+                unsafe_allow_html=True)
+
+    msg = st.session_state.pop("rfi_msg", None)
+    if msg:
+        getattr(st, msg[0])(msg[1])
+
+    issued = st.session_state.get("rfi_issued")
+    draft = st.session_state.get("rfi_draft")
+
+    if issued:
+        _issued_card(issued, proj)
+    elif draft:
+        _review(pid, proj, draft)
+    else:
+        _notes_form(pid, proj, drawing_index)
+
+    _log(pid, proj)
+
+
+# ------------------------------------------------------------------ step 1
+
+def _notes_form(pid, proj, drawing_index):
     st.caption("Enter it the way you'd say it in the field. The draft comes back in formal "
-               "RFI language for you to review before sending.")
+               "RFI language for you to review before anything is issued.")
+    last = (_rfis(pid) or [{}])[0].get("recipient", {})      # same architect as last time
 
     with st.form("rfi_form"):
         st.markdown('<div class="module-tag">Recipient</div>', unsafe_allow_html=True)
         c1, c2, c3 = st.columns(3)
         with c1:
-            to_name = st.text_input("To (name)", placeholder="Jane Doe, AIA")
+            to_name = st.text_input("To (name)", value=last.get("name", ""),
+                                    placeholder="Jane Doe, AIA")
         with c2:
-            to_company = st.text_input("Company", placeholder="Doe Architecture")
+            to_company = st.text_input("Company", value=last.get("company", ""),
+                                       placeholder="Doe Architecture")
         with c3:
-            to_email = st.text_input("Email", placeholder="jane@doearch.com")
+            to_email = st.text_input("Email", value=last.get("email", ""),
+                                     placeholder="jane@doearch.com")
 
         c4, c5, c6 = st.columns(3)
         with c4:
-            from_name = st.text_input("From (you)", placeholder="Your name")
+            from_name = st.text_input("From (you)", value=last.get("from_name", ""),
+                                      placeholder="Your name")
         with c5:
             priority = st.selectbox("Priority", ["Normal", "High", "Urgent"])
         with c6:
-            due = st.date_input("Response needed by",
+            due = st.date_input("Response needed by", format="MM/DD/YYYY",
                                 value=(datetime.now() + timedelta(days=7)).date())
 
         st.markdown('<div class="module-tag">The Question</div>', unsafe_allow_html=True)
         subject = st.text_input("Subject (optional — AI will refine)",
                                 placeholder="Conflict between kitchen hood and structural beam")
-
         notes = st.text_area(
-            "What's the issue? Write it however you'd say it out loud.",
-            height=120,
+            "What's the issue? Write it however you'd say it out loud.", height=120,
             placeholder="The hood on A-401 sits right where the W12 beam runs on S-201. "
                         "No way to hang it as drawn. Need to know if we can drop the hood "
-                        "6 inches or if the beam moves.",
-        )
+                        "6 inches or if the beam moves.")
 
-        sheet_opts = [drawing_index[k] for k in sorted(drawing_index, key=lambda x: int(x))]
+        sheet_opts = [str(drawing_index[k]) for k in sorted(drawing_index, key=lambda x: int(x))]
+        sheet_opts = list(dict.fromkeys(sheet_opts))
         c7, c8 = st.columns(2)
         with c7:
             sheets = st.multiselect("Drawing references", sheet_opts)
@@ -80,98 +143,135 @@ def render(proj, drawing_index):
             suggested = st.text_area("Your suggested fix (optional)", height=68,
                                      placeholder="Drop hood 6in, still meets 6'-6\" clearance")
 
-        submitted = st.form_submit_button("Draft RFI")
+        submitted = st.form_submit_button("Draft RFI", type="primary")
 
     if submitted:
         if not notes.strip():
             st.warning("Describe the issue before drafting.")
-        else:
-            with st.spinner("Drafting..."):
-                drafted = rfi_engine.draft(
-                    proj,
-                    {"name": to_name, "company": to_company, "email": to_email,
-                     "from_name": from_name},
-                    subject, notes.strip(),
-                    sheets=", ".join(sheets), spec_section=spec,
-                    impact_notes=impact, suggested=suggested,
-                )
-            drafted.update({
-                "number": projects.next_rfi_number(pid),
-                "date": datetime.now().strftime("%B %d, %Y"),
-                "due": due.strftime("%B %d, %Y"),
-                "priority": priority,
-                "sheets": ", ".join(sheets),
-                "spec_section": spec,
-            })
-            st.session_state.rfi_draft = drafted
-            st.session_state.rfi_recipient = {
-                "name": to_name, "company": to_company,
-                "email": to_email, "from_name": from_name,
-            }
-            if drafted.get("_fallback"):
-                st.warning("AI drafting failed — your raw notes are loaded below. Edit and proceed.")
-            st.rerun()
+            return
+        recipient = {"name": to_name.strip(), "company": to_company.strip(),
+                     "email": to_email.strip(), "from_name": from_name.strip()}
+        with st.spinner("Drafting..."):
+            drafted = rfi_engine.draft(proj, recipient, subject, notes.strip(),
+                                       sheets=", ".join(sheets), spec_section=spec,
+                                       impact_notes=impact, suggested=suggested)
+        fallback = drafted.pop("_fallback", None)
+        drafted.update({"due": due.strftime("%B %d, %Y"), "priority": priority,
+                        "sheets": ", ".join(sheets), "spec_section": spec.strip(),
+                        "recipient": recipient})
+        st.session_state.rfi_draft = drafted
+        if fallback:
+            st.session_state.rfi_msg = ("warning", f"**AI drafting failed** — your own notes "
+                                                   f"are loaded below to edit. {fallback}")
+        st.rerun()
 
-    draft = st.session_state.get("rfi_draft")
-    if not draft:
-        st.divider()
-        past = _list_rfis(pid)
-        if past:
-            st.markdown('<div class="module-tag">Issued RFIs</div>', unsafe_allow_html=True)
-            for r in past[:10]:
-                st.markdown(f"**RFI #{r.get('number')}** — {r.get('subject','')[:60]}  \n"
-                            f"<span style='opacity:.6;font-size:.85em'>"
-                            f"{r.get('date','')} · to {r.get('to_name','')}</span>",
-                            unsafe_allow_html=True)
-        return
 
-    # ---- Review & edit before it goes out ----
-    st.divider()
-    st.markdown(f'<div class="ref-header">Draft — RFI #{draft["number"]}</div>',
+# ------------------------------------------------------------------ step 2
+
+def _review(pid, proj, draft):
+    number = projects.peek_rfi_number(pid)
+    st.markdown(f'<div class="ref-header">Review draft — will be issued as RFI #{number}</div>',
                 unsafe_allow_html=True)
-    st.markdown('<div class="report-box accent-safety">', unsafe_allow_html=True)
+    recip = draft.get("recipient", {})
+    st.caption(f"To {recip.get('name') or '—'}"
+               + (f", {recip['company']}" if recip.get("company") else "")
+               + f" · {draft.get('priority', 'Normal')} · response by {draft.get('due', '')}"
+               + (f" · {draft['sheets']}" if draft.get("sheets") else ""))
 
-    draft["subject"] = st.text_input("Subject", value=draft.get("subject", ""), key="rd_sub")
-    draft["background"] = st.text_area("Background", value=draft.get("background", ""),
-                                       height=70, key="rd_bg")
-    draft["question"] = st.text_area("Information requested", value=draft.get("question", ""),
-                                     height=140, key="rd_q")
-    draft["impact"] = st.text_area("Schedule / cost impact",
-                                   value=draft.get("impact", ""), height=70, key="rd_imp")
-    draft["suggested_resolution"] = st.text_area(
-        "Suggested resolution", value=draft.get("suggested_resolution", ""),
-        height=70, key="rd_sug")
-    st.markdown("</div>", unsafe_allow_html=True)
+    # A form, so the text you issue is exactly the text on screen. Without it
+    # a last edit could still be in flight when the button was pressed.
+    with st.form("rfi_review"):
+        subject = st.text_input("Subject", value=draft.get("subject", ""))
+        background = st.text_area("Background", value=draft.get("background", ""), height=70)
+        question = st.text_area("Information requested", value=draft.get("question", ""),
+                                height=150)
+        impact = st.text_area("Schedule / cost impact", value=draft.get("impact", ""), height=70)
+        resolution = st.text_area("Suggested resolution",
+                                  value=draft.get("suggested_resolution", ""), height=70)
+        company = st.text_input("Your company (on the letterhead)",
+                                value=st.session_state.get("rfi_company", "SCK Contractors"))
+        c_a, c_b, _ = st.columns([1.3, 1, 2.2])
+        go = c_a.form_submit_button(f"Issue RFI #{number}", type="primary")
+        drop = c_b.form_submit_button("Discard draft")
 
-    c_a, c_b = st.columns([1, 1])
-    with c_a:
-        company = st.text_input("Your company (on letterhead)", value="SCK Contractors",
-                                key="rd_co")
-    with c_b:
-        st.markdown("<div style='height:28px'></div>", unsafe_allow_html=True)
-        st.markdown('<div class="btn-ghost">', unsafe_allow_html=True)
-        if st.button("Discard draft", key="rd_discard"):
-            st.session_state.pop("rfi_draft", None)
-            st.rerun()
-        st.markdown("</div>", unsafe_allow_html=True)
+    if drop:
+        st.session_state.pop("rfi_draft", None)
+        st.rerun()
+    if go:
+        if not question.strip():
+            st.warning("The RFI needs a question before it can be issued.")
+            return
+        record = {
+            "project_id": pid, "number": number,
+            "subject": subject.strip(), "background": background.strip(),
+            "question": question.strip(), "impact": impact.strip(),
+            "suggested_resolution": resolution.strip(),
+            "date": datetime.now().strftime("%B %d, %Y"),
+            "due": draft.get("due", ""), "priority": draft.get("priority", "Normal"),
+            "sheets": draft.get("sheets", ""), "spec_section": draft.get("spec_section", ""),
+            "recipient": recip, "company": company.strip(),
+            "to_name": recip.get("name", ""), "to_company": recip.get("company", ""),
+            "created": datetime.now().isoformat(),
+        }
+        try:
+            _pdf_for(record, proj)              # prove the PDF builds BEFORE numbering it
+        except Exception as e:
+            st.error(f"The PDF couldn't be built, so nothing was issued: {e}")
+            return
+        status = _issue(pid, record)
+        st.session_state.rfi_company = company.strip()
+        st.session_state.rfi_issued = record
+        st.session_state.pop("rfi_draft", None)
+        note = projects.save_note(status)
+        if note:
+            st.session_state.rfi_msg = ("warning", note)
+        st.rerun()
 
-    try:
-        pdf_bytes = rfi_engine.build_pdf(
-            draft, proj, st.session_state.get("rfi_recipient", {}), company
-        )
-        recip = st.session_state.get("rfi_recipient", {})
-        if st.download_button(
-            f"Download RFI #{draft['number']} (PDF)", pdf_bytes,
-            f"RFI_{draft['number']}_{proj.get('number') or proj.get('name','project')}.pdf",
-            "application/pdf", key="rd_dl",
-        ):
-            _save_rfi(pid, {
-                "project_id": pid, "number": draft["number"],
-                "subject": draft.get("subject", ""), "question": draft.get("question", ""),
-                "to_name": recip.get("name", ""), "to_company": recip.get("company", ""),
-                "date": draft.get("date", ""), "priority": draft.get("priority", ""),
-                "sheets": draft.get("sheets", ""),
-                "created": datetime.now().isoformat(),
-            })
-    except Exception as e:
-        st.error(f"PDF generation failed: {e}")
+
+# ------------------------------------------------------------------ step 3
+
+def _issued_card(record, proj):
+    with st.container(border=True, key="spcard_rfi_issued"):
+        st.success(f"**RFI #{record['number']} issued and logged** — {record.get('subject', '')}")
+        c1, c2, _ = st.columns([1.4, 1, 2.2])
+        with c1:
+            st.download_button(f"Download RFI #{record['number']} (PDF)",
+                               _pdf_for(record, proj), _filename(record, proj),
+                               "application/pdf", key="rfi_dl_new", type="primary",
+                               **compat.stretch())
+        with c2:
+            if st.button("Start another", key="rfi_another", **compat.stretch()):
+                st.session_state.pop("rfi_issued", None)
+                st.rerun()
+
+
+# --------------------------------------------------------------------- log
+
+def _log(pid, proj):
+    past = _rfis(pid)
+    if not past:
+        return
+    st.divider()
+    st.markdown('<div class="module-tag">RFI Log</div>', unsafe_allow_html=True)
+    st.dataframe(pd.DataFrame([{
+        "#": r.get("number"), "Issued": r.get("date", ""), "Subject": r.get("subject", ""),
+        "To": r.get("to_name", ""), "Priority": r.get("priority", ""),
+        "Response by": r.get("due", ""), "Sheets": r.get("sheets", ""),
+    } for r in past]), hide_index=True, **compat.stretch())
+
+    c1, c2, _ = st.columns([1.6, 1, 2])
+    with c1:
+        labels = {f"RFI #{r.get('number')} — {str(r.get('subject', ''))[:48]}": r for r in past}
+        pick = st.selectbox("Re-download", list(labels), label_visibility="collapsed",
+                            key="rfi_pick")
+    with c2:
+        chosen = labels[pick]
+        if chosen.get("question") is None or "recipient" not in chosen:
+            st.caption("Issued before full copies were kept — not re-downloadable.")
+        else:
+            try:
+                st.download_button("Download PDF", _pdf_for(chosen, proj),
+                                   _filename(chosen, proj), "application/pdf",
+                                   key="rfi_dl_old", **compat.stretch())
+            except Exception as e:
+                st.caption(f"Couldn't rebuild this PDF: {e}")

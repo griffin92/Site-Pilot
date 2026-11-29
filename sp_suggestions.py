@@ -1,8 +1,10 @@
 """Photo analysis and the two-week look-ahead engine.
 
-The look-ahead is the payoff feature: it reconciles what the drawings say
-SHOULD be happening against what the photos show IS happening, and turns the
-gap into an actionable plan.
+The look-ahead reconciles what the SCHEDULE says should be happening in the
+next two weeks against what the photos show IS happening, and turns the gap
+into an action plan. The schedule side is real dates computed in Python --
+the model is handed the tasks that fall in the window, not asked to find
+them in a wall of text.
 """
 import sp_ai as ai
 import sp_prompts as prompts
@@ -10,38 +12,52 @@ from sp_config import PHOTO_BATCH
 
 
 def analyze_photos(photos, focus=""):
-    """photos: list of (label, PIL.Image). Returns observation text."""
-    if not photos:
-        return "No photos to analyze."
-    labels = ", ".join(lbl for lbl, _ in photos[:PHOTO_BATCH])
-    user = (
-        f"Review these jobsite photos ({labels}) and report your field observations.\n"
-        + (f"\nSPECIFIC FOCUS REQUESTED: {focus}\n" if focus else "")
-        + "\nReport only what is actually visible in the photos."
-    )
-    return ai.analyze_images(photos, prompts.PHOTO_ANALYST, user, batch_size=PHOTO_BATCH)
+    """photos: list of (label, PIL.Image). Returns (text, failed_count).
+    Raises if no batch could be analyzed."""
+    def prompt_fn(labels):
+        listing = "\n".join(f"  PHOTO {n}: {lbl}" for n, lbl in enumerate(labels, 1))
+        return (f"Review these {len(labels)} jobsite photos and report your field "
+                f"observations. They are, in order:\n{listing}\n"
+                + (f"\nSPECIFIC FOCUS REQUESTED: {focus}\n" if focus else "")
+                + "\nRefer to each photo by its label. Report only what is actually visible.")
+    return ai.analyze_images(photos, prompts.PHOTO_ANALYST, prompt_fn, batch_size=PHOTO_BATCH)
 
 
-def two_week_lookahead(photo_observations, schedule_context="",
-                       scope_context="", today_label="", extra_notes=""):
-    """Reconciles planned scope/schedule against observed field conditions."""
+def _task_lines(rows, limit=60):
+    out = []
+    for t in rows[:limit]:
+        out.append(f"- {t['task']} | {t['start'].strftime('%a %b %d')} to "
+                   f"{t['end'].strftime('%a %b %d')} | {t['work_days']} working days"
+                   + (f" | phase: {t['phase']}" if t.get("phase") else ""))
+    if len(rows) > limit:
+        out.append(f"- ...and {len(rows) - limit} more")
+    return "\n".join(out) or "- none"
+
+
+def two_week_lookahead(photo_observations="", window=None, schedule_text="",
+                       today_label="", extra_notes=""):
+    """window: output of schedule.window_tasks(), preferred. schedule_text is
+    the fallback for timelines saved before tasks were stored with them."""
     parts = [f"TODAY'S DATE: {today_label}"] if today_label else []
 
-    if scope_context:
-        parts.append("PROJECT SCOPE (from drawings):\n" + scope_context[:4000])
-    if schedule_context:
-        parts.append("PLANNED SCHEDULE:\n" + schedule_context[:4000])
+    if window and window.get("total"):
+        parts.append("BASELINE SCHEDULE — dates are computed and fixed, do not recalculate:")
+        parts.append("ACTIVE IN THE NEXT TWO WEEKS:\n" + _task_lines(window["active"]))
+        parts.append("SHOULD ALREADY BE COMPLETE PER BASELINE (most recent last):\n"
+                     + _task_lines(window["should_be_complete"][-25:]))
+        parts.append("STARTING IN THE TWO WEEKS AFTER THAT (prepare now):\n"
+                     + _task_lines(window["next"]))
+    elif schedule_text:
+        parts.append("PLANNED SCHEDULE (narrative):\n" + schedule_text[:12000])
+
     if photo_observations:
-        parts.append("FIELD OBSERVATIONS (from recent jobsite photos):\n" + photo_observations[:4000])
+        parts.append("FIELD OBSERVATIONS (from recent jobsite photos):\n"
+                     + photo_observations[:6000])
+    else:
+        parts.append("FIELD OBSERVATIONS: none on file.")
     if extra_notes:
         parts.append("SUPERINTENDENT NOTES:\n" + extra_notes)
 
-    if not (schedule_context or photo_observations):
-        return ("Not enough context yet. Generate a timeline and/or analyze jobsite photos "
-                "first, then run the look-ahead so it has something to reconcile.")
-
-    parts.append(
-        "Produce the two-week look-ahead and action plan per your instructions. "
-        "Where the photos and the planned schedule disagree, say so explicitly."
-    )
+    parts.append("Produce the two-week look-ahead and action plan per your instructions. "
+                 "Where the photos and the schedule disagree, say so explicitly.")
     return ai.generate(["\n\n".join(parts)], prompts.SUGGESTION, 0.3)

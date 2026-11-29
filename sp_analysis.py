@@ -11,7 +11,6 @@ import re
 
 import sp_ai as ai
 import sp_prompts as prompts
-from sp_config import DEEP_SCAN_BATCH
 
 
 # ------------------------------------------------------------------ helpers
@@ -50,36 +49,92 @@ SEVERITY_RANK = {"critical": 0, "high": 1, "medium": 2, "low": 3}
 
 # -------------------------------------------------------------- clash audit
 
-CLASH_SCHEMA = """Return ONLY a JSON array. Each element must have exactly these fields:
-- "issue": the problem, stated specifically (string)
+ISSUE_FIELDS = """- "issue": the problem, stated specifically (string)
 - "category": one of "Phasing/Scope", "Equipment-MEP", "Spatial Clash", "Utility Capacity", "Code/Life Safety", "Missing Dimensions"
 - "severity": one of "Critical", "High", "Medium"
 - "sheets": the sheet name(s) this was found on (string)
-- "impact": the practical field consequence if it isn't resolved (string)
+- "impact": the practical field consequence if it isn't resolved (string)"""
 
-If you find no qualifying issues on these sheets, return an empty array: []
-Do not include cosmetic or drafting-quality observations."""
+CLASH_SCHEMA = """Return ONLY a JSON array. It holds two kinds of element.
+
+1. ISSUES you can already see on these sheets. Each has "type": "issue" and:
+""" + ISSUE_FIELDS + """
+
+2. COORDINATION FACTS -- what another trade would need to check against this
+sheet. Each has "type": "fact", "sheet" (the sheet name) and "fact" (one
+specific sentence). Record, with tags, sizes, ratings and locations (room
+name or gridline) wherever they are printed:
+   - equipment and what it needs: voltage/phase/amps, gas load, water, drain, exhaust, weight
+   - what is actually provided: circuits and breakers, panel capacity, pipe and duct sizes, structural supports
+   - structure that work must avoid or bear on: beams, footings, shear walls, slab depressions, rated assemblies
+   - ceiling heights, plenum depths, clearances shown, door swings at egress
+   - demolition and existing-to-remain notes
+Skip anything not printed on the sheet. 10-25 facts per sheet is typical.
+
+If a sheet has neither, contribute nothing for it. Do not include cosmetic or
+drafting-quality observations."""
+
+CROSS_SCHEMA = """Return ONLY a JSON array of conflicts BETWEEN sheets. Each element has exactly:
+""" + ISSUE_FIELDS + """
+
+Report a conflict only when two or more of the facts above, from different
+sheets, cannot both be true or leave something unbuildable -- and name those
+sheets. Do not repeat the issues already listed. If the facts reveal no
+cross-sheet conflict, return []."""
 
 
 def clash_audit(file_bytes, pages, label_fn=None):
-    """Returns (findings, warnings). findings: list of dicts."""
+    """Returns (findings, warnings, report). findings: list of dicts.
+
+    TWO PASSES, because the expensive clashes are BETWEEN sheets -- the hood
+    is on the kitchen plan, the beam is on the framing plan, the circuit is
+    on the panel schedule -- and no single call can hold a whole set at a
+    resolution where any of it is legible.
+      1. Read every sheet at full detail. Report what's wrong on its face,
+         and write down the facts another trade would need to check.
+      2. One text-only call cross-checks all the facts against each other.
+    """
     user = ("Audit the attached drawing sheets. Apply the Frankenstein Rule and the other "
             "five critical failure points. Report only major, expensive, schedule-killing "
             "issues.\n\n" + CLASH_SCHEMA)
 
-    records, failed = ai.batched_json_scan(
-        file_bytes, pages, prompts.CLASH, user,
-        batch_size=DEEP_SCAN_BATCH, label_fn=label_fn,
+    records, report = ai.scan(
+        file_bytes, pages, prompts.CLASH, user, label_fn=label_fn,
         progress_label="Auditing sheets",
     )
-    findings = _dedupe(records, ["issue"])
-    findings.sort(key=lambda r: SEVERITY_RANK.get(str(r.get("severity", "")).lower(), 9))
+    issues = [r for r in records
+              if str(r.get("type", "issue")).lower() != "fact" and str(r.get("issue", "")).strip()]
+    facts = [r for r in records
+             if str(r.get("type", "")).lower() == "fact" and str(r.get("fact", "")).strip()]
+    warnings = ai.report_messages(report)
 
-    warnings = []
-    if failed:
-        warnings.append(f"{len(failed)} sheet group(s) returned unreadable output: "
-                        f"{'; '.join(failed)[:120]}")
-    return findings, warnings
+    sheets_with_facts = {str(f.get("sheet", "")) for f in facts}
+    if len(sheets_with_facts) > 1:
+        fact_text = "\n".join(f"[{f.get('sheet', '?')}] {f['fact']}" for f in facts)[:160000]
+        known = "\n".join(f"- {i['issue']} ({i.get('sheets', '')})" for i in issues) or "- none"
+        cross, err = ai.generate_json(
+            [f"COORDINATION FACTS, extracted sheet by sheet from one drawing set:\n\n"
+             f"{fact_text}\n\nISSUES ALREADY FOUND WITHIN SINGLE SHEETS:\n{known}\n\n"
+             + CROSS_SCHEMA],
+            prompts.CLASH, temperature=0.1, default=None, with_error=True)
+        rows = ai.unwrap_list(cross)
+        if err is not None or rows is None:
+            kind = ai.classify_error(err) if err is not None else "unparseable"
+            warnings.append("**The cross-sheet check did not run** — only problems visible "
+                            "within a single sheet are listed. "
+                            + ai.explain_error(kind, err))
+        else:
+            for r in rows:
+                if isinstance(r, dict) and str(r.get("issue", "")).strip():
+                    r["cross_sheet"] = True
+                    issues.append(r)
+
+    for i in issues:
+        i.pop("type", None)
+    findings = _dedupe(issues, ["issue"])
+    findings.sort(key=lambda r: SEVERITY_RANK.get(str(r.get("severity", "")).lower(), 9))
+    report["facts"] = len(facts)
+    return findings, warnings, report
 
 
 # ------------------------------------------------------------------ takeoff
@@ -99,12 +154,11 @@ guessing. If nothing is quantifiable on these sheets, return an empty array: []"
 
 
 def takeoff(file_bytes, pages, label_fn=None):
-    """Returns (items, warnings). items: list of dicts."""
+    """Returns (items, warnings, report). items: list of dicts."""
     user = ("Perform a material takeoff from the attached sheets.\n\n" + TAKEOFF_SCHEMA)
 
-    records, failed = ai.batched_json_scan(
-        file_bytes, pages, prompts.TAKEOFF, user,
-        batch_size=DEEP_SCAN_BATCH, label_fn=label_fn,
+    records, report = ai.scan(
+        file_bytes, pages, prompts.TAKEOFF, user, label_fn=label_fn,
         progress_label="Counting materials",
     )
 
@@ -127,10 +181,7 @@ def takeoff(file_bytes, pages, label_fn=None):
     items = _dedupe(clean, ["item", "material", "unit", "sheet"])
     items.sort(key=lambda r: (str(r.get("division", "zz")), str(r.get("item", ""))))
 
-    warnings = []
-    if failed:
-        warnings.append(f"{len(failed)} sheet group(s) returned unreadable output: "
-                        f"{'; '.join(failed)[:120]}")
+    warnings = ai.report_messages(report)
     if unparsed:
         warnings.append(f"{unparsed} line(s) had an unreadable quantity and were dropped — "
                         f"this takeoff is incomplete.")
@@ -138,7 +189,7 @@ def takeoff(file_bytes, pages, label_fn=None):
     if derived:
         warnings.append(f"{derived} of {len(items)} quantities were calculated rather than "
                         f"read directly off the drawings - verify before ordering.")
-    return items, warnings
+    return items, warnings, report
 
 
 def takeoff_totals(items):
@@ -173,26 +224,19 @@ def group_by_division(items):
 
 # ----------------------------------------------------------------- the rest
 
-def submittals(file_bytes, pages):
+def submittals(file_bytes, pages, label_fn=None):
+    """Returns (items, warnings, report)."""
     schema = """Return ONLY a JSON array. Each element must have:
 - "item": what must be submitted (string)
 - "type": one of "Shop Drawing", "Product Data", "Sample", "Certificate", "Closeout"
 - "spec_section": spec section number if identifiable, else "" (string)
 Return [] if none found."""
-    records, _ = ai.batched_json_scan(
+    records, report = ai.scan(
         file_bytes, pages, prompts.SUBMITTAL,
         "Extract every submittal requirement from these specification pages.\n\n" + schema,
-        batch_size=DEEP_SCAN_BATCH, progress_label="Scanning specifications",
+        label_fn=label_fn, progress_label="Scanning specifications",
     )
-    return _dedupe(records, ["item"])
-
-
-def doc_intel(file_bytes, pages):
-    user = ("Summarize the primary purpose, key data points, financial impacts, schedule "
-            "impacts, and critical risks in this document.")
-    return ai.batched_scan(file_bytes, pages, prompts.DOC_INTEL, user,
-                           batch_size=DEEP_SCAN_BATCH,
-                           progress_label="Reading document")
+    return _dedupe(records, ["item"]), ai.report_messages(report), report
 
 
 INDEX_BATCH = 8   # sheets per call -- ~8x fewer round trips than one-per-page
@@ -299,11 +343,7 @@ def build_index(file_bytes, total_pages, progress_cb=None, only_pages=None,
                 fatal_kind = kind
                 failures.extend(p for p in batch if p not in failures)
                 break
-        if isinstance(got, dict):
-            for v in got.values():
-                if isinstance(v, list):
-                    got = v
-                    break
+        got = ai.unwrap_list(got)
 
         resolved = set()
         if isinstance(got, list):
@@ -458,3 +498,36 @@ def quota_hints(raw):
         out.append("No recognizable quota metric in the text above — paste it to Claude "
                    "and it can be read directly.")
     return out
+
+
+# -------------------------------------------------------------- sheet scales
+
+def find_scales(file_bytes, page, label):
+    """Read the scale notations printed on one sheet.
+
+    Returns (scales, error): scales is [{"title", "scale"}], error is the
+    exception if the call failed. The user picks from these -- nothing is
+    applied automatically, because a sheet can carry several scales and the
+    model cannot know which drawing is about to be measured.
+    """
+    user = ("List every drawing title and its printed scale on this sheet, including "
+            "any sheet-wide scale in the title block.\n\n"
+            'Return ONLY a JSON array: [{"title": "FLOOR PLAN", "scale": "1/4\\" = 1\'-0\\""}]\n'
+            'Copy each scale exactly as printed. Skip anything marked NTS, NOT TO SCALE or '
+            'AS NOTED. If no scale is legible return [].\n\n' + ai.TILE_NOTE)
+    payload = [user] + ai.sheet_parts(file_bytes, page, label, detail=True)
+    got, err = ai.generate_json(payload, prompts.SCALE_READER, temperature=0.0,
+                                default=None, with_error=True)
+    if err is not None:
+        return [], err
+    out, seen = [], set()
+    for r in ai.unwrap_list(got) or []:
+        if not isinstance(r, dict):
+            continue
+        scale = str(r.get("scale") or "").strip()
+        title = str(r.get("title") or "").strip()[:60]
+        if not scale or scale.lower() in seen:
+            continue
+        seen.add(scale.lower())
+        out.append({"title": title, "scale": scale[:40]})
+    return out, None

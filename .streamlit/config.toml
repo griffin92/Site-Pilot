@@ -1,0 +1,15 @@
+# Accent colour for Streamlit's own widgets (tabs, radios, checkboxes, focus
+# rings) so they match the app instead of the default red.
+#
+# Set per-theme on purpose. A plain [theme] section makes Streamlit build one
+# custom theme on a LIGHT base and stop following the viewer's system setting,
+# which would flip a dark-mode user to light. With both variants defined the
+# app keeps following light/dark and only the accent changes.
+[theme.light]
+primaryColor = "#E8590C"
+
+[theme.dark]
+primaryColor = "#E8590C"
+
+[browser]
+gatherUsageStats = false

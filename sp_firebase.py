@@ -9,7 +9,6 @@ on with no code changes.
 Call is_live() if you need to tell the user which mode they're in.
 """
 import json
-import io
 import streamlit as st
 
 _FB = {"app": None, "db": None, "bucket": None, "live": False, "error": None}
@@ -73,14 +72,48 @@ def has_storage() -> bool:
 
 # ---------------------------------------------------------------- Firestore
 
+def _fail(e):
+    """Every failed operation leaves its cause behind. Returning a bare
+    False/None/[] made a quota-exhausted or unreachable Firestore look
+    exactly like 'nothing saved here yet'."""
+    _FB["last_error"] = str(e)[:300]
+
+
 def doc_set(collection, doc_id, data):
+    """Create or MERGE. Nested maps merge key-by-key -- right for adding
+    fields, wrong for replacing a map (see doc_update)."""
     _init()
     if not _FB["live"]:
         return False
     try:
         _FB["db"].collection(collection).document(doc_id).set(data, merge=True)
         return True
-    except Exception:
+    except Exception as e:
+        _fail(e)
+        return False
+
+
+def doc_update(collection, doc_id, fields):
+    """Replace the given top-level fields WHOLE.
+
+    set(merge=True) merges maps, so saving a 40-sheet index over a 100-sheet
+    one left sheets 41-100 behind forever. update() swaps the field outright.
+    Falls back to a merge-set when the document doesn't exist yet.
+    """
+    _init()
+    if not _FB["live"]:
+        return False
+    try:
+        ref = _FB["db"].collection(collection).document(doc_id)
+        try:
+            ref.update(fields)
+        except Exception as e:
+            if "not found" not in str(e).lower() and "no document" not in str(e).lower():
+                raise
+            ref.set(fields, merge=True)
+        return True
+    except Exception as e:
+        _fail(e)
         return False
 
 
@@ -91,7 +124,8 @@ def doc_get(collection, doc_id):
     try:
         snap = _FB["db"].collection(collection).document(doc_id).get()
         return snap.to_dict() if snap.exists else None
-    except Exception:
+    except Exception as e:
+        _fail(e)
         return None
 
 
@@ -131,9 +165,7 @@ def doc_list(collection, where=None, order_by=None, limit=200):
             out.append(item)
         return out
     except Exception as e:
-        # Record the cause. Returning a bare [] made a quota-exhausted or
-        # index-missing Firestore indistinguishable from an empty project.
-        _FB["last_error"] = str(e)
+        _fail(e)
         return []
 
 
@@ -148,7 +180,8 @@ def doc_delete(collection, doc_id):
     try:
         _FB["db"].collection(collection).document(doc_id).delete()
         return True
-    except Exception:
+    except Exception as e:
+        _fail(e)
         return False
 
 
@@ -161,9 +194,12 @@ def upload_bytes(path, data, content_type="application/octet-stream"):
         return None
     try:
         blob = _FB["bucket"].blob(path)
-        blob.upload_from_string(data, content_type=content_type)
+        # Default timeout is 60s, which a 60 MB drawing set on jobsite
+        # internet will not make.
+        blob.upload_from_string(data, content_type=content_type, timeout=900)
         return path
-    except Exception:
+    except Exception as e:
+        _fail(e)
         return None
 
 
@@ -174,9 +210,11 @@ def download_bytes(path):
     try:
         blob = _FB["bucket"].blob(path)
         if not blob.exists():
+            _fail("file not found in storage")
             return None
-        return blob.download_as_bytes()
-    except Exception:
+        return blob.download_as_bytes(timeout=900)
+    except Exception as e:
+        _fail(e)
         return None
 
 
@@ -187,5 +225,6 @@ def delete_blob(path):
     try:
         _FB["bucket"].blob(path).delete()
         return True
-    except Exception:
+    except Exception as e:
+        _fail(e)
         return False

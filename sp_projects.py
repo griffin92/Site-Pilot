@@ -1,14 +1,20 @@
 """Project directory: create, list, recall.
 
 THE POINT OF THIS MODULE: the drawing index (sheet number -> sheet name) is
-expensive to build -- one AI call per sheet, so ~100 calls on a full set.
-Once built it never changes for that drawing set, so it's stored with the
-project and reloaded instantly on recall. Same for generated artifacts
-(timelines, audits, Q&A history): computed once, recalled free.
+expensive to build, so it's stored with the project and reloaded instantly on
+recall. Same for generated artifacts (timelines, audits, Q&A history):
+computed once, recalled free.
 
 Works with or without Firebase. Without it, projects live in session state
 and vanish when the session ends -- the API is identical either way.
+
+READS ARE CACHED PER SESSION. Streamlit reruns the whole script on every
+click, and every tab renders on every rerun, so uncached lookups meant eight
+or more Firestore round trips per interaction -- each one a visible stall.
+This is a single-user tool, so the session's own copy is authoritative: reads
+hit Firestore once, writes update both.
 """
+import hashlib
 import uuid
 from datetime import datetime
 
@@ -17,23 +23,37 @@ import streamlit as st
 import sp_firebase as firebase
 from sp_config import COL_PROJECTS, COL_ARTIFACTS
 
+# Session keys that must survive a project switch. Everything else is
+# project-scoped and gets cleared -- an allow-list, because a deny-list of
+# "keys to clear" went stale every time a feature added one, and the last
+# project's results then showed up under the next one.
+KEEP_ON_SWITCH = {"_authed", "_local_projects", "_local_artifacts",
+                  "_session_photos", "_session_rfis", "_local_docs"}
+
+
+def close_project():
+    for k in list(st.session_state.keys()):
+        if k not in KEEP_ON_SWITCH:
+            st.session_state.pop(k, None)
+
 
 def _local_store():
-    if "_local_projects" not in st.session_state:
-        st.session_state._local_projects = {}
-    return st.session_state._local_projects
+    return st.session_state.setdefault("_local_projects", {})
 
 
 def _local_artifacts():
-    if "_local_artifacts" not in st.session_state:
-        st.session_state._local_artifacts = {}
-    return st.session_state._local_artifacts
+    return st.session_state.setdefault("_local_artifacts", {})
+
+
+def _art_cache():
+    return st.session_state.setdefault("_art_cache", {})
 
 
 # ----------------------------------------------------------------- projects
 
 def create_project(name, number="", client="", location="", notes=""):
     pid = uuid.uuid4().hex[:12]
+    now = datetime.now().isoformat()
     record = {
         "id": pid,
         "name": name.strip(),
@@ -41,60 +61,57 @@ def create_project(name, number="", client="", location="", notes=""):
         "client": client.strip(),
         "location": location.strip(),
         "notes": notes.strip(),
-        "created": datetime.now().isoformat(),
-        "updated": datetime.now().isoformat(),
+        "created": now,
+        "updated": now,
         "drawing_index": {},
         "pdf_path": "",
         "pdf_name": "",
+        "pdf_sig": "",
         "sheet_count": 0,
         "rfi_counter": 0,
     }
     if not firebase.doc_set(COL_PROJECTS, pid, record):
         _local_store()[pid] = record
-    return pid
+    return record
 
 
 def list_projects():
     if firebase.is_live():
         items = firebase.doc_list(COL_PROJECTS)
-        if items:
-            return sorted(items, key=lambda p: p.get("updated", ""), reverse=True)
-        return []
+        return sorted(items, key=lambda p: p.get("updated", ""), reverse=True)
     return sorted(_local_store().values(), key=lambda p: p.get("updated", ""), reverse=True)
 
 
 def get_project(pid):
+    """Fresh read. A local copy that is NEWER than the cloud one wins: that
+    only happens when a cloud write failed, and re-reading the stale cloud
+    copy would silently undo the work that was salvaged."""
     if not pid:
         return None
-    rec = firebase.doc_get(COL_PROJECTS, pid)
-    if rec:
-        return rec
-    return _local_store().get(pid)
+    remote = firebase.doc_get(COL_PROJECTS, pid)
+    local = _local_store().get(pid)
+    if remote and local:
+        return local if local.get("updated", "") > remote.get("updated", "") else remote
+    return remote or local
 
 
 def update_project(pid, **fields):
     """Returns where it landed: "cloud", "session", or "lost".
 
-    "lost" is the dangerous one and used to be invisible: Firebase is
-    connected, the write fails, and the project isn't in the local store
-    either (because it was loaded FROM Firestore) -- so the change survives
-    only until the tab closes. For a drawing index that costs ~100 AI calls to
-    rebuild, that silence is expensive.
+    "lost" means Firebase is connected but the write failed, so the change
+    lives only in this browser tab. Fields are REPLACED whole (see
+    firebase.doc_update) so a shorter drawing index really is shorter.
     """
     fields["updated"] = datetime.now().isoformat()
     status = "cloud"
-    if not firebase.doc_set(COL_PROJECTS, pid, fields):
+    if not firebase.doc_update(COL_PROJECTS, pid, fields):
         store = _local_store()
-        if pid in store:
-            store[pid].update(fields)
-        else:
-            # Keep a local copy regardless, so the work isn't thrown away
-            store[pid] = {**(get_project(pid) or {"id": pid}), **fields}
-        # Status reflects what the user EXPECTED, not what we salvaged. With
-        # Firebase connected, a failed write is "lost" every time -- otherwise
-        # the warning would fire once and then go quiet while cloud saving
-        # stayed broken.
+        base = store.get(pid) or st.session_state.get("active_project") or {"id": pid}
+        store[pid] = {**base, **fields}
         status = "lost" if firebase.is_live() else "session"
+    else:
+        # A later successful write supersedes any salvaged copy
+        _local_store().pop(pid, None)
 
     active = st.session_state.get("active_project")
     if isinstance(active, dict) and active.get("id") == pid:
@@ -107,45 +124,56 @@ def delete_project(pid):
     _local_store().pop(pid, None)
 
 
-def next_rfi_number(pid):
-    """Atomic-ish increment. Single-user, so a read-modify-write is fine."""
-    proj = get_project(pid) or {}
-    n = int(proj.get("rfi_counter", 0)) + 1
-    update_project(pid, rfi_counter=n)
-    return n
+def peek_rfi_number(pid):
+    proj = st.session_state.get("active_project") or get_project(pid) or {}
+    return int(proj.get("rfi_counter", 0) or 0) + 1
+
+
+def claim_rfi_number(pid, number):
+    """Called when an RFI is actually issued, so discarded drafts don't leave
+    gaps in the log -- a gap in RFI numbering gets questioned at closeout."""
+    return update_project(pid, rfi_counter=int(number))
 
 
 # ---------------------------------------------------------------- drawings
 
+def pdf_signature(file_bytes, pages):
+    """Identity of a drawing set: content hash + page count."""
+    return f"{hashlib.sha1(file_bytes).hexdigest()[:16]}:{int(pages)}"
+
+
 def save_drawing_index(pid, index):
-    """The expensive artifact -- saved once, recalled forever.
-    Returns the persistence status so the caller can warn on a silent miss."""
     return update_project(pid, drawing_index=index, sheet_count=len(index))
 
 
-def save_pdf(pid, file_bytes, filename):
-    """Stores the drawing PDF. Needs Firebase Storage (Blaze plan); without
-    it the bytes stay in session and must be re-uploaded next session."""
-    path = firebase.upload_bytes(f"projects/{pid}/drawings/{filename}", file_bytes, "application/pdf")
+def save_pdf(pid, file_bytes, filename, signature=""):
+    """Stores the drawing PDF. Returns "cloud", "session" (no Storage
+    configured) or "failed" (Storage configured but the upload didn't land)."""
+    fields = {"pdf_name": filename, "pdf_sig": signature}
+    path = firebase.upload_bytes(f"projects/{pid}/drawings/{filename}", file_bytes,
+                                 "application/pdf")
     if path:
-        update_project(pid, pdf_path=path, pdf_name=filename)
-        return True
-    update_project(pid, pdf_name=filename)
-    return False
+        fields["pdf_path"] = path
+        update_project(pid, **fields)
+        return "cloud"
+    update_project(pid, **fields)
+    return "failed" if firebase.has_storage() else "session"
 
 
 def load_pdf(pid):
-    proj = get_project(pid) or {}
+    proj = st.session_state.get("active_project") or get_project(pid) or {}
     path = proj.get("pdf_path")
-    if path:
-        return firebase.download_bytes(path)
-    return None
+    return firebase.download_bytes(path) if path else None
 
 
 # --------------------------------------------------------------- artifacts
 
 def save_artifact(pid, kind, payload, label=""):
-    """kind: timeline | audit | takeoff | estimate | qa | suggestion"""
+    """kind: timeline | audit | takeoff | estimate | qa | lookahead | photo_review
+
+    Returns "cloud", "session" or "lost" -- same meaning as update_project.
+    The session copy is always kept, so the result stays on screen either way.
+    """
     aid = uuid.uuid4().hex[:12]
     record = {
         "id": aid,
@@ -155,33 +183,64 @@ def save_artifact(pid, kind, payload, label=""):
         "payload": payload,
         "created": datetime.now().isoformat(),
     }
+    status = "cloud"
     if not firebase.doc_set(COL_ARTIFACTS, aid, record):
         _local_artifacts().setdefault(pid, []).append(record)
-    return aid
-
-
-def list_artifacts(pid, kind=None):
-    """Artifacts for a project, newest first.
-
-    The kind is pushed INTO the query rather than filtered afterwards. It used
-    to fetch every artifact for the project under a 200-document cap and filter
-    in Python -- and since every Q&A writes an artifact, a working project
-    crosses 200 quickly. Past that, the cap returned an arbitrary subset and
-    the saved timeline could silently vanish from it. Filtering server-side
-    keeps each kind well inside the cap and cuts the read volume too.
-    """
-    if firebase.is_live():
-        clauses = [("project_id", "==", pid)]
-        if kind:
-            clauses.append(("kind", "==", kind))
-        items = firebase.doc_list(COL_ARTIFACTS, where=clauses)
+        status = "lost" if firebase.is_live() else "session"
+    cache = _art_cache()
+    if (pid, kind) in cache:
+        cache[(pid, kind)].insert(0, record)
     else:
-        items = list(_local_artifacts().get(pid, []))
-        if kind:
-            items = [i for i in items if i.get("kind") == kind]
-    return sorted(items, key=lambda a: a.get("created", ""), reverse=True)
+        cache[(pid, kind)] = [record] + _fetch_artifacts(pid, kind, skip_id=aid)
+    return status
+
+
+def _fetch_artifacts(pid, kind, skip_id=None):
+    if firebase.is_live():
+        items = firebase.doc_list(COL_ARTIFACTS, where=[("project_id", "==", pid),
+                                                        ("kind", "==", kind)])
+        # plus anything that failed to upload this session
+        items += [a for a in _local_artifacts().get(pid, []) if a.get("kind") == kind]
+    else:
+        items = [a for a in _local_artifacts().get(pid, []) if a.get("kind") == kind]
+    seen, out = set(), []
+    for a in items:
+        if a.get("id") in seen or a.get("id") == skip_id:
+            continue
+        seen.add(a.get("id"))
+        out.append(a)
+    return sorted(out, key=lambda a: a.get("created", ""), reverse=True)
+
+
+def list_artifacts(pid, kind):
+    """Artifacts of one kind for a project, newest first. The kind goes INTO
+    the query so each stays well inside Firestore's result cap."""
+    cache = _art_cache()
+    if (pid, kind) not in cache:
+        cache[(pid, kind)] = _fetch_artifacts(pid, kind)
+    return cache[(pid, kind)]
 
 
 def latest_artifact(pid, kind):
     items = list_artifacts(pid, kind)
     return items[0] if items else None
+
+
+def latest_payload(pid, kind, default=None):
+    item = latest_artifact(pid, kind)
+    return item.get("payload", default) if item else default
+
+
+SAVE_NOTES = {
+    "session": "Kept for this session only — cloud storage isn't connected.",
+    "lost": "**Could not save to the cloud.** This result is on screen for this "
+            "session only. Check your connection and run it again to keep it.",
+}
+
+
+def save_note(status):
+    """Warning text for a save status, or None when it landed in the cloud."""
+    if status == "lost":
+        err = firebase.last_error()
+        return SAVE_NOTES["lost"] + (f" ({err[:140]})" if err else "")
+    return None

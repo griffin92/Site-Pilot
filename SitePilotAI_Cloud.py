@@ -5,6 +5,7 @@ sidebar. Project selection sits in a title block across the top, the way a
 real sheet is identified.
 """
 import hmac
+import html
 from datetime import datetime
 
 import streamlit as st
@@ -22,27 +23,43 @@ import sp_estimator as estimator
 import sp_photos as photos
 import sp_rfi_panel as rfi_panel
 import sp_viewer as viewer
+import sp_compat as compat
 
 st.markdown(THEME_CSS, unsafe_allow_html=True)
 
 
 # ------------------------------------------------------------------ helpers
 
-def _title_block(proj, sheet_count, live):
+def _flash(level, text):
+    """Queue a message for the NEXT run. Anything written to the page just
+    before st.rerun() is erased before it can be read."""
+    st.session_state.setdefault("_flash", []).append((level, text))
+
+
+def _show_flashes():
+    for level, text in st.session_state.pop("_flash", []):
+        getattr(st, level, st.info)(text)
+
+
+def _title_block(proj, sheet_count, live, protected):
+    e = lambda v: html.escape(str(v))
     pill = ('<span class="pill pill-live">Cloud</span>' if live
             else '<span class="pill pill-local">Session</span>')
+    if not protected:
+        pill += '<span class="pill pill-warn" title="Add APP_PASSWORD to your Streamlit ' \
+                'secrets — anyone with the URL can open this app.">No password</span>'
     st.markdown(f"""
         <div class="title-block">
             <div class="tb-field tb-brand"><div class="tb-value">SP</div></div>
             <div class="tb-field"><div class="tb-label">Project</div>
-                <div class="tb-value">{proj.get('name','—')}</div></div>
+                <div class="tb-value">{e(proj.get('name') or '—')}</div></div>
             <div class="tb-field"><div class="tb-label">Number</div>
-                <div class="tb-value">{proj.get('number') or '—'}</div></div>
+                <div class="tb-value">{e(proj.get('number') or '—')}</div></div>
             <div class="tb-field"><div class="tb-label">Sheets</div>
-                <div class="tb-value">{sheet_count or '—'}</div></div>
-            <div class="tb-field"><div class="tb-label">Date</div>
+                <div class="tb-value">{e(sheet_count or '—')}</div></div>
+            <div class="tb-field tb-date"><div class="tb-label">Date</div>
                 <div class="tb-value">{datetime.now().strftime('%m.%d.%Y')}</div></div>
-            <div class="tb-field"><div class="tb-label">Sync</div>
+            <div class="tb-field"><div class="tb-label">Status</div>
                 <div class="tb-value">{pill}</div></div>
         </div>
     """, unsafe_allow_html=True)
@@ -51,207 +68,245 @@ def _title_block(proj, sheet_count, live):
 def _project_gate():
     """Landing: pick an existing project or create one."""
     st.markdown("""
-        <div style="text-align:center;padding:56px 20px 30px;">
+        <div style="text-align:center;padding:44px 20px 26px;">
             <div class="hero-eyebrow">Field Intelligence System</div>
             <h1 class="hero-title">Site Pilot</h1>
-            <p class="hero-sub">Select a project to pick up where you left off,
-            or start a new one.</p>
+            <div class="hero-sub">Select a project to pick up where you left off,
+            or start a new one.</div>
         </div>
     """, unsafe_allow_html=True)
 
     if not firebase.is_live():
         st.info(f"**{firebase.status_note()}** — the app works fully, but projects "
-                f"won't persist after you close it. See SETUP.md to connect Firebase.")
+                f"won't persist after you close it.")
 
     existing = projects.list_projects()
+    if firebase.is_live() and not existing and firebase.last_error():
+        st.error(f"**Couldn't load your projects from the cloud.** They are not gone — "
+                 f"the lookup failed: {firebase.last_error()}")
+
     c_left, c_right = st.columns([1, 1], gap="large")
 
     with c_left:
-        st.markdown('<div class="tool-card">', unsafe_allow_html=True)
-        st.markdown('<div class="module-tag">Open Project</div>', unsafe_allow_html=True)
-        if existing:
-            # Enumerate-prefixed so two projects sharing a name can't collide
-            labels = [f"{p.get('name','Untitled')}"
-                      f"{'  ·  #' + p['number'] if p.get('number') else ''}"
-                      f"  ·  {p.get('sheet_count', 0)} sheets"
-                      for p in existing]
-            seen = {}
-            for i, l in enumerate(labels):
-                if l in seen:
-                    labels[i] = f"{l}  ({i + 1})"
-                seen[labels[i]] = i
-            pick = st.selectbox("Project", labels, label_visibility="collapsed")
-            chosen = existing[seen[pick]]
-            if st.button("Open", key="open_proj"):
-                st.session_state.active_project = chosen
-                st.rerun()
-            st.caption(f"Last updated {chosen.get('updated','')[:10]}")
-        else:
-            st.caption("No saved projects yet.")
-        st.markdown("</div>", unsafe_allow_html=True)
+        with st.container(border=True, key="spcard_open"):
+            st.markdown('<div class="module-tag">Open Project</div>', unsafe_allow_html=True)
+            if existing:
+                labels = [f"{p.get('name', 'Untitled')}"
+                          f"{'  ·  #' + p['number'] if p.get('number') else ''}"
+                          f"  ·  {p.get('sheet_count', 0)} sheets"
+                          for p in existing]
+                # Two projects can share a name; the dropdown must still tell
+                # them apart or it opens the wrong one.
+                seen = {}
+                for i, l in enumerate(labels):
+                    if l in seen:
+                        labels[i] = f"{l}  ({i + 1})"
+                    seen[labels[i]] = i
+                pick = st.selectbox("Project", labels, label_visibility="collapsed")
+                chosen = existing[seen[pick]]
+                st.caption(f"Last updated {chosen.get('updated', '')[:10]}"
+                           + (f"  ·  {chosen['location']}" if chosen.get("location") else ""))
+                if st.button("Open project", key="open_proj", type="primary"):
+                    projects.close_project()
+                    st.session_state.active_project = chosen
+                    st.rerun()
+            else:
+                st.caption("No saved projects yet.")
 
     with c_right:
-        st.markdown('<div class="tool-card">', unsafe_allow_html=True)
-        st.markdown('<div class="module-tag">New Project</div>', unsafe_allow_html=True)
-        with st.form("new_proj"):
-            name = st.text_input("Project name", placeholder="Riverside Commons Tenant Fit-Out")
-            cc1, cc2 = st.columns(2)
-            with cc1:
-                number = st.text_input("Project number", placeholder="2026-014")
-            with cc2:
-                client = st.text_input("Client", placeholder="Riverside Holdings")
-            location = st.text_input("Location", placeholder="1200 Market St, Wilmington DE")
-            if st.form_submit_button("Create") and name.strip():
-                pid = projects.create_project(name, number, client, location)
-                st.session_state.active_project = projects.get_project(pid)
-                st.rerun()
-        st.markdown("</div>", unsafe_allow_html=True)
+        with st.container(border=True, key="spcard_new"):
+            st.markdown('<div class="module-tag">New Project</div>', unsafe_allow_html=True)
+            with st.form("new_proj", border=False):
+                name = st.text_input("Project name", placeholder="Riverside Commons Tenant Fit-Out")
+                cc1, cc2 = st.columns(2)
+                with cc1:
+                    number = st.text_input("Project number", placeholder="2026-014")
+                with cc2:
+                    client = st.text_input("Client", placeholder="Riverside Holdings")
+                location = st.text_input("Location", placeholder="1200 Market St, Wilmington DE")
+                if st.form_submit_button("Create", type="primary"):
+                    if name.strip():
+                        record = projects.create_project(name, number, client, location)
+                        projects.close_project()
+                        st.session_state.active_project = record
+                        st.rerun()
+                    else:
+                        st.warning("Give the project a name.")
+
+
+def _accept_drawings(proj, data, filename, save):
+    """Take a PDF into the session. Returns False (with an error shown) if it
+    isn't a usable drawing set."""
+    pid = proj["id"]
+    try:
+        pages = ai.page_count(data)
+    except ValueError as e:
+        st.error(str(e))
+        return False
+
+    sig = projects.pdf_signature(data, pages)
+    index = proj.get("drawing_index") or {}
+    old_sig = proj.get("pdf_sig") or ""
+    # The sheet index belongs to ONE drawing set. Recognise a different one --
+    # a re-issue, or simply the wrong file -- instead of pinning last month's
+    # sheet names onto it page for page.
+    different = bool(index) and ((old_sig and old_sig != sig) or
+                                 (not old_sig and len(index) != pages))
+    if different:
+        projects.save_drawing_index(pid, {})
+        _flash("warning",
+               f"**This is a different drawing set from the one this project was indexed "
+               f"on** ({pages} sheets). The sheet index has been reset so names can't be "
+               f"attached to the wrong sheets — run the Sheet Indexer again. Measurements "
+               f"taken on the previous set are kept with that set.")
+
+    if save:
+        status = projects.save_pdf(pid, data, filename, sig)
+        if status == "failed":
+            _flash("warning",
+                   f"**The drawing set didn't upload to cloud storage**, so you'll need to "
+                   f"upload it again next session. {firebase.last_error() or ''}")
+    elif old_sig != sig:
+        projects.update_project(pid, pdf_sig=sig)
+
+    st.session_state.file_bytes = data
+    return True
 
 
 def _drawing_setup(proj):
     """Shown when a project has no drawings loaded this session."""
     pid = proj["id"]
-    st.markdown('<div class="tool-card">', unsafe_allow_html=True)
-    st.markdown('<div class="module-tag">Load Drawings</div>', unsafe_allow_html=True)
+    with st.container(border=True, key="spcard_load"):
+        st.markdown('<div class="module-tag">Load Drawings</div>', unsafe_allow_html=True)
 
-    stored = proj.get("pdf_name")
-    if stored and firebase.has_storage():
-        st.caption(f"On file: {stored}")
-        if st.button("Load saved drawings", key="load_stored"):
-            with st.spinner("Retrieving drawing set..."):
-                data = projects.load_pdf(pid)
-            if data:
-                st.session_state.file_bytes = data
-                st.rerun()
-            else:
-                st.error("Couldn't retrieve the stored file. Re-upload below.")
-    elif stored:
-        st.caption(f"Last used: {stored} — re-upload it (cloud storage not connected).")
+        stored = proj.get("pdf_name")
+        if stored and proj.get("pdf_path") and firebase.has_storage():
+            st.caption(f"On file: {stored}")
+            if st.button("Load saved drawings", key="load_stored", type="primary"):
+                with st.spinner("Retrieving drawing set..."):
+                    data = projects.load_pdf(pid)
+                if data and _accept_drawings(proj, data, stored, save=False):
+                    st.rerun()
+                elif not data:
+                    st.error(f"Couldn't retrieve the stored file "
+                             f"({firebase.last_error() or 'no detail available'}). "
+                             f"Re-upload it below.")
+        elif stored:
+            st.caption(f"Last used: {stored} — upload it again (it isn't in cloud storage).")
 
-    up = st.file_uploader("Drawing set (.pdf)", type=["pdf"], key="dwg_up")
-    if up:
-        data = up.read()
-        st.session_state.file_bytes = data
-        with st.spinner("Saving to project..."):
-            projects.save_pdf(pid, data, up.name)
-        st.rerun()
-    st.markdown("</div>", unsafe_allow_html=True)
+        up = st.file_uploader("Drawing set (.pdf)", type=["pdf"], key="dwg_up")
+        if up:
+            with st.spinner("Opening drawing set..."):
+                if _accept_drawings(proj, up.getvalue(), up.name, save=True):
+                    st.rerun()
 
 
-def _ensure_index(proj, file_bytes):
+def _ensure_index(proj, file_bytes, total):
     """Index once per project, then never again — this is the whole point of
     project persistence."""
     pid = proj["id"]
-    index = proj.get("drawing_index") or {}
-    total = ai.page_count(file_bytes)
+    index = dict(proj.get("drawing_index") or {})
 
-    if not index:
-        index = {str(i): f"Page {i}" for i in range(1, total + 1)}
+    # Keep exactly pages 1..total: no leftovers from a longer set, no gaps.
+    fixed = {str(i): index.get(str(i)) or f"Page {i}" for i in range(1, total + 1)}
+    if fixed != index:
+        index = fixed
         projects.save_drawing_index(pid, index)
 
     unnamed = analysis.unnamed_pages(index)
     named = total - len(unnamed)
-
-    # Fully indexed -- nothing to show
     if named >= total:
         return index
 
-    st.markdown('<div class="tool-card">', unsafe_allow_html=True)
-    st.markdown('<div class="module-tag">Sheet Indexer</div>', unsafe_allow_html=True)
+    with st.container(border=True, key="spcard_index"):
+        st.markdown('<div class="module-tag">Sheet Indexer</div>', unsafe_allow_html=True)
 
-    if named == 0:
-        st.caption("Reads each title block to name your sheets. Runs once per project — "
-                   "after this, sheets are named everywhere and AI questions can be "
-                   "routed to the right sheet automatically.")
-        label, target = f"Index {total} sheets", None
-    else:
-        st.caption(f"{named} of {total} sheets are named. {len(unnamed)} couldn't be read "
-                   f"on the last run — usually a rotated, scanned, or missing title block. "
-                   f"Re-running only retries those.")
-        label, target = f"Retry {len(unnamed)} unread sheets", unnamed
-
-    def _run(only):
-        bar = st.progress(0)
-        note = st.empty()
-
-        def cb(done, tot):
-            bar.progress(min(100, int(done / max(1, tot) * 100)))
-            note.caption(f"Read {done} of {tot} sheets")
-
-        def _checkpoint(partial):
-            projects.save_drawing_index(pid, partial)
-
-        new_index, failures, diagnosis = analysis.build_index(
-            file_bytes, total, cb, only_pages=only, existing=index,
-            save_cb=_checkpoint)
-        save_status = projects.save_drawing_index(pid, new_index)
-        st.session_state.active_project["drawing_index"] = new_index
-        st.session_state.index_failures = failures
-        st.session_state.index_diagnosis = diagnosis
-        st.session_state.index_save_status = save_status
-        bar.empty()
-        note.empty()
-        st.rerun()
-
-    c_run, c_all = st.columns([2, 1])
-    with c_run:
-        if st.button(label, key="run_index"):
-            _run(target)
-    with c_all:
-        if target is not None:
-            st.markdown('<div class="btn-ghost">', unsafe_allow_html=True)
-            if st.button("Re-index all", key="run_index_all"):
-                _run(None)
-            st.markdown("</div>", unsafe_allow_html=True)
-
-    if st.session_state.get("index_save_status") == "lost":
-        st.error("**Indexing finished but could not be saved to the cloud.** The names "
-                 "are live for this session only and will be gone when you close the "
-                 "tab. Check Firestore is reachable, then re-run so the work persists.")
-
-    fails = st.session_state.get("index_failures")
-    diag = st.session_state.get("index_diagnosis")
-    if fails:
-        # Lead with the CAUSE. "Couldn't be read" alone is undiagnosable --
-        # a rate limit and an unreadable title block need opposite responses.
-        if diag:
-            if diag["kind"] in ("auth", "quota", "model"):
-                st.error(f"**Indexing stopped — {diag['kind'].replace('_', ' ')}.**  \n"
-                         f"{diag['message']}")
-            elif diag["kind"] == "rate_limit":
-                st.warning(f"**Rate limited.** {diag['message']}")
-            else:
-                st.warning(f"**{len(fails)} sheet(s) unread.** {diag['message']}")
-            if diag.get("stopped_early"):
-                st.caption("Indexing stopped early to avoid burning quota on calls that "
-                           "would fail the same way. Sheets already named are saved — "
-                           "fix the cause above, then press the retry button.")
-            # Gemini's own words, shown INLINE. This was behind an expander and
-            # that was wrong: the one piece of ground truth that explains a
-            # stopped run should never need a click to find.
-            if diag.get("raw"):
-                st.markdown("**Exact error from Gemini:**")
-                st.code(diag["raw"], language=None)
-                hints = analysis.quota_hints(diag["raw"])
-                for h in hints:
-                    st.markdown(f"- {h}")
-            elif diag["kind"] in ("auth", "quota", "model"):
-                st.caption("No raw error text was captured for this run — re-run once "
-                           "so the next failure records it.")
+        if named == 0:
+            st.caption("Reads each title block to name your sheets. Runs once per project — "
+                       "after this, sheets are named everywhere and AI questions can be "
+                       "routed to the right sheet automatically.")
+            label, target = f"Index {total} sheets", None
         else:
-            st.warning(f"{len(fails)} sheet(s) couldn't be read.")
-        st.caption(f"Unread: {', '.join(str(p) for p in fails[:25])}"
-                   f"{' …' if len(fails) > 25 else ''}. They keep their page numbers "
-                   f"and stay fully usable — or name them by hand below.")
+            st.caption(f"{named} of {total} sheets are named. {len(unnamed)} couldn't be read "
+                       f"on the last run — usually a rotated, scanned, or missing title block. "
+                       f"Re-running only retries those.")
+            label, target = f"Retry {len(unnamed)} unread sheets", unnamed
 
-    # Manual override -- some title blocks simply aren't machine-readable
-    if unnamed:
+        def _run(only):
+            bar = st.progress(0)
+            note = st.empty()
+
+            def cb(done, tot):
+                bar.progress(min(100, int(done / max(1, tot) * 100)))
+                note.caption(f"Read {done} of {tot} sheets")
+
+            def _checkpoint(partial):
+                projects.save_drawing_index(pid, partial)
+
+            new_index, failures, diagnosis = analysis.build_index(
+                file_bytes, total, cb, only_pages=only, existing=index,
+                save_cb=_checkpoint)
+            st.session_state.index_save_status = projects.save_drawing_index(pid, new_index)
+            st.session_state.index_failures = failures
+            st.session_state.index_diagnosis = diagnosis
+            st.rerun()
+
+        c_run, c_all, _ = st.columns([2, 1, 3])
+        with c_run:
+            if st.button(label, key="run_index", type="primary"):
+                _run(target)
+        with c_all:
+            if target is not None and st.button("Re-index all", key="run_index_all"):
+                _run(None)
+
+        if st.session_state.get("index_save_status") == "lost":
+            st.error("**Indexing finished but could not be saved to the cloud.** The names "
+                     "are live for this session only and will be gone when you close the "
+                     "tab. Check Firestore is reachable, then re-run so the work persists.")
+
+        fails = st.session_state.get("index_failures")
+        diag = st.session_state.get("index_diagnosis")
+        if fails:
+            # Lead with the CAUSE. "Couldn't be read" alone is undiagnosable --
+            # a rate limit and an unreadable title block need opposite responses.
+            if diag:
+                if diag["kind"] in ("auth", "quota", "model"):
+                    st.error(f"**Indexing stopped — {diag['kind'].replace('_', ' ')}.**  \n"
+                             f"{diag['message']}")
+                elif diag["kind"] == "rate_limit":
+                    st.warning(f"**Rate limited.** {diag['message']}")
+                else:
+                    st.warning(f"**{len(fails)} sheet(s) unread.** {diag['message']}")
+                if diag.get("stopped_early"):
+                    st.caption("Indexing stopped early to avoid burning quota on calls that "
+                               "would fail the same way. Sheets already named are saved — "
+                               "fix the cause above, then press the retry button.")
+                # Gemini's own words, shown INLINE: the one piece of ground
+                # truth that explains a stopped run should never need a click.
+                if diag.get("raw"):
+                    st.markdown("**Exact error from Gemini:**")
+                    st.code(diag["raw"], language=None)
+                    for h in analysis.quota_hints(diag["raw"]):
+                        st.markdown(f"- {h}")
+                elif diag["kind"] in ("auth", "quota", "model"):
+                    st.caption("No raw error text was captured for this run — re-run once "
+                               "so the next failure records it.")
+            else:
+                st.warning(f"{len(fails)} sheet(s) couldn't be read.")
+            st.caption(f"Unread: {', '.join(str(p) for p in fails[:25])}"
+                       f"{' …' if len(fails) > 25 else ''}. They keep their page numbers "
+                       f"and stay fully usable — or name them by hand below.")
+
+        # Manual override -- some title blocks simply aren't machine-readable
         with st.expander(f"Name sheets manually ({len(unnamed)} unnamed)", expanded=False):
             st.caption("Faster than re-running the AI if only a few are missing.")
             edited = {}
             for p in unnamed[:25]:
                 edited[p] = st.text_input(f"Sheet {p}", value="", key=f"manual_{p}",
                                           placeholder="e.g. A-101 - Floor Plan")
+            if len(unnamed) > 25:
+                st.caption(f"Showing the first 25 of {len(unnamed)}. Save these and the "
+                           f"next batch appears.")
             if st.button("Save names", key="save_manual"):
                 changed = False
                 for p, val in edited.items():
@@ -259,27 +314,24 @@ def _ensure_index(proj, file_bytes):
                         index[str(p)] = val.strip()[:70]
                         changed = True
                 if changed:
-                    projects.save_drawing_index(pid, index)
-                    st.session_state.active_project["drawing_index"] = index
+                    st.session_state.index_save_status = projects.save_drawing_index(pid, index)
                     st.rerun()
-
-    st.markdown("</div>", unsafe_allow_html=True)
     return index
 
 
 # ------------------------------------------------------------------- access
 
 def _require_password():
-    """Password gate.
+    """Password gate. Returns True when the app is protected.
 
     This app is deployed publicly on Streamlit Community Cloud, so without a
     gate anyone with the URL sees the full project list -- client names,
     addresses, RFIs -- and can spend the Gemini and Firestore quota.
 
-    Deliberately fails OPEN with a loud banner rather than closed: locking the
-    owner out of his own app over a missing secret would be worse than the
-    exposure it prevents, and the banner makes the gap impossible to ignore.
-    Set APP_PASSWORD in Streamlit secrets to turn the gate on.
+    Deliberately fails OPEN with a visible warning rather than closed: locking
+    the owner out of his own app over a missing secret would be worse than the
+    exposure it prevents. Set APP_PASSWORD in Streamlit secrets to turn the
+    gate on.
     """
     try:
         expected = st.secrets.get("APP_PASSWORD")
@@ -287,16 +339,9 @@ def _require_password():
         expected = None
 
     if not expected:
-        st.warning(
-            "**This app has no password and is publicly reachable.** Anyone with the "
-            "URL can read your projects and spend your API quota. Add `APP_PASSWORD` "
-            "to your Streamlit secrets to switch on the login.",
-            icon="⚠️",
-        )
-        return
-
+        return False
     if st.session_state.get("_authed"):
-        return
+        return True
 
     st.markdown("""
         <div style="text-align:center;padding:70px 20px 24px;">
@@ -310,8 +355,8 @@ def _require_password():
         with st.form("login"):
             pw = st.text_input("Password", type="password", label_visibility="collapsed",
                                placeholder="Password")
-            if st.form_submit_button("Sign in"):
-                # compare_digest avoids leaking length//prefix via timing
+            if st.form_submit_button("Sign in", type="primary"):
+                # compare_digest avoids leaking length/prefix via timing
                 if hmac.compare_digest(str(pw), str(expected)):
                     st.session_state._authed = True
                     st.rerun()
@@ -322,43 +367,44 @@ def _require_password():
 
 # --------------------------------------------------------------------- main
 
-_require_password()
-
+protected = _require_password()
 proj = st.session_state.get("active_project")
 
 if not proj:
+    if not protected:
+        st.warning(
+            "**This app has no password and is publicly reachable.** Anyone with the "
+            "URL can read your projects and spend your API quota. Add `APP_PASSWORD` "
+            "to your Streamlit secrets to switch on the login.", icon="⚠️")
     _project_gate()
     st.stop()
-
-# refresh from store so persisted fields (index, counters) are current
-fresh = projects.get_project(proj["id"])
-if fresh:
-    proj = fresh
-    st.session_state.active_project = proj
 
 file_bytes = st.session_state.get("file_bytes")
 
 # Top bar
-_title_block(proj, proj.get("sheet_count", 0), firebase.is_live())
-
-c_nav1, c_nav2 = st.columns([6, 1])
-with c_nav2:
-    st.markdown('<div class="btn-ghost">', unsafe_allow_html=True)
-    if st.button("Switch project", key="switch"):
-        for k in ["active_project", "file_bytes", "qa_history", "last_audit",
-                  "last_takeoff", "last_estimate", "last_timeline", "last_lookahead",
-                  "last_photo_review", "gantt_bytes", "rfi_draft", "active_sheet",
-                  "est_lines", "est_warnings", "audit_warnings",
-                  "takeoff_warnings", "audit_ran", "takeoff_ran"]:
-            st.session_state.pop(k, None)
+c_tb, c_sw = st.columns([7.4, 1.4], vertical_alignment="center")
+with c_tb:
+    _title_block(proj, proj.get("sheet_count", 0), firebase.is_live(), protected)
+with c_sw:
+    if st.button("Projects", key="switch", help="Close this project and open another",
+                 **compat.stretch()):
+        projects.close_project()
         st.rerun()
-    st.markdown("</div>", unsafe_allow_html=True)
+
+_show_flashes()
 
 if not file_bytes:
     _drawing_setup(proj)
     st.stop()
 
-drawing_index = _ensure_index(proj, file_bytes)
+try:
+    total_pages = ai.page_count(file_bytes)
+except ValueError as e:
+    st.error(str(e))
+    st.session_state.pop("file_bytes", None)
+    st.stop()
+
+drawing_index = _ensure_index(proj, file_bytes, total_pages)
 
 # AI drawer in the collapsible sidebar; drawings own the canvas
 with st.sidebar:
@@ -370,24 +416,15 @@ tab_plans, tab_est, tab_photos, tab_rfi = st.tabs(
 with tab_plans:
     active = viewer.sheet_picker(drawing_index)
     if active:
-        viewer.render(file_bytes, active,
+        viewer.render(proj, file_bytes, active,
                       drawing_index.get(str(active), f"Page {active}"))
+        viewer.measurement_log(proj, drawing_index, active)
         with st.expander("Sheet thumbnails", expanded=False):
             viewer.thumbnail_rail(file_bytes, drawing_index, active)
 
 with tab_est:
-    # Reuse whatever sheet scope the AI panel is set to, so the estimator
-    # prices the same sheets you've been working with.
-    _pages = sorted(int(k) for k in drawing_index.keys())
-    _mode = st.session_state.get("ai_scope", "Current sheet")
-    if _mode == "Entire set":
-        _scope = _pages
-    elif _mode == "Current sheet":
-        _scope = [st.session_state.get("active_sheet", _pages[0])] if _pages else []
-    else:
-        _, _labels, _map = viewer.sheet_labels(drawing_index)
-        _scope = [_map[l] for l in st.session_state.get("ai_sheet_pick", []) if l in _map]
-    estimator.render(proj, file_bytes, drawing_index, _scope)
+    estimator.render(proj, file_bytes, drawing_index,
+                     ai_panel.current_scope(drawing_index))
 
 with tab_photos:
     photos.render(proj["id"])

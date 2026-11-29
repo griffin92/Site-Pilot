@@ -1,0 +1,5 @@
+__pycache__/
+*.pyc
+# Credentials belong in Streamlit's Secrets box, never in the repo
+.streamlit/secrets.toml
+.env

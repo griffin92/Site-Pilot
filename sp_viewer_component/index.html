@@ -1,0 +1,791 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<!--
+  Site Pilot plan viewer: pan / zoom / scale / measure.
+
+  A Streamlit component (v1 protocol, spoken by hand so there is no build
+  step). Python sends one sheet as a JPEG plus that sheet's physical size in
+  inches and its saved markup; this page sends the markup back whenever it
+  changes.
+
+  THE ONE RULE OF THE COORDINATE SYSTEM: every stored point is in PAPER
+  INCHES from the top-left of the sheet -- never pixels. Paper inches don't
+  change when the render resolution does, so a measurement taken today lands
+  in the same place after the image gets sharper, and
+      real length = paper inches x scale factor
+  is the same arithmetic a scale ruler does.
+-->
+<style>
+  :root {
+    --navy: #0E1B2E; --navy2: rgba(14,27,46,.94); --steel: #52627A;
+    --orange: #E8590C; --paper: #5A6472; --ink: #E8ECF1; --dim: #94A3B4;
+    --len: #E8590C; --area: #1565C0; --count: #8E24AA; --cal: #B8860B;
+    --mono: 'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+    --sans: 'IBM Plex Sans', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  }
+  html, body { margin: 0; padding: 0; background: transparent; overflow: hidden; font-family: var(--sans); }
+  #wrap { position: relative; width: 100%; height: 760px; overflow: hidden; background: var(--paper);
+          border-radius: 3px; touch-action: none; cursor: grab; user-select: none; -webkit-user-select: none; outline: none; }
+  #wrap.measuring { cursor: crosshair; }
+  #wrap.dragging { cursor: grabbing; }
+  #stage { position: absolute; top: 0; left: 0; transform-origin: 0 0; will-change: transform; }
+  #img { display: block; max-width: none; -webkit-user-drag: none; pointer-events: none; background: #fff; }
+  #ov { position: absolute; left: 0; top: 0; pointer-events: none; }
+
+  #bar { position: absolute; top: 0; left: 0; right: 0; min-height: 40px; background: var(--navy2);
+         display: flex; align-items: center; gap: 4px; padding: 5px 8px; box-sizing: border-box; flex-wrap: wrap; z-index: 5; }
+  #sheet { color: #fff; font: 600 10.5px/1.3 var(--mono); letter-spacing: .06em; text-transform: uppercase;
+           padding: 0 10px 0 4px; max-width: 30%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .sep { width: 1px; height: 22px; background: rgba(255,255,255,.14); margin: 0 4px; }
+  .grow { flex: 1 1 auto; }
+  button.t { height: 28px; padding: 0 9px; background: transparent; color: var(--ink); border: 1px solid transparent;
+             border-radius: 3px; font: 600 10px var(--mono); letter-spacing: .05em; text-transform: uppercase;
+             cursor: pointer; display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+  button.t:hover { background: rgba(255,255,255,.09); }
+  button.t.on { background: var(--orange); color: #fff; }
+  button.t.warn { border-color: var(--orange); color: #FFB48A; }
+  button.t:disabled { opacity: .38; cursor: default; background: transparent; }
+  button.t kbd { font: 500 9px var(--mono); opacity: .55; }
+  button.t svg { width: 14px; height: 14px; flex: none; }
+
+  #menu, #log, #calbox { position: absolute; background: var(--navy2); color: var(--ink); z-index: 6;
+          border: 1px solid rgba(255,255,255,.12); border-radius: 3px; box-shadow: 0 8px 28px rgba(0,0,0,.35); }
+  #menu { top: 44px; width: 268px; max-height: calc(100% - 60px); overflow-y: auto; display: none; padding: 6px 0; }
+  #menu h4, #log h4 { margin: 8px 12px 4px; font: 600 9px var(--mono); letter-spacing: .1em; text-transform: uppercase; color: var(--dim); }
+  #menu .opt { display: flex; justify-content: space-between; gap: 10px; padding: 6px 12px; font: 500 12px var(--mono); cursor: pointer; }
+  #menu .opt:hover { background: rgba(255,255,255,.09); }
+  #menu .opt.cur { color: #fff; background: rgba(232,89,12,.28); }
+  #menu .opt small { color: var(--dim); font: 400 10.5px var(--sans); text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 130px; }
+  #menu .act { color: #FFB48A; }
+  #menu .note { margin: 8px 12px 6px; font: 400 11px/1.45 var(--sans); color: var(--dim); }
+
+  #log { top: 44px; right: 8px; width: 264px; max-height: calc(100% - 100px); display: none; flex-direction: column; }
+  #logrows { overflow-y: auto; flex: 1 1 auto; }
+  .row { display: flex; align-items: center; gap: 8px; padding: 6px 10px 6px 12px; border-top: 1px solid rgba(255,255,255,.06); }
+  .row:hover, .row.hot { background: rgba(255,255,255,.07); }
+  .dot { width: 9px; height: 9px; border-radius: 50%; flex: none; }
+  .row .nm { flex: 1 1 auto; min-width: 0; font: 500 12px var(--sans); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: text; }
+  .row input { flex: 1 1 auto; min-width: 0; font: 500 12px var(--sans); background: #fff; color: #10151C; border: none; border-radius: 2px; padding: 2px 5px; }
+  .row .val { font: 600 11.5px var(--mono); white-space: nowrap; text-align: right; }
+  .row .val small { display: block; font: 400 9.5px var(--mono); color: var(--dim); }
+  .row .x { background: none; border: none; color: var(--dim); cursor: pointer; font-size: 15px; padding: 0 2px; line-height: 1; }
+  .row .x:hover { color: #fff; }
+  #logfoot { padding: 8px 12px; border-top: 1px solid rgba(255,255,255,.12); font: 500 11px var(--mono); color: var(--dim); display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  #logfoot b { color: var(--ink); font-weight: 600; }
+  #empty { padding: 14px 12px 16px; font: 400 12px/1.5 var(--sans); color: var(--dim); }
+
+  #calbox { top: 52px; left: 50%; transform: translateX(-50%); padding: 12px 14px; display: none; width: 290px; }
+  #calbox label { display: block; font: 600 9px var(--mono); letter-spacing: .1em; text-transform: uppercase; color: var(--dim); margin-bottom: 6px; }
+  #calbox input { width: 100%; box-sizing: border-box; font: 600 15px var(--mono); padding: 7px 9px; border-radius: 3px; border: 2px solid var(--orange); background: #fff; color: #10151C; }
+  #calbox .hint { font: 400 11px/1.45 var(--sans); color: var(--dim); margin: 7px 0 10px; }
+  #calbox .err { color: #FF9D5C; }
+  #calbox .btns { display: flex; gap: 6px; justify-content: flex-end; }
+
+  #hint { position: absolute; bottom: 12px; left: 50%; transform: translateX(-50%); background: var(--navy2); color: var(--ink);
+          font: 500 11.5px var(--sans); padding: 7px 13px; border-radius: 3px; pointer-events: none; display: none; white-space: nowrap; z-index: 4; max-width: 80%; overflow: hidden; text-overflow: ellipsis; }
+  #hint.flash { background: var(--orange); color: #fff; }
+  #pct { position: absolute; bottom: 12px; left: 12px; background: var(--navy2); color: var(--ink); font: 600 10px var(--mono);
+         padding: 6px 10px; border-radius: 3px; pointer-events: none; z-index: 4; }
+  #zoom { position: absolute; bottom: 12px; right: 12px; display: flex; gap: 5px; z-index: 4; }
+  #zoom button { width: 30px; height: 26px; background: var(--navy2); color: #fff; border: none; border-radius: 3px;
+                 font: 600 13px var(--mono); cursor: pointer; }
+  #zoom button.w { width: auto; padding: 0 11px; font-size: 9px; letter-spacing: .05em; }
+  #zoom button:hover { background: var(--navy); }
+  @media (max-width: 720px) { button.t kbd, button.t .lbl { display: none; } #sheet { max-width: 46%; } }
+</style>
+</head>
+<body>
+<div id="wrap" tabindex="0">
+  <div id="stage"><img id="img" alt=""></div>
+  <canvas id="ov"></canvas>
+
+  <div id="bar">
+    <div id="sheet"></div>
+    <div class="sep"></div>
+    <button class="t" data-tool="pan" title="Pan and zoom (V)"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M8 1v14M1 8h14M8 1l-2 2M8 1l2 2M8 15l-2-2M8 15l2-2M1 8l2-2M1 8l2 2M15 8l-2-2M15 8l-2 2"/></svg><span class="lbl">Pan</span></button>
+    <button class="t" data-tool="len" title="Length: click two points (L)"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 12L12 2M2 12v-3M2 12h3M12 2v3M12 2H9"/></svg><span class="lbl">Length</span></button>
+    <button class="t" data-tool="path" title="Run: multi-point length for pipe, conduit, wall (P)"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M1.5 13l4-8 4 5 5-8"/></svg><span class="lbl">Run</span></button>
+    <button class="t" data-tool="area" title="Area: click the corners (A)"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 3h9l3 5-2 6H3z"/></svg><span class="lbl">Area</span></button>
+    <button class="t" data-tool="count" title="Count: click each item (C)"><svg viewBox="0 0 16 16" fill="currentColor"><circle cx="4" cy="4" r="2"/><circle cx="12" cy="5" r="2"/><circle cx="7" cy="12" r="2"/></svg><span class="lbl">Count</span></button>
+    <div class="sep"></div>
+    <button class="t" id="scalebtn" title="Drawing scale for this sheet"></button>
+    <button class="t" data-tool="cal" title="Calibrate from a dimension printed on the sheet (K)"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M1 11h14v3H1zM4 11V9M7 11V8M10 11V9M13 11V8"/></svg><span class="lbl">Calibrate</span></button>
+    <div class="grow"></div>
+    <button class="t" id="undo" title="Undo (Ctrl+Z)">Undo</button>
+    <button class="t" id="logbtn" title="Measurements on this sheet"></button>
+  </div>
+
+  <div id="menu"></div>
+
+  <div id="log">
+    <h4>Measurements on this sheet</h4>
+    <div id="logrows"></div>
+    <div id="logfoot"></div>
+  </div>
+
+  <div id="calbox">
+    <label for="calin">Length of the line you just drew</label>
+    <input id="calin" type="text" autocomplete="off" spellcheck="false" placeholder="40'-0&quot;">
+    <div class="hint" id="calhint">Feet and inches: 40'-0", 12' 6 1/2", 30", or plain feet (12.5).</div>
+    <div class="btns">
+      <button class="t" id="calcancel">Cancel</button>
+      <button class="t on" id="calok">Set scale</button>
+    </div>
+  </div>
+
+  <div id="hint"></div>
+  <div id="pct">100%</div>
+  <div id="zoom">
+    <button id="zin" title="Zoom in">+</button>
+    <button id="zout" title="Zoom out">&minus;</button>
+    <button id="zfit" class="w" title="Fit sheet (F)">FIT</button>
+    <button id="zfull" class="w" title="Actual pixels">100%</button>
+  </div>
+</div>
+
+<script>
+(function () {
+  "use strict";
+  var $ = function (id) { return document.getElementById(id); };
+  var wrap = $("wrap"), stage = $("stage"), img = $("img"), ov = $("ov"), ctx = ov.getContext("2d");
+
+  // ---- Streamlit component protocol (v1), by hand ----
+  function post(type, data) {
+    var msg = { isStreamlitMessage: true, type: type };
+    for (var k in (data || {})) msg[k] = data[k];
+    window.parent.postMessage(msg, "*");
+  }
+  function setHeight(h) { post("streamlit:setFrameHeight", { height: h }); }
+  function setValue(v) { post("streamlit:setComponentValue", { value: v, dataType: "json" }); }
+
+  // ---- state ----
+  var A = null;                 // latest args from Python
+  var sheetKey = null;
+  var natW = 0, natH = 0, ppi = 150;          // image pixels per PAPER inch
+  var V = { s: 1, x: 0, y: 0 };               // view: screen = img px * s + (x, y)
+  var S = { scale: null, items: [] };         // persisted markup for this sheet
+  var tool = "pan";
+  var draft = null;             // { type, pts: [[xin, yin], ...] }
+  var cur = null;               // cursor position in paper inches (snapped)
+  var hot = null;               // item id highlighted from the log
+  var calPts = null;            // two points awaiting a typed length
+  var saveTimer = null, hintTimer = null;
+  var logOpen = false, menuOpen = false;
+  var scalesBusy = false;
+
+  var ARCH = [["3\" = 1'-0\"", 4], ["1 1/2\" = 1'-0\"", 8], ["1\" = 1'-0\"", 12], ["3/4\" = 1'-0\"", 16],
+              ["1/2\" = 1'-0\"", 24], ["3/8\" = 1'-0\"", 32], ["1/4\" = 1'-0\"", 48], ["3/16\" = 1'-0\"", 64],
+              ["1/8\" = 1'-0\"", 96], ["3/32\" = 1'-0\"", 128], ["1/16\" = 1'-0\"", 192]];
+  var ENG = [["1\" = 10'", 120], ["1\" = 20'", 240], ["1\" = 30'", 360], ["1\" = 40'", 480],
+             ["1\" = 50'", 600], ["1\" = 60'", 720], ["1\" = 100'", 1200]];
+  var COLORS = { len: "#E8590C", path: "#E8590C", area: "#1565C0", count: "#8E24AA", cal: "#B8860B" };
+  var PREFIX = { len: "L", path: "R", area: "A", count: "C" };
+  var TYPE_NAME = { len: "Length", path: "Run", area: "Area", count: "Count" };
+
+  // ---- units ----
+  // Typed lengths -> inches. Accepts 40'-0", 12' 6 1/2", 12'6, 30", 6 1/2", and
+  // a bare number, which is read as FEET (what a super means by "12.5").
+  function parseLen(text) {
+    var t = String(text || "").trim().toLowerCase()
+      .replace(/[’′]/g, "'").replace(/[”″]/g, '"')
+      .replace(/\bfeet\b|\bfoot\b|\bft\b\.?/g, "'").replace(/\binches\b|\binch\b|\bin\b\.?/g, '"');
+    if (!t) return null;
+    function num(s) {            // "6", "6.5", "1/2", "6 1/2"
+      s = s.trim(); if (!s) return 0;
+      var m = s.match(/^(\d+(?:\.\d+)?)?\s*(?:(\d+)\s*\/\s*(\d+))?$/);
+      if (!m || (m[1] === undefined && m[2] === undefined)) return NaN;
+      var v = m[1] !== undefined ? parseFloat(m[1]) : 0;
+      if (m[2] !== undefined) { if (!+m[3]) return NaN; v += (+m[2]) / (+m[3]); }
+      return v;
+    }
+    var feet = 0, inches = 0;
+    if (t.indexOf("'") >= 0) {
+      var parts = t.split("'");
+      if (parts.length !== 2) return null;
+      feet = num(parts[0]);
+      var rest = parts[1].replace(/"/g, "").replace(/^[\s-]+/, "");
+      inches = num(rest);
+    } else if (t.indexOf('"') >= 0) {
+      inches = num(t.replace(/"/g, ""));
+    } else {
+      feet = num(t);
+    }
+    if (isNaN(feet) || isNaN(inches)) return null;
+    var total = feet * 12 + inches;
+    return total > 0 ? total : null;
+  }
+
+  // Inches -> 12'-6 1/2". Rounded no finer than the drawing can support:
+  // a pixel at 1/8" scale is about two-thirds of an inch, so sixteenths
+  // would be decoration.
+  function fmtLen(inches, k) {
+    var step = k <= 16 ? 0.125 : (k <= 64 ? 0.5 : 1);
+    var r = Math.round(inches / step) * step;
+    var ft = Math.floor(r / 12 + 1e-9), rem = r - ft * 12;
+    if (rem >= 12 - 1e-9) { ft += 1; rem = 0; }
+    var whole = Math.floor(rem + 1e-9), frac = rem - whole, f = "";
+    if (frac > 1e-6) {
+      var n = Math.round(frac * 8), d = 8;
+      while (n % 2 === 0 && d > 1) { n /= 2; d /= 2; }
+      f = " " + n + "/" + d;
+    }
+    return ft + "'-" + whole + f + '"';
+  }
+  function fmtNum(v, dp) { return v.toLocaleString("en-US", { minimumFractionDigits: dp, maximumFractionDigits: dp }); }
+  function scaleLabel(k) {
+    var all = ARCH.concat(ENG);
+    for (var i = 0; i < all.length; i++) if (Math.abs(all[i][1] - k) / all[i][1] < 0.0005) return all[i][0];
+    return '1" = ' + fmtLen(k, 8);
+  }
+  function nearestStandard(k) {
+    var all = ARCH.concat(ENG), best = null;
+    for (var i = 0; i < all.length; i++) {
+      var off = Math.abs(all[i][1] - k) / all[i][1];
+      if (!best || off < best.off) best = { label: all[i][0], k: all[i][1], off: off };
+    }
+    return best;
+  }
+
+  // ---- geometry (paper inches) ----
+  function dist(a, b) { return Math.hypot(a[0] - b[0], a[1] - b[1]); }
+  function pathLen(pts, closed) {
+    var t = 0;
+    for (var i = 1; i < pts.length; i++) t += dist(pts[i - 1], pts[i]);
+    if (closed && pts.length > 2) t += dist(pts[pts.length - 1], pts[0]);
+    return t;
+  }
+  function polyArea(pts) {
+    var a = 0;
+    for (var i = 0; i < pts.length; i++) { var j = (i + 1) % pts.length; a += pts[i][0] * pts[j][1] - pts[j][0] * pts[i][1]; }
+    return Math.abs(a) / 2;
+  }
+  function centroid(pts) {
+    var x = 0, y = 0;
+    for (var i = 0; i < pts.length; i++) { x += pts[i][0]; y += pts[i][1]; }
+    return [x / pts.length, y / pts.length];
+  }
+  function valueOf(it) {      // { main, sub } display strings
+    if (it.type === "count") return { main: it.pts.length + " EA", sub: "" };
+    if (it.type === "area") {
+      return { main: fmtNum(polyArea(it.pts) * it.k * it.k / 144, 1) + " SF",
+               sub: "perim " + fmtLen(pathLen(it.pts, true) * it.k, it.k) };
+    }
+    var inches = pathLen(it.pts, false) * it.k;
+    return { main: fmtLen(inches, it.k), sub: it.type === "path" ? fmtNum(inches / 12, 1) + " LF" : "" };
+  }
+
+  // ---- view ----
+  function toScreen(p) { return [p[0] * ppi * V.s + V.x, p[1] * ppi * V.s + V.y]; }
+  function toPaper(sx, sy) { return [(sx - V.x) / V.s / ppi, (sy - V.y) / V.s / ppi]; }
+  function barH() { return $("bar").offsetHeight || 40; }
+  function apply() {
+    stage.style.transform = "translate(" + V.x + "px," + V.y + "px) scale(" + V.s + ")";
+    $("pct").textContent = Math.round(V.s * 100) + "%";
+    draw();
+  }
+  function fit() {
+    if (!natW) return;
+    var top = barH(), w = wrap.clientWidth, h = wrap.clientHeight - top;
+    V.s = Math.min(w / natW, h / natH) * 0.985;
+    V.x = (w - natW * V.s) / 2; V.y = top + (h - natH * V.s) / 2;
+    apply();
+  }
+  function zoomAt(sx, sy, f) {
+    var ix = (sx - V.x) / V.s, iy = (sy - V.y) / V.s;
+    V.s = Math.min(12, Math.max(0.03, V.s * f));
+    V.x = sx - ix * V.s; V.y = sy - iy * V.s; apply();
+  }
+  function sizeCanvas() {
+    var dpr = window.devicePixelRatio || 1, w = wrap.clientWidth, h = wrap.clientHeight;
+    var pw = Math.round(w * dpr), ph = Math.round(h * dpr);
+    // Assigning width/height wipes a canvas even when the value is unchanged,
+    // and Python re-renders after every save -- so only touch it on a real
+    // resize, or each new measurement would erase the ones already drawn.
+    if (ov.width !== pw || ov.height !== ph) {
+      ov.width = pw; ov.height = ph;
+      ov.style.width = w + "px"; ov.style.height = h + "px";
+    }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+  function fitHeight() {
+    var h = (A && A.height) || 760;
+    try { var ph = window.parent.innerHeight; if (ph > 400) h = Math.max(540, Math.min(1500, ph - 262)); } catch (e) {}
+    wrap.style.height = h + "px";
+    setHeight(h + 4);
+    sizeCanvas();
+  }
+
+  // ---- drawing the overlay ----
+  function tag(text, x, y, color) {
+    ctx.font = "600 11.5px ui-monospace, Menlo, Consolas, monospace";
+    var w = ctx.measureText(text).width + 12, h = 19;
+    ctx.fillStyle = color; ctx.beginPath();
+    if (ctx.roundRect) ctx.roundRect(x - w / 2, y - h / 2, w, h, 3); else ctx.rect(x - w / 2, y - h / 2, w, h);
+    ctx.fill();
+    ctx.fillStyle = "#fff"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    ctx.fillText(text, x, y + 0.5);
+  }
+  function node(p, color, r) {
+    ctx.beginPath(); ctx.arc(p[0], p[1], r || 3.5, 0, 6.2832);
+    ctx.fillStyle = "#fff"; ctx.fill(); ctx.lineWidth = 2; ctx.strokeStyle = color; ctx.stroke();
+  }
+  function stroke(pts, color, width, closed, dash) {
+    if (pts.length < 2) return;
+    ctx.beginPath(); ctx.moveTo(pts[0][0], pts[0][1]);
+    for (var i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+    if (closed) ctx.closePath();
+    ctx.setLineDash(dash || []);
+    // white casing first so the line reads on dense linework
+    ctx.lineWidth = width + 2.5; ctx.strokeStyle = "rgba(255,255,255,.85)"; ctx.stroke();
+    ctx.lineWidth = width; ctx.strokeStyle = color; ctx.stroke();
+    ctx.setLineDash([]);
+  }
+  function drawItem(it, emphasised) {
+    var c = COLORS[it.type], sp = it.pts.map(toScreen), w = emphasised ? 3.5 : 2.2, v = valueOf(it), i;
+    if (it.type === "count") {
+      for (i = 0; i < sp.length; i++) {
+        ctx.beginPath(); ctx.arc(sp[i][0], sp[i][1], emphasised ? 10 : 8.5, 0, 6.2832);
+        ctx.fillStyle = c; ctx.fill(); ctx.lineWidth = 2; ctx.strokeStyle = "#fff"; ctx.stroke();
+        ctx.fillStyle = "#fff"; ctx.font = "600 9.5px ui-monospace, Menlo, monospace";
+        ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.fillText(String(i + 1), sp[i][0], sp[i][1] + 0.5);
+      }
+      if (sp.length) tag(it.name + "  " + v.main, sp[0][0], sp[0][1] - 22, c);
+      return;
+    }
+    if (it.type === "area") {
+      ctx.beginPath(); ctx.moveTo(sp[0][0], sp[0][1]);
+      for (i = 1; i < sp.length; i++) ctx.lineTo(sp[i][0], sp[i][1]);
+      ctx.closePath(); ctx.fillStyle = emphasised ? "rgba(21,101,192,.30)" : "rgba(21,101,192,.17)"; ctx.fill();
+      stroke(sp, c, w, true);
+      for (i = 0; i < sp.length; i++) node(sp[i], c);
+      var m = centroid(sp); tag(it.name + "  " + v.main, m[0], m[1], c);
+      return;
+    }
+    stroke(sp, c, w, false);
+    for (i = 0; i < sp.length; i++) node(sp[i], c);
+    if (it.type === "len") {
+      tag(v.main, (sp[0][0] + sp[1][0]) / 2, (sp[0][1] + sp[1][1]) / 2 - 14, c);
+    } else {
+      var mid = sp[Math.floor((sp.length - 1) / 2)], nxt = sp[Math.floor((sp.length - 1) / 2) + 1] || mid;
+      tag(it.name + "  " + v.main, (mid[0] + nxt[0]) / 2, (mid[1] + nxt[1]) / 2 - 14, c);
+    }
+  }
+  function draw() {
+    ctx.clearRect(0, 0, wrap.clientWidth, wrap.clientHeight);
+    if (!natW) return;
+    var i;
+    for (i = 0; i < S.items.length; i++) if (S.items[i].id !== hot) drawItem(S.items[i], false);
+    for (i = 0; i < S.items.length; i++) if (S.items[i].id === hot) drawItem(S.items[i], true);
+
+    if (calPts) {
+      var cp = calPts.map(toScreen);
+      stroke(cp, COLORS.cal, 2.5, false, [7, 5]); node(cp[0], COLORS.cal, 4.5); node(cp[1], COLORS.cal, 4.5);
+    }
+    if (!draft) return;
+    var c = COLORS[draft.type], sp = draft.pts.map(toScreen), k = S.scale ? S.scale.k : 0;
+    var live = cur ? sp.concat([toScreen(cur)]) : sp;
+    if (draft.type === "count") {
+      for (i = 0; i < sp.length; i++) {
+        ctx.beginPath(); ctx.arc(sp[i][0], sp[i][1], 8.5, 0, 6.2832); ctx.fillStyle = c; ctx.fill();
+        ctx.lineWidth = 2; ctx.strokeStyle = "#fff"; ctx.stroke();
+        ctx.fillStyle = "#fff"; ctx.font = "600 9.5px ui-monospace, Menlo, monospace";
+        ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.fillText(String(i + 1), sp[i][0], sp[i][1] + 0.5);
+      }
+      return;
+    }
+    if (draft.type === "area" && live.length > 2) {
+      ctx.beginPath(); ctx.moveTo(live[0][0], live[0][1]);
+      for (i = 1; i < live.length; i++) ctx.lineTo(live[i][0], live[i][1]);
+      ctx.closePath(); ctx.fillStyle = "rgba(21,101,192,.14)"; ctx.fill();
+    }
+    stroke(live, c, 2.2, false, draft.type === "cal" ? [7, 5] : null);
+    for (i = 0; i < sp.length; i++) node(sp[i], c, i === 0 && draft.type === "area" ? 5.5 : 3.5);
+    if (cur && sp.length) {
+      var all = draft.pts.concat([cur]), last = toScreen(cur), text = "";
+      if (draft.type === "cal") text = fmtNum(dist(draft.pts[0], cur), 2) + '" on paper';
+      else if (draft.type === "area" && all.length > 2) text = fmtNum(polyArea(all) * k * k / 144, 1) + " SF";
+      else text = fmtLen(pathLen(all, false) * k, k) +
+        (all.length > 2 ? "  (+" + fmtLen(dist(draft.pts[draft.pts.length - 1], cur) * k, k) + ")" : "");
+      tag(text, last[0] + 14 + ctx.measureText(text).width / 2, last[1] - 18, c);
+    }
+  }
+
+  // ---- hints ----
+  var HINTS = {
+    len: "Click the start, then the end.  Shift = straight line.  Esc cancels.",
+    path: "Click each bend.  Double-click or Enter to finish.  Backspace removes the last point.",
+    area: "Click each corner.  Double-click, Enter, or click the first corner to close.",
+    count: "Click each item.  Enter or Esc when the count is done.",
+    cal: "Click both ends of a dimension printed on the sheet — the longer, the more accurate."
+  };
+  function hint(text, flash) {
+    var h = $("hint"); clearTimeout(hintTimer);
+    if (!text) { h.style.display = "none"; return; }
+    h.textContent = text; h.className = flash ? "flash" : ""; h.style.display = "block";
+    if (flash) hintTimer = setTimeout(function () { hint(HINTS[tool] || ""); }, 2600);
+  }
+
+  // ---- persistence ----
+  var pending = null;           // a debounced save that hasn't gone out yet
+  function save(now) {
+    clearTimeout(saveTimer);
+    // Captured NOW, so a save that fires after the sheet has changed still
+    // carries the page it belongs to.
+    var payload = { seq: Date.now(), type: "state", page: A.page, sheet_key: sheetKey,
+                    state: JSON.parse(JSON.stringify(S)) };
+    pending = function () { pending = null; saveTimer = null; setValue(payload); };
+    if (now) pending(); else saveTimer = setTimeout(pending, 350);
+  }
+  function nextName(type) {
+    var n = 0, p = PREFIX[type];
+    S.items.forEach(function (it) {
+      var m = String(it.name || "").match(new RegExp("^" + p + "(\\d+)$"));
+      if (m) n = Math.max(n, +m[1]);
+    });
+    return p + (n + 1);
+  }
+  function commit() {
+    if (!draft) return;
+    var d = draft, need = { len: 2, path: 2, area: 3, count: 1 }[d.type];
+    draft = null;
+    if (d.pts.length >= need) {
+      S.items.push({ id: "m" + Date.now().toString(36) + Math.floor(Math.random() * 1e3),
+                     type: d.type, name: nextName(d.type), pts: d.pts,
+                     k: d.type === "count" ? 0 : S.scale.k });
+      if (!logOpen) toggleLog(true);
+      save();
+    }
+    refresh();
+  }
+  function undo() {
+    if (calPts) { calPts = null; $("calbox").style.display = "none"; }
+    else if (draft && draft.pts.length) { draft.pts.pop(); if (!draft.pts.length) draft = null; }
+    else if (S.items.length) { S.items.pop(); save(); }
+    refresh();
+  }
+
+  // ---- toolbar / panels ----
+  function setTool(t) {
+    if (draft && draft.type === "count") commit(); else draft = null;
+    calPts = null; $("calbox").style.display = "none";
+    if ((t === "len" || t === "path" || t === "area") && !S.scale) {
+      tool = "pan"; refresh(); toggleMenu(true);
+      hint("Set this sheet's scale first — pick it from the list, or Calibrate against a known dimension.", true);
+      return;
+    }
+    tool = t; toggleMenu(false); refresh(); hint(HINTS[t] || "");
+  }
+  function refresh() {
+    Array.prototype.forEach.call(document.querySelectorAll("button[data-tool]"), function (b) {
+      b.classList.toggle("on", b.getAttribute("data-tool") === tool);
+    });
+    wrap.classList.toggle("measuring", tool !== "pan");
+    var sb = $("scalebtn");
+    if (S.scale) {
+      sb.textContent = ""; sb.classList.remove("warn");
+      sb.appendChild(document.createTextNode("Scale  " + S.scale.label + (S.scale.source === "calibrated" ? "  ✓" : "") + "  ▾"));
+      sb.title = "Scale for new measurements" + (S.scale.source === "calibrated" ? " — calibrated on this sheet" : "");
+    } else { sb.textContent = "Set scale  ▾"; sb.classList.add("warn"); }
+    $("logbtn").textContent = "Log (" + S.items.length + ")";
+    $("logbtn").classList.toggle("on", logOpen);
+    $("undo").disabled = !(S.items.length || draft || calPts);
+    renderLog(); draw();
+  }
+  function toggleLog(open) {
+    logOpen = open === undefined ? !logOpen : open;
+    $("log").style.display = logOpen ? "flex" : "none"; refresh();
+  }
+  function renderLog() {
+    var rows = $("logrows"); rows.textContent = "";
+    if (!S.items.length) {
+      var e = document.createElement("div"); e.id = "empty";
+      e.textContent = "Nothing measured on this sheet yet. Set the scale, pick Length, Run, Area or Count, and click on the drawing.";
+      rows.appendChild(e);
+    }
+    var totL = 0, totA = 0, totC = 0;
+    S.items.forEach(function (it) {
+      var v = valueOf(it), row = document.createElement("div");
+      row.className = "row" + (it.id === hot ? " hot" : "");
+      var dot = document.createElement("span"); dot.className = "dot"; dot.style.background = COLORS[it.type];
+      var nm = document.createElement("span"); nm.className = "nm"; nm.textContent = it.name; nm.title = "Click to rename";
+      nm.onclick = function () {
+        var inp = document.createElement("input"); inp.value = it.name; inp.maxLength = 40;
+        row.replaceChild(inp, nm); inp.focus(); inp.select();
+        var done = function (keep) {
+          if (keep && inp.value.trim()) { it.name = inp.value.trim(); save(); }
+          refresh();
+        };
+        inp.onblur = function () { done(true); };
+        inp.onkeydown = function (ev) { ev.stopPropagation(); if (ev.key === "Enter") inp.blur(); if (ev.key === "Escape") done(false); };
+      };
+      var val = document.createElement("span"); val.className = "val"; val.textContent = v.main;
+      if (v.sub) { var sm = document.createElement("small"); sm.textContent = v.sub; val.appendChild(sm); }
+      var x = document.createElement("button"); x.className = "x"; x.textContent = "×"; x.title = "Delete " + TYPE_NAME[it.type].toLowerCase();
+      x.onclick = function () { S.items = S.items.filter(function (o) { return o.id !== it.id; }); hot = null; save(); refresh(); };
+      row.onmouseenter = function () { hot = it.id; draw(); };
+      row.onmouseleave = function () { hot = null; draw(); };
+      row.appendChild(dot); row.appendChild(nm); row.appendChild(val); row.appendChild(x);
+      rows.appendChild(row);
+      if (it.type === "area") totA += polyArea(it.pts) * it.k * it.k / 144;
+      else if (it.type === "count") totC += it.pts.length;
+      else totL += pathLen(it.pts, false) * it.k / 12;
+    });
+    var foot = $("logfoot"); foot.textContent = "";
+    var bits = [];
+    if (totL) bits.push(fmtNum(totL, 1) + " LF");
+    if (totA) bits.push(fmtNum(totA, 1) + " SF");
+    if (totC) bits.push(totC + " EA");
+    var sum = document.createElement("span");
+    sum.appendChild(document.createTextNode("Total "));
+    var b = document.createElement("b"); b.textContent = bits.join(" · ") || "—"; sum.appendChild(b);
+    foot.appendChild(sum);
+    if (S.items.length) {
+      var clr = document.createElement("button"); clr.className = "t"; clr.textContent = "Clear";
+      clr.title = "Remove every measurement on this sheet";
+      var armed = false;
+      clr.onclick = function () {
+        if (!armed) { armed = true; clr.textContent = "Sure?"; clr.classList.add("warn"); return; }
+        S.items = []; save(); refresh();
+      };
+      foot.appendChild(clr);
+    }
+  }
+  function opt(label, right, onclick, cls) {
+    var d = document.createElement("div"); d.className = "opt" + (cls ? " " + cls : "");
+    var l = document.createElement("span"); l.textContent = label; d.appendChild(l);
+    if (right) { var r = document.createElement("small"); r.textContent = right; d.appendChild(r); }
+    d.onclick = onclick; return d;
+  }
+  function setScale(k, label, source) {
+    S.scale = { k: k, label: label || scaleLabel(k), source: source };
+    toggleMenu(false); save(); refresh();
+    hint("Scale set to " + S.scale.label + ". Check it once against a printed dimension.", true);
+  }
+  function scaleFromText(text) {      // 1/4" = 1'-0"  ->  48
+    var parts = String(text).split("="); if (parts.length !== 2) return null;
+    var a = parseLen(parts[0].indexOf('"') < 0 && parts[0].indexOf("'") < 0 ? parts[0] + '"' : parts[0]);
+    var b = parseLen(parts[1]);
+    if (!a || !b) return null;
+    var k = b / a; return (k >= 1 && k <= 6000) ? k : null;
+  }
+  function toggleMenu(open) {
+    menuOpen = open === undefined ? !menuOpen : open;
+    var m = $("menu"); m.style.display = menuOpen ? "block" : "none";
+    if (!menuOpen) return;
+    var r = $("scalebtn").getBoundingClientRect(), wr = wrap.getBoundingClientRect();
+    m.style.left = Math.max(8, Math.min(r.left - wr.left, wrap.clientWidth - 276)) + "px";
+    m.style.top = (barH() + 4) + "px";
+    m.textContent = "";
+    var k = S.scale ? S.scale.k : null, h;
+
+    h = document.createElement("h4"); h.textContent = "Printed on this sheet"; m.appendChild(h);
+    var found = (A.scales_for === sheetKey && A.scales_found) || null;
+    if (scalesBusy) {
+      var w = document.createElement("div"); w.className = "note"; w.textContent = "Reading the sheet…"; m.appendChild(w);
+    } else if (found && found.length) {
+      found.forEach(function (f) {
+        var fk = scaleFromText(f.scale);
+        if (!fk) return;
+        m.appendChild(opt(f.scale, f.title, function () { setScale(fk, scaleLabel(fk), "sheet"); },
+                          k && Math.abs(fk - k) < 1e-6 ? "cur" : ""));
+      });
+    } else {
+      if (found) { var n0 = document.createElement("div"); n0.className = "note"; n0.textContent = A.scales_note || "No legible scale found on this sheet."; m.appendChild(n0); }
+      m.appendChild(opt(found ? "Read the sheet again" : "Read scales from the sheet", "AI", function () {
+        scalesBusy = true; toggleMenu(true);
+        setValue({ seq: Date.now(), type: "detect_scale", page: A.page, sheet_key: sheetKey,
+                   state: JSON.parse(JSON.stringify(S)) });
+      }, "act"));
+    }
+    m.appendChild(opt("Calibrate from a known dimension", "K", function () { setTool("cal"); }, "act"));
+
+    h = document.createElement("h4"); h.textContent = "Architectural"; m.appendChild(h);
+    ARCH.forEach(function (s) { m.appendChild(opt(s[0], "", function () { setScale(s[1], s[0], "preset"); }, k === s[1] ? "cur" : "")); });
+    h = document.createElement("h4"); h.textContent = "Engineering / site"; m.appendChild(h);
+    ENG.forEach(function (s) { m.appendChild(opt(s[0], "", function () { setScale(s[1], s[0], "preset"); }, k === s[1] ? "cur" : "")); });
+
+    var note = document.createElement("div"); note.className = "note";
+    note.textContent = "This sheet is " + fmtNum(A.page_w_in, 1).replace(/\.0$/, "") + '" × ' +
+      fmtNum(A.page_h_in, 1).replace(/\.0$/, "") + '". Listed scales are only right when the PDF is at full sheet ' +
+      "size — a half-size or fit-to-page set must be calibrated. A new scale applies to new measurements; " +
+      "existing ones keep the scale they were taken at.";
+    m.appendChild(note);
+  }
+
+  // ---- calibration ----
+  function askCal() {
+    var box = $("calbox"), inp = $("calin");
+    box.style.display = "block"; inp.value = ""; $("calhint").className = "hint";
+    $("calhint").textContent = "Feet and inches: 40'-0\", 12' 6 1/2\", 30\", or plain feet (12.5).";
+    setTimeout(function () { inp.focus(); }, 30);
+  }
+  function applyCal() {
+    var real = parseLen($("calin").value), paper = dist(calPts[0], calPts[1]);
+    if (!real) { $("calhint").className = "hint err"; $("calhint").textContent = "Couldn't read that. Try 40'-0\" or 12' 6 1/2\" or 30\"."; return; }
+    if (paper < 0.05) { $("calhint").className = "hint err"; $("calhint").textContent = "Those two points are too close together."; return; }
+    var k = real / paper, near = nearestStandard(k), label = scaleLabel(k), msg;
+    if (near.off < 0.012) {            // on a standard scale: lock to it and say so
+      k = near.k; label = near.label; msg = "Calibrated — matches " + near.label + ".";
+    } else if (Math.abs(near.off) < 0.05) {
+      msg = "Calibrated to " + label + " — close to " + near.label + " but not on it. Click the dimension ends more exactly, or the print is slightly off-size.";
+    } else {
+      msg = "Calibrated to " + label + ". Not a standard scale, which usually means a reduced or fit-to-page print.";
+    }
+    S.scale = { k: k, label: label, source: "calibrated" };
+    calPts = null; box_hide(); tool = "len"; save(); refresh(); hint(msg, true);
+  }
+  function box_hide() { $("calbox").style.display = "none"; }
+
+  // ---- pointer input: a click places a point, a drag pans, in every tool ----
+  var ptrs = {}, down = null, pinch = 0;
+  function local(e) { var r = wrap.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; }
+  function snap(sx, sy, shift) {
+    var best = null, bd = 10, all = [], i, j;
+    for (i = 0; i < S.items.length; i++) for (j = 0; j < S.items[i].pts.length; j++) all.push(S.items[i].pts[j]);
+    if (draft) for (j = 0; j < draft.pts.length - (draft.type === "area" ? 0 : 1); j++) all.push(draft.pts[j]);
+    for (i = 0; i < all.length; i++) {
+      var s = toScreen(all[i]), d = Math.hypot(s[0] - sx, s[1] - sy);
+      if (d < bd) { bd = d; best = all[i]; }
+    }
+    if (best) return [best[0], best[1]];
+    var p = toPaper(sx, sy);
+    if (shift && draft && draft.pts.length) {
+      var a = draft.pts[draft.pts.length - 1], dx = p[0] - a[0], dy = p[1] - a[1];
+      var ang = Math.round(Math.atan2(dy, dx) / (Math.PI / 4)) * (Math.PI / 4), len = Math.hypot(dx, dy);
+      p = [a[0] + Math.cos(ang) * len, a[1] + Math.sin(ang) * len];
+    }
+    return p;
+  }
+  function click(sx, sy, shift) {
+    if (tool === "pan" || calPts) return;
+    var p = snap(sx, sy, shift);
+    if (p[0] < 0 || p[1] < 0 || p[0] > A.page_w_in || p[1] > A.page_h_in) return;   // off the sheet
+    if (!draft) draft = { type: tool, pts: [] };
+    if (draft.type === "area" && draft.pts.length >= 3) {
+      var f = toScreen(draft.pts[0]);
+      if (Math.hypot(f[0] - sx, f[1] - sy) < 11) { commit(); return; }
+    }
+    var last = draft.pts[draft.pts.length - 1];
+    if (last && draft.type !== "count" && dist(last, p) * ppi * V.s < 2.5) return;      // double-click's 2nd click
+    draft.pts.push(p);
+    if (draft.type === "len" && draft.pts.length === 2) { commit(); return; }
+    if (draft.type === "cal" && draft.pts.length === 2) { calPts = draft.pts; draft = null; cur = null; refresh(); askCal(); return; }
+    refresh();
+  }
+  wrap.addEventListener("pointerdown", function (e) {
+    if (e.target.closest("#bar, #menu, #log, #calbox, #zoom")) return;
+    wrap.focus({ preventScroll: true });
+    if (menuOpen) toggleMenu(false);
+    try { wrap.setPointerCapture(e.pointerId); } catch (err) {}
+    var l = local(e); ptrs[e.pointerId] = l;
+    var ids = Object.keys(ptrs);
+    if (ids.length === 2) { down = null; pinch = Math.hypot(ptrs[ids[0]][0] - ptrs[ids[1]][0], ptrs[ids[0]][1] - ptrs[ids[1]][1]); return; }
+    down = { x: l[0], y: l[1], vx: V.x, vy: V.y, moved: false, shift: e.shiftKey };
+  });
+  wrap.addEventListener("pointermove", function (e) {
+    var l = local(e), ids;
+    if (ptrs[e.pointerId]) ptrs[e.pointerId] = l;
+    ids = Object.keys(ptrs);
+    if (ids.length === 2 && pinch) {
+      var d = Math.hypot(ptrs[ids[0]][0] - ptrs[ids[1]][0], ptrs[ids[0]][1] - ptrs[ids[1]][1]);
+      zoomAt((ptrs[ids[0]][0] + ptrs[ids[1]][0]) / 2, (ptrs[ids[0]][1] + ptrs[ids[1]][1]) / 2, d / pinch);
+      pinch = d; return;
+    }
+    if (down) {
+      if (!down.moved && Math.hypot(l[0] - down.x, l[1] - down.y) > 4) { down.moved = true; wrap.classList.add("dragging"); }
+      if (down.moved) { V.x = down.vx + l[0] - down.x; V.y = down.vy + l[1] - down.y; apply(); return; }
+    }
+    if (tool !== "pan" && !calPts) { cur = snap(l[0], l[1], e.shiftKey); draw(); }
+  });
+  function up(e) {
+    var l = ptrs[e.pointerId] || local(e);
+    delete ptrs[e.pointerId];
+    if (Object.keys(ptrs).length < 2) pinch = 0;
+    wrap.classList.remove("dragging");
+    if (down && !down.moved && e.type === "pointerup") click(l[0], l[1], e.shiftKey || down.shift);
+    down = null;
+  }
+  wrap.addEventListener("pointerup", up);
+  wrap.addEventListener("pointercancel", up);
+  wrap.addEventListener("pointerleave", function () { cur = null; draw(); });
+  wrap.addEventListener("dblclick", function (e) {
+    if (e.target.closest("#bar, #menu, #log, #calbox, #zoom")) return;
+    if (draft && (draft.type === "path" || draft.type === "area" || draft.type === "count")) commit();
+  });
+  wrap.addEventListener("wheel", function (e) {
+    if (e.target.closest("#menu, #log")) return;
+    e.preventDefault();
+    var l = local(e); zoomAt(l[0], l[1], e.deltaY < 0 ? 1.14 : 0.877);
+  }, { passive: false });
+  wrap.addEventListener("keydown", function (e) {
+    if (e.target.tagName === "INPUT") return;
+    var k = e.key.toLowerCase();
+    if ((e.ctrlKey || e.metaKey) && k === "z") { undo(); e.preventDefault(); return; }
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (k === "escape") { if (draft && draft.type === "count") commit(); else { draft = null; calPts = null; box_hide(); } toggleMenu(false); setTool("pan"); }
+    else if (k === "enter") { if (draft) commit(); }
+    else if (k === "backspace" || k === "delete") { if (draft) { undo(); e.preventDefault(); } }
+    else if (k === "v") setTool("pan"); else if (k === "l") setTool("len"); else if (k === "p") setTool("path");
+    else if (k === "a") setTool("area"); else if (k === "c") setTool("count"); else if (k === "k") setTool("cal");
+    else if (k === "f") fit();
+    else if (k === "+" || k === "=") zoomAt(wrap.clientWidth / 2, wrap.clientHeight / 2, 1.25);
+    else if (k === "-") zoomAt(wrap.clientWidth / 2, wrap.clientHeight / 2, 0.8);
+  });
+
+  Array.prototype.forEach.call(document.querySelectorAll("button[data-tool]"), function (b) {
+    b.onclick = function () { setTool(b.getAttribute("data-tool")); wrap.focus({ preventScroll: true }); };
+  });
+  $("scalebtn").onclick = function () { toggleMenu(); };
+  $("logbtn").onclick = function () { toggleLog(); };
+  $("undo").onclick = undo;
+  $("calok").onclick = applyCal;
+  $("calcancel").onclick = function () { calPts = null; box_hide(); setTool("pan"); };
+  $("calin").onkeydown = function (e) { e.stopPropagation(); if (e.key === "Enter") applyCal(); if (e.key === "Escape") $("calcancel").onclick(); };
+  $("zin").onclick = function () { zoomAt(wrap.clientWidth / 2, wrap.clientHeight / 2, 1.25); };
+  $("zout").onclick = function () { zoomAt(wrap.clientWidth / 2, wrap.clientHeight / 2, 0.8); };
+  $("zfit").onclick = fit;
+  $("zfull").onclick = function () { zoomAt(wrap.clientWidth / 2, wrap.clientHeight / 2, 1 / V.s); };
+  window.addEventListener("resize", function () { fitHeight(); draw(); });
+
+  // ---- render from Python ----
+  function onRender(args) {
+    if (sheetKey !== null && args.sheet_key !== sheetKey) {
+      // Leaving a sheet: finish an open count and send anything unsaved,
+      // while A and S still describe the sheet being left.
+      if (draft && draft.type === "count") commit();
+      if (pending) { clearTimeout(saveTimer); pending(); }
+    }
+    A = args;
+    fitHeight();
+    if (args.sheet_key !== sheetKey) {
+      sheetKey = args.sheet_key;
+      var st = args.state || {};
+      S = { scale: st.scale || null, items: Array.isArray(st.items) ? st.items : [] };
+      draft = null; calPts = null; cur = null; hot = null; tool = "pan"; scalesBusy = false;
+      box_hide(); toggleMenu(false); hint("");
+      $("sheet").textContent = args.label || ""; $("sheet").title = args.label || "";
+      natW = 0;
+      img.onload = function () {
+        natW = img.naturalWidth; natH = img.naturalHeight;
+        ppi = natW / (args.page_w_in || 36);
+        fit();
+      };
+      img.src = args.image;
+      if (S.items.length && !logOpen) toggleLog(true);
+      refresh();
+    } else if (scalesBusy && args.scales_for === sheetKey && args.scales_found) {
+      scalesBusy = false; toggleMenu(true);
+    }
+    draw();
+  }
+  window.addEventListener("message", function (e) {
+    if (e.data && e.data.type === "streamlit:render") onRender(e.data.args || {});
+  });
+  post("streamlit:componentReady", { apiVersion: 1 });
+  fitHeight();
+})();
+</script>
+</body>
+</html>

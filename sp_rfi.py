@@ -38,19 +38,26 @@ SUGGESTED RESOLUTION FROM FIELD: {suggested or 'none offered'}
 
 Return the JSON object described in your instructions."""
 
-    result = ai.generate_json([user], prompts.RFI_WRITER, temperature=0.2, default=None)
-    if not result:
+    result, err = ai.generate_json([user], prompts.RFI_WRITER, temperature=0.2,
+                                   default=None, with_error=True)
+    if isinstance(result, list) and result and isinstance(result[0], dict):
+        result = result[0]
+    if not isinstance(result, dict) or not str(result.get("question", "")).strip():
         # Degrade to the raw notes rather than failing outright -- a usable
-        # draft the user can edit beats an error message.
+        # draft the user can edit beats an error message. The reason rides
+        # along so the screen can say WHY it's unpolished.
+        why = ai.explain_error(ai.classify_error(err), err) if err is not None else \
+            "The model's reply wasn't in the expected form."
         return {
             "subject": subject_hint or "Request for Information",
             "background": "",
             "question": question_notes,
             "impact": impact_notes or "None identified at this time",
             "suggested_resolution": suggested,
-            "_fallback": True,
+            "_fallback": why,
         }
-    return result
+    return {k: ("" if result.get(k) is None else str(result.get(k)))
+            for k in ("subject", "background", "question", "impact", "suggested_resolution")}
 
 
 PAGE_H = 279.4          # Letter, mm
@@ -102,6 +109,10 @@ def _clean(txt):
         ("\u2014", " - "), ("\u2013", "-"), ("\u2026", "..."), ("\u00a0", " "),
         ("\u2022", "-"), ("\u2032", "'"), ("\u2033", '"'),
         ("\u00bd", "1/2"), ("\u00bc", "1/4"), ("\u00be", "3/4"),
+        ("\u215b", "1/8"), ("\u215c", "3/8"), ("\u215d", "5/8"), ("\u215e", "7/8"),
+        ("\u2153", "1/3"), ("\u2154", "2/3"), ("\u2300", "dia. "), ("\u00d8", "dia. "),
+        ("\u00b1", "+/-"), ("\u2264", "<="), ("\u2265", ">="), ("\u2248", "approx. "),
+        ("\u00b2", "2"), ("\u2011", "-"), ("\u2010", "-"), ("\u2192", "->"),
         ("\u00b0", " deg"), ("\u00d7", "x"), ("\u2260", "!="),
         ("**", ""), ("###", ""), ("##", ""),
     ]:

@@ -1,7 +1,8 @@
 # Site Pilot
 
-Construction field intelligence for restaurant build-outs. Streamlit app, Gemini
-API, Firestore persistence.
+Construction field intelligence for restaurant build-outs: a plan room with
+scale-and-measure, AI that reads the drawings, scheduling, estimating, photos
+and RFIs. Streamlit app, Gemini API, Firebase persistence.
 
 Live: https://site-pilot-app.streamlit.app
 
@@ -15,35 +16,38 @@ No settings to touch, no manual step.
 - **Entry point:** `SitePilotAI_Cloud.py` (this name is locked — Streamlit
   can't change an app's main file path after deploy)
 - **Secrets** live in the Streamlit dashboard, never in this repo:
-  `GEMINI_API_KEY` and `FIREBASE_SERVICE_ACCOUNT`
-- Files are flat at the repo root on purpose. Folder uploads through the GitHub
-  web UI silently drop directories.
+  `GEMINI_API_KEY`, `FIREBASE_SERVICE_ACCOUNT`, `FIREBASE_STORAGE_BUCKET`, and
+  `APP_PASSWORD` (without it the app is open to anyone with the URL, and says so)
+- `.streamlit/config.toml` only sets the accent colour. It defines the light
+  and dark variants separately on purpose — a plain `[theme]` block would stop
+  the app following the viewer's dark/light setting.
 
 ---
 
 ## Architecture
 
-Entry point calls into flat `sp_*` modules.
+The entry point calls into flat `sp_*` modules.
 
 | File | Role |
 |---|---|
-| `SitePilotAI_Cloud.py` | Entry point, project gate, sheet indexer UI, tab layout |
-| `sp_config.py` | Model name, batch sizes, render widths, theme CSS |
-| `sp_ai.py` | Gemini calls, PDF rendering, batching, retry + error classification |
+| `SitePilotAI_Cloud.py` | Entry point, login, project gate, drawing intake, sheet indexer UI, tabs |
+| `sp_config.py` | Model name, tile and batch sizes, render settings, theme CSS |
+| `sp_ai.py` | PDF rendering, sheet tiling, Gemini calls, parallel scans, error classification |
 | `sp_firebase.py` | Firestore/Storage, degrades to session-only if absent |
-| `sp_projects.py` | Project directory, drawing-index persistence, artifacts |
+| `sp_projects.py` | Project directory, drawing-set identity, artifacts, per-session read cache |
 | `sp_prompts.py` | Every system prompt, in one place |
-| `sp_analysis.py` | Sheet indexer, clash audit, takeoff, submittals |
+| `sp_analysis.py` | Sheet indexer, two-pass clash audit, takeoff, scale reader |
 | `sp_qa.py` | Ask-the-drawings, with smart sheet routing |
-| `sp_schedule.py` | Timeline generation, business-day math, Gantt fill |
+| `sp_schedule.py` | Timeline, holiday calendars, dependency-order date math, Gantt fill |
 | `sp_estimate.py` | Cost math and xlsx export |
 | `sp_rfi.py` | RFI drafting and PDF generation |
 | `sp_suggestions.py` | Photo analysis, two-week look-ahead |
-| `sp_viewer.py` | Drawing viewer (client-side pan/zoom) |
+| `sp_viewer.py` | Plan viewer host, measurement maths and log, sheet navigation |
+| `sp_viewer_component/index.html` | The viewer itself: pan, zoom, scale, calibrate, measure (browser-side) |
 | `sp_ai_panel.py` | AI sidebar: Ask / Scan / Plan tabs |
 | `sp_estimator.py`, `sp_photos.py`, `sp_rfi_panel.py` | Their respective screens |
 | `sp_compat.py` | Streamlit version shim (`width="stretch"` vs `use_container_width`) |
-| `gantt_template.xlsx` | SCK Contractors Vertex42 template, extended to 50 task rows |
+| `gantt_template.xlsx` | Vertex42 Gantt template, extended to 150 task rows |
 
 ---
 
@@ -51,38 +55,89 @@ Entry point calls into flat `sp_*` modules.
 
 These were learned the hard way. Breaking them reintroduces real bugs.
 
-**Python does the arithmetic, not the model.** Schedule dates and cost totals
-are computed in `sp_schedule.py` and `sp_estimate.py`. Language models are
-unreliable at business-day math and have no live pricing data. The AI proposes
-durations, quantities and starting rates; Python computes every date and dollar.
+**Python does the arithmetic, not the model.** Schedule dates, cost totals and
+measured quantities are computed in Python. The AI proposes durations,
+quantities and starting rates; Python computes every date, dollar and foot.
 
-**Structured JSON, not prefix scraping.** Engines request JSON arrays and merge
-in Python. Scraping `ISSUE:` / `TAKEOFF:` prefixes out of free text failed
-silently whenever a merge pass reworded the output — an empty result that looked
-identical to "found no problems."
+**A measurement is paper inches plus a scale factor.** The viewer stores every
+point in inches from the sheet's top-left corner — never pixels — and each
+measurement keeps the scale it was taken at. Real length = paper inches ×
+factor, the same arithmetic a scale ruler does. So figures survive a change of
+render resolution, a sheet can carry several scales, and `sp_viewer.quantity()`
+recomputes everything for the log and exports independently of the browser.
+Preset scales are only right when the PDF is at full sheet size; half-size and
+fit-to-page sets must be calibrated against a printed dimension.
 
-**Never swallow an API error.** `sp_ai.classify_error()` sorts failures into
-rate_limit / quota / auth / model / blocked / timeout, and callers surface the
-cause. A rate limit and an unreadable title block need opposite responses.
+**The AI never scales a drawing.** Unlabelled dimensions are reported as not
+shown, with a pointer to the Measure tool. Measuring is a human decision
+against a calibrated scale.
 
-**Fatal errors stop the run.** On auth/quota/model failures the indexer halts
-instead of firing ~100 more doomed calls and burning quota.
+**Show the model tiles, not a bigger picture.** Gemini gives each image a fixed
+token budget regardless of pixel count, so one image of a 36" sheet leaves
+3/32" notes illegible however large it is. Every detail read sends an overview
+plus overlapping tiles (`sp_ai.sheet_parts`). Tile settings are in
+`sp_config.py`.
 
-**Batch everything.** Each PDF page renders to a multi-MB image. Holding a full
-100+ sheet set in memory gets the process OOM-killed with no traceback. Batch
-sizes live in `sp_config.py` — lower them if blank crashes return.
+**Cross-sheet checks need two passes.** No single call can hold a set at
+legible resolution, and the expensive clashes are between sheets. The clash
+audit extracts coordination facts sheet by sheet, then cross-checks the facts
+in one text-only call.
 
-**Quantities carry a basis.** Takeoff and estimate rows are marked `LABELED`
-(read off the drawing) or `DERIVED` (calculated). Never scale off a drawing to
-invent a dimension.
+**An empty result must mean "nothing found."** Every scan returns a report;
+`sp_ai.report_messages()` is the one place a failed call becomes words on
+screen. If the AI couldn't be reached, the engine says so, keeps the previous
+result, and saves nothing.
+
+**Fatal errors stop the run.** On auth/quota/model failures a scan halts
+instead of firing more doomed calls.
+
+**Results are structured JSON merged in Python.** Never a model "merge pass"
+for records — it drops and rewords them.
+
+**Messages go through session state.** Every action ends in `st.rerun()`, which
+erases anything written to the page just before it.
+
+**One fingerprint, one temp file.** The PDF is hashed once and written to disk
+once per session. Cache keys use the short fingerprint — keying on the bytes
+re-hashed the whole set for every thumbnail.
+
+**Only encoded bytes are cached, never bitmaps.** A 150 DPI D-size sheet is
+~58 MB decoded.
+
+**Reads are cached per session; writes say where they landed.** Every tab's
+code runs on every click, so an uncached lookup is a network round trip per
+interaction. Saves return `cloud`, `session` or `lost`, and `lost` is shown.
+
+**Project fields are replaced, not merged.** `firebase.doc_update` swaps a
+field whole; a merge left sheets 41–100 behind when a 40-sheet index was saved.
+
+**The sheet index belongs to one drawing set.** Projects store the set's
+signature (content hash + page count). A different PDF resets the index, and
+measurements stay with the set they were taken on.
+
+**Contrast: never set a text colour on a background the stylesheet doesn't
+control.** The app follows the viewer's dark/light setting; anything on a
+Streamlit surface uses `var(--text-color)`.
 
 ---
 
-## Known gaps
+## Testing locally
 
-- Firebase **Storage** is not enabled (needs the paid Blaze plan), so drawing
-  PDFs and photos are re-uploaded each session. Firestore persistence —
-  projects, drawing indexes, artifacts — does work.
-- The Gantt template holds 50 task rows; longer schedules are truncated with a
-  warning.
+There is no API key in the test loop. A fake Gemini client and a file-backed
+fake Firestore are swapped in, the real app is run with `streamlit run`, and
+Playwright drives it in headless Chromium — indexing, measuring, every engine,
+recall in a fresh session, AI failures, a cloud outage, and a re-issued set.
+
+---
+
+## Known limits
+
+- Measuring is on a 150 DPI raster: a pixel is about 1/3" at 1/4" scale. Good
+  for takeoff and field checks; not a substitute for a dimension the architect
+  should have printed — that's an RFI.
+- Tile sizing for AI reads is a judgement about how Gemini samples images, not
+  something measured against the live API.
+- The Gantt template holds 150 task rows; longer schedules are truncated with
+  a warning.
 - Estimator output is ROM planning only. No live cost database behind it.
+- Streamlit Community Cloud has about 1 GB of memory.

@@ -11,9 +11,27 @@ MODEL_NAME = "gemini-3.6-flash"
 
 # Batch sizes tuned for memory safety. Each PDF page renders to a ~2-5MB
 # in-memory image; holding 100 at once is what caused the original OOM crash.
-DEEP_SCAN_BATCH = 12   # audit / takeoff / estimate: broad coverage
-QA_BATCH = 8           # targeted Q&A: smaller, faster turnaround
+DEEP_SCAN_BATCH = 12   # overview-only scans (timeline): broad coverage
 PHOTO_BATCH = 6        # photos are smaller but numerous
+
+# ---- What the AI is shown ----
+# Gemini gives every image the same fixed token budget no matter how many
+# pixels it has, so a bigger picture of a whole sheet buys nothing -- a 36"
+# sheet squeezed into one image leaves 3/32" notes a few pixels tall. The only
+# way to hand the model legible text is to cut the sheet into tiles so each
+# tile gets its own budget. Every "detail" read sends one overview (layout,
+# counting) plus overlapping tiles (reading), exactly how you'd read a sheet:
+# step back, then lean in.
+AI_OVERVIEW_PX = 1600    # whole-sheet overview width
+AI_TILE_DPI = 100        # paper DPI the tiles are cut from
+AI_TILE_PX = 1300        # target tile edge
+AI_TILE_OVERLAP = 0.08   # so text on a seam is whole in at least one tile
+AI_TILE_MAX = 12         # ceiling per sheet (ARCH E and up)
+AI_SMALL_PAGE_DPI = 150  # letter/tabloid pages go as one sharp image
+AI_JPEG_QUALITY = 80
+DETAIL_BATCH = 3         # sheets per call when tiled (~20 images)
+AI_WORKERS = 4           # parallel calls; rendering stays on one thread
+AI_TIMEOUT_MS = 240_000  # a hung call must not hang the app
 
 # ---- Rendering ----
 VIEWER_WIDTH = 1500      # px width for the on-screen drawing viewer
@@ -54,6 +72,7 @@ COL_PROJECTS = "projects"
 COL_ARTIFACTS = "artifacts"   # timelines, audits, takeoffs, Q&A
 COL_RFIS = "rfis"
 COL_PHOTOS = "photos"
+COL_MARKUPS = "markups"       # per-sheet scale + measurements
 
 # ---- Design system ----
 # Jobsite/blueprint vernacular rather than generic SaaS: structural navy,
@@ -79,26 +98,47 @@ html, body, [class*="css"] { font-family: 'IBM Plex Sans', sans-serif; }
 h1, h2, h3 { font-family: 'Space Grotesk', sans-serif; letter-spacing: -0.02em; }
 
 /* Tighten the default Streamlit padding -- the viewer needs the room */
-.block-container { padding-top: 2.2rem; padding-bottom: 2rem; max-width: 100%; }
+.block-container { padding-top: 2.6rem; padding-bottom: 2rem; max-width: 100%; }
+/* The component iframe is the drawing: no stray gap under it */
+iframe[title="sp_viewer.sp_plan_viewer"] { display: block; }
 
-/* ---- Buttons ---- */
-.stButton>button {
+/* ---- Buttons ----
+   Two weights, used deliberately: PRIMARY (solid safety orange) is the one
+   thing a panel is for -- run, generate, download. Everything else is
+   SECONDARY, an outline that takes its colour from the theme. When every
+   button was orange, nothing was. */
+.stButton button, .stDownloadButton button, .stFormSubmitButton button,
+button[data-testid^="stBaseButton-primary"], button[data-testid^="stBaseButton-secondary"] {
     border-radius: 3px;
     font-family: 'IBM Plex Mono', monospace;
     font-weight: 600;
-    font-size: 0.78em;
+    font-size: 0.76em;
     letter-spacing: 0.04em;
     text-transform: uppercase;
-    background-color: var(--sp-safety);
-    color: #ffffff;
-    border: none;
-    width: 100%;
-    height: 2.7em;
-    transition: filter 0.15s ease, box-shadow 0.15s ease;
+    min-height: 2.6em;
+    white-space: nowrap;
+    transition: filter 0.15s ease, box-shadow 0.15s ease, background-color 0.15s ease;
 }
-.stButton>button:hover { filter: brightness(1.08); box-shadow: 0 2px 10px rgba(232, 89, 12, 0.28); }
-.btn-ghost>button { background-color: transparent; color: var(--sp-steel); border: 1px solid var(--sp-border); }
-.btn-ghost>button:hover { background-color: rgba(82, 98, 122, 0.08); filter: none; box-shadow: none; }
+.stButton>button[kind="primary"], .stDownloadButton>button[kind="primary"],
+.stFormSubmitButton>button[kind="primaryFormSubmit"],
+button[data-testid="stBaseButton-primary"], button[data-testid="stBaseButton-primaryFormSubmit"] {
+    background-color: var(--sp-safety); color: #ffffff; border: 1px solid var(--sp-safety);
+}
+.stButton>button[kind="primary"]:hover, .stDownloadButton>button[kind="primary"]:hover,
+button[data-testid="stBaseButton-primary"]:hover, button[data-testid="stBaseButton-primaryFormSubmit"]:hover {
+    filter: brightness(1.08); box-shadow: 0 2px 10px rgba(232, 89, 12, 0.28); color: #ffffff; border-color: var(--sp-safety);
+}
+.stButton>button[kind="secondary"], .stDownloadButton>button[kind="secondary"],
+.stFormSubmitButton>button[kind="secondaryFormSubmit"],
+button[data-testid="stBaseButton-secondary"], button[data-testid="stBaseButton-secondaryFormSubmit"] {
+    background-color: transparent; color: var(--text-color); border: 1px solid var(--sp-border);
+}
+.stButton>button[kind="secondary"]:hover, .stDownloadButton>button[kind="secondary"]:hover,
+button[data-testid="stBaseButton-secondary"]:hover, button[data-testid="stBaseButton-secondaryFormSubmit"]:hover {
+    background-color: rgba(130, 145, 165, 0.14); color: var(--text-color); border-color: var(--sp-steel);
+}
+.stButton button:disabled, .stDownloadButton button:disabled { opacity: .38; }
+.stButton button p, .stDownloadButton button p, .stFormSubmitButton button p { font-size: inherit; font-weight: inherit; letter-spacing: inherit; }
 
 /* ---- Sidebar: the AI drawer ----
    CONTRAST RULE, learned the hard way: never set a text colour on an element
@@ -166,12 +206,23 @@ section[data-testid="stSidebar"] [data-testid="stExpander"] { border-color: rgba
 section[data-testid="stSidebar"] [data-testid="stExpander"] summary { color: #E8ECF1; }
 section[data-testid="stSidebar"] [data-testid="stExpander"] [data-testid="stMarkdownContainer"] { color: #D5DCE4; }
 
-/* Ghost buttons inside the sidebar need the light treatment, not the
-   canvas treatment -- they sit on navy, not on paper. */
-section[data-testid="stSidebar"] .btn-ghost>button {
-    color: #C9D2DC; border-color: rgba(232,236,241,0.32);
+/* Secondary buttons inside the sidebar sit on navy, not on the page
+   background, so they get the light treatment whatever the theme. */
+section[data-testid="stSidebar"] button[kind="secondary"],
+section[data-testid="stSidebar"] button[kind="secondaryFormSubmit"],
+section[data-testid="stSidebar"] button[data-testid="stBaseButton-secondary"],
+section[data-testid="stSidebar"] button[data-testid="stBaseButton-secondaryFormSubmit"] {
+    color: #E8ECF1; border-color: rgba(232,236,241,0.34); background-color: transparent;
 }
-section[data-testid="stSidebar"] .btn-ghost>button:hover { background-color: rgba(232,236,241,0.12); }
+section[data-testid="stSidebar"] button[kind="secondary"]:hover,
+section[data-testid="stSidebar"] button[kind="secondaryFormSubmit"]:hover,
+section[data-testid="stSidebar"] button[data-testid="stBaseButton-secondary"]:hover,
+section[data-testid="stSidebar"] button[data-testid="stBaseButton-secondaryFormSubmit"]:hover {
+    color: #FFFFFF; background-color: rgba(232,236,241,0.12); border-color: rgba(232,236,241,0.6);
+}
+/* Forms and bordered containers in the sidebar: visible edge on navy */
+section[data-testid="stSidebar"] [data-testid="stForm"] { border-color: rgba(232,236,241,0.16); }
+section[data-testid="stSidebar"] [data-testid="stAlertContainer"] p { color: inherit; }
 
 /* ---- Tabs ---- */
 div[data-testid="stTabs"] button[data-baseweb="tab"] {
@@ -183,7 +234,14 @@ div[data-testid="stTabs"] button[data-baseweb="tab"] {
 div[data-testid="stTabs"] button[aria-selected="true"] { color: var(--text-color); border-bottom-color: var(--sp-safety) !important; }
 
 /* ---- Cards & panels ---- */
-.tool-card { padding: 18px 20px; border-radius: 4px; border: 1px solid var(--sp-border); border-top: 3px solid var(--sp-steel); background-color: var(--secondary-background-color); margin-bottom: 16px; color: var(--text-color); }
+/* Real cards: st.container(border=True, key="spcard_...") puts the class on
+   the element that actually wraps the widgets. The old approach opened a
+   <div> in one markdown call and closed it in another, which Streamlit
+   renders as an empty box ABOVE the content it was meant to hold. */
+[class*="st-key-spcard_"] { border-radius: 4px !important; border: 1px solid var(--sp-border) !important; border-top: 3px solid var(--sp-steel) !important; background-color: var(--secondary-background-color); padding: 16px 18px 18px !important; }
+.sheet-count { font-family: 'IBM Plex Mono', monospace; font-size: 0.74em; font-weight: 600; letter-spacing: 0.04em; color: var(--text-color); opacity: .62; text-align: right; white-space: nowrap; }
+.kv { font-family: 'IBM Plex Mono', monospace; font-size: 0.74em; line-height: 1.7; color: inherit; opacity: .86; }
+.kv b { font-weight: 600; opacity: 1; }
 .module-tag { font-family: 'IBM Plex Mono', monospace; font-size: 0.66em; letter-spacing: 0.08em; text-transform: uppercase; color: var(--sp-steel); margin-bottom: 9px; padding-bottom: 7px; border-bottom: 1px dashed var(--sp-border); }
 .section-title { font-size: 1.18em; font-weight: 600; color: var(--text-color); margin-bottom: 5px; border-bottom: 2px solid var(--sp-border); padding-bottom: 7px; }
 .report-box { padding: 16px 18px; border-radius: 3px; background-color: rgba(82, 98, 122, 0.07); border-left: 3px solid var(--sp-steel); color: var(--text-color); margin-top: 12px; font-size: 0.93em; overflow-x: auto; }
@@ -194,7 +252,8 @@ div[data-testid="stTabs"] button[aria-selected="true"] { color: var(--text-color
 
 /* ---- Project bar: drawing title block ---- */
 .title-block { display: flex; border: 1.5px solid var(--sp-steel); border-radius: 2px; overflow: hidden; margin-bottom: 16px; background-color: var(--secondary-background-color); flex-wrap: wrap; }
-.tb-field { padding: 8px 16px; border-right: 1px solid var(--sp-border); display: flex; flex-direction: column; justify-content: center; min-width: 120px; }
+.tb-field { padding: 8px 15px; border-right: 1px solid var(--sp-border); display: flex; flex-direction: column; justify-content: center; min-width: 92px; }
+@media (max-width: 1320px) { .tb-date { display: none !important; } }
 .tb-field:last-child { border-right: none; flex: 1; }
 .tb-label { font-family: 'IBM Plex Mono', monospace; font-size: 0.6em; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-color); opacity: .62; margin-bottom: 2px; }
 .tb-value { font-family: 'IBM Plex Mono', monospace; font-size: 0.88em; font-weight: 600; color: var(--text-color); }
@@ -205,6 +264,7 @@ div[data-testid="stTabs"] button[aria-selected="true"] { color: var(--text-color
 .pill { display: inline-block; font-family: 'IBM Plex Mono', monospace; font-size: 0.64em; letter-spacing: 0.06em; text-transform: uppercase; padding: 3px 9px; border-radius: 2px; margin-right: 6px; }
 .pill-live { background: rgba(31,122,77,0.14); color: var(--sp-verified); border: 1px solid rgba(31,122,77,0.3); }
 .pill-local { background: rgba(232,89,12,0.12); color: var(--sp-safety); border: 1px solid rgba(232,89,12,0.3); }
+.pill-warn { background: rgba(192,57,43,0.12); color: var(--sp-alert); border: 1px solid rgba(192,57,43,0.34); }
 
 /* CONTRAST RULE -- learned three times the hard way:
    never set a text colour on an element whose background you do not also
@@ -216,6 +276,7 @@ div[data-testid="stTabs"] button[aria-selected="true"] { color: var(--text-color
 @media (prefers-color-scheme: dark) {
     .pill-live { background: rgba(74,222,128,0.16); color: #4ADE80; border-color: rgba(74,222,128,0.42); }
     .pill-local { background: rgba(255,157,92,0.16); color: #FF9D5C; border-color: rgba(255,157,92,0.45); }
+    .pill-warn { background: rgba(255,120,105,0.16); color: #FF8A7A; border-color: rgba(255,120,105,0.45); }
     .report-box { background-color: rgba(255,255,255,0.045); }
     .module-tag, .tb-label { opacity: .72; }
 }
@@ -223,7 +284,7 @@ div[data-testid="stTabs"] button[aria-selected="true"] { color: var(--text-color
 /* ---- Hero ---- */
 .hero-eyebrow { font-family: 'IBM Plex Mono', monospace; font-size: 0.76em; letter-spacing: 0.14em; text-transform: uppercase; color: var(--sp-safety); margin-bottom: 12px; }
 .hero-title { font-family: 'Space Grotesk', sans-serif; font-size: 2.9em; font-weight: 700; color: var(--text-color); margin-bottom: 6px; letter-spacing: -0.03em; }
-.hero-sub { font-size: 1.08em; opacity: 0.75; color: var(--text-color); margin-bottom: 32px; max-width: 520px; margin-left: auto; margin-right: auto; }
+.hero-sub { font-size: 1.08em; opacity: 0.75; color: var(--text-color); margin: 0 auto 8px; max-width: 520px; text-align: center; }
 </style>
 """
 

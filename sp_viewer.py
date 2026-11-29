@@ -1,158 +1,272 @@
 """The drawing viewer -- the primary surface of the app.
 
-Pan/zoom runs client-side in an HTML component rather than round-tripping to
-the server. Streamlit reruns the whole script on every interaction, so
-server-side zoom would mean a full re-render per scroll wheel tick, which
-feels broken. Sending the sheet once and letting the browser transform it
-gives the Bluebeam-style responsiveness the drawing surface needs.
+Pan, zoom, scale and measure all run client-side in a custom component
+(sp_viewer_component/index.html). Streamlit reruns the whole script on every
+interaction, so anything interactive on the sheet has to live in the browser;
+Python hands over the sheet image plus its physical size and gets the markup
+back whenever it changes.
+
+Everything stored about a measurement is in PAPER INCHES plus a scale factor,
+so Python can recompute every figure itself for the log and the exports --
+the numbers in a CSV never depend on what a browser displayed.
 """
 import base64
+import html
+import json
+import math
+import os
+from datetime import datetime
 
 import streamlit as st
 import streamlit.components.v1 as components
 
 import sp_ai as ai
+import sp_analysis as analysis
 import sp_compat as compat
-from sp_config import VIEWER_WIDTH
+import sp_firebase as firebase
+from sp_config import COL_MARKUPS
+
+_plan_viewer = components.declare_component(
+    "sp_plan_viewer",
+    path=os.path.join(os.path.dirname(os.path.abspath(__file__)), "sp_viewer_component"),
+)
+
+TYPES = {"len": ("Length", "LF"), "path": ("Run", "LF"), "area": ("Area", "SF"),
+         "count": ("Count", "EA")}
 
 
-def _viewer_html(jpeg_b64, sheet_label, height=760):
-    return f"""
-<div id="spWrap" style="position:relative;width:100%;height:{height}px;overflow:hidden;
-     background:#5A6472;border:1px solid rgba(16,27,46,0.25);border-radius:3px;cursor:grab;">
+# ------------------------------------------------------------ measurements
 
-  <div id="spStage" style="position:absolute;top:0;left:0;transform-origin:0 0;
-       will-change:transform;">
-    <img id="spImg" src="data:image/jpeg;base64,{jpeg_b64}"
-         style="display:block;max-width:none;user-select:none;-webkit-user-drag:none;"/>
-  </div>
+def fmt_feet_inches(inches, k=48):
+    """12'-6 1/2". Rounded no finer than the drawing supports (matches the
+    viewer): 1/8" on large-scale details, 1/2" on plans, 1" on site plans."""
+    step = 0.125 if k <= 16 else (0.5 if k <= 64 else 1.0)
+    r = round(inches / step) * step
+    ft = int(math.floor(r / 12 + 1e-9))
+    rem = r - ft * 12
+    if rem >= 12 - 1e-9:
+        ft, rem = ft + 1, 0.0
+    whole = int(math.floor(rem + 1e-9))
+    frac = rem - whole
+    f = ""
+    if frac > 1e-6:
+        n, d = round(frac * 8), 8
+        while n % 2 == 0 and d > 1:
+            n, d = n // 2, d // 2
+        f = f" {n}/{d}"
+    return f"{ft}'-{whole}{f}\""
 
-  <div style="position:absolute;top:10px;left:10px;background:rgba(14,27,46,0.92);
-       color:#fff;font:600 10px/1.4 'IBM Plex Mono',monospace;letter-spacing:.06em;
-       padding:6px 11px;border-radius:3px;text-transform:uppercase;pointer-events:none;">
-    {sheet_label}
-  </div>
 
-  <div style="position:absolute;bottom:12px;right:12px;display:flex;gap:5px;">
-    <button onclick="spZoom(1.25)" style="{_btn()}">+</button>
-    <button onclick="spZoom(0.8)" style="{_btn()}">&minus;</button>
-    <button onclick="spFit()" style="{_btn()};width:auto;padding:0 11px;font-size:9px;">FIT</button>
-    <button onclick="spFull()" style="{_btn()};width:auto;padding:0 11px;font-size:9px;">100%</button>
-  </div>
+def quantity(item):
+    """(quantity, unit, detail) for one measurement, from its stored points."""
+    pts, k, kind = item.get("pts") or [], float(item.get("k") or 0), item.get("type")
+    if kind == "count":
+        return float(len(pts)), "EA", ""
+    seg = lambda a, b: math.hypot(a[0] - b[0], a[1] - b[1])
+    run = sum(seg(pts[i - 1], pts[i]) for i in range(1, len(pts)))
+    if kind == "area":
+        closed = run + (seg(pts[-1], pts[0]) if len(pts) > 2 else 0)
+        area = abs(sum(pts[i][0] * pts[(i + 1) % len(pts)][1]
+                       - pts[(i + 1) % len(pts)][0] * pts[i][1]
+                       for i in range(len(pts)))) / 2
+        return area * k * k / 144.0, "SF", f"perimeter {fmt_feet_inches(closed * k, k)}"
+    return run * k / 12.0, "LF", fmt_feet_inches(run * k, k)
 
-  <div id="spPct" style="position:absolute;bottom:12px;left:12px;background:rgba(14,27,46,0.92);
-       color:#E8ECF1;font:600 10px 'IBM Plex Mono',monospace;padding:6px 10px;
-       border-radius:3px;pointer-events:none;">100%</div>
-</div>
 
-<script>
-(function() {{
-  const wrap = document.getElementById('spWrap');
-  const stage = document.getElementById('spStage');
-  const img = document.getElementById('spImg');
-  const pct = document.getElementById('spPct');
-  let scale = 1, tx = 0, ty = 0, natW = 0, natH = 0;
-  let dragging = false, sx = 0, sy = 0;
+def _clean_state(state):
+    """Never trust what comes back from the browser with the data model."""
+    state = state if isinstance(state, dict) else {}
+    out = {"scale": None, "items": []}
+    sc = state.get("scale")
+    try:
+        if isinstance(sc, dict) and 0.5 <= float(sc.get("k", 0)) <= 10000:
+            out["scale"] = {"k": float(sc["k"]), "label": str(sc.get("label", ""))[:40],
+                            "source": str(sc.get("source", "preset"))[:12]}
+    except (TypeError, ValueError):
+        pass
+    for it in (state.get("items") or [])[:400]:
+        try:
+            if it.get("type") not in TYPES:
+                continue
+            pts = [[round(float(p[0]), 4), round(float(p[1]), 4)] for p in it["pts"][:400]]
+            k = float(it.get("k") or 0)
+            if not pts or (it["type"] != "count" and k <= 0):
+                continue
+            out["items"].append({"id": str(it.get("id", ""))[:24], "type": it["type"],
+                                 "name": str(it.get("name", ""))[:40], "pts": pts, "k": k})
+        except (TypeError, ValueError, KeyError, IndexError, AttributeError):
+            continue
+    return out
 
-  function apply() {{
-    stage.style.transform = 'translate(' + tx + 'px,' + ty + 'px) scale(' + scale + ')';
-    pct.textContent = Math.round(scale * 100) + '%';
-  }}
 
-  function fit() {{
-    if (!natW) return;
-    const s = Math.min(wrap.clientWidth / natW, wrap.clientHeight / natH);
-    scale = s;
-    tx = (wrap.clientWidth - natW * s) / 2;
-    ty = (wrap.clientHeight - natH * s) / 2;
-    apply();
-  }}
+def _markups(pid, sig):
+    """{page: state} for the project, loaded once per session."""
+    cache = st.session_state.setdefault("_markups", {})
+    if cache.get("_for") != (pid, sig):
+        cache.clear()
+        cache["_for"] = (pid, sig)
+        for doc in firebase.doc_list(COL_MARKUPS, where=("project_id", "==", pid), limit=500):
+            # Markups belong to a specific drawing set. After a re-issue the
+            # same page number is a different sheet, so old ones stay behind.
+            if doc.get("sig") and sig and doc["sig"] != sig:
+                continue
+            try:
+                cache[int(doc["page"])] = _clean_state(json.loads(doc.get("state_json") or "{}"))
+            except (TypeError, ValueError, KeyError):
+                continue
+    return cache
 
-  window.spFit = fit;
-  window.spFull = function() {{
-    // Anchor 100% on the current view centre so you don't lose your place
-    const cx = wrap.clientWidth / 2, cy = wrap.clientHeight / 2;
-    const ix = (cx - tx) / scale, iy = (cy - ty) / scale;
-    scale = 1; tx = cx - ix; ty = cy - iy; apply();
-  }};
-  window.spZoom = function(f) {{
-    const cx = wrap.clientWidth / 2, cy = wrap.clientHeight / 2;
-    const ix = (cx - tx) / scale, iy = (cy - ty) / scale;
-    scale = Math.min(8, Math.max(0.05, scale * f));
-    tx = cx - ix * scale; ty = cy - iy * scale; apply();
-  }};
 
-  img.onload = function() {{
-    natW = img.naturalWidth; natH = img.naturalHeight; fit();
-  }};
-  if (img.complete && img.naturalWidth) {{ natW = img.naturalWidth; natH = img.naturalHeight; fit(); }}
+def _save_markup(pid, sig, page, state):
+    state = _clean_state(state)
+    _markups(pid, sig)[int(page)] = state
+    # One JSON string: Firestore rejects arrays of arrays, which is what a
+    # list of points is.
+    ok = firebase.doc_set(COL_MARKUPS, f"{pid}_{int(page)}", {
+        "project_id": pid, "page": int(page), "sig": sig,
+        "state_json": json.dumps(state, separators=(",", ":")),
+        "updated": datetime.now().isoformat(),
+    })
+    return "cloud" if ok else ("lost" if firebase.is_live() else "session")
 
-  // Wheel zoom toward the cursor -- the behaviour people expect from
-  // drawing software, rather than zooming to centre.
-  wrap.addEventListener('wheel', function(e) {{
-    e.preventDefault();
-    const r = wrap.getBoundingClientRect();
-    const mx = e.clientX - r.left, my = e.clientY - r.top;
-    const ix = (mx - tx) / scale, iy = (my - ty) / scale;
-    const f = e.deltaY < 0 ? 1.12 : 0.89;
-    scale = Math.min(8, Math.max(0.05, scale * f));
-    tx = mx - ix * scale; ty = my - iy * scale;
-    apply();
-  }}, {{ passive: false }});
 
-  wrap.addEventListener('mousedown', function(e) {{
-    dragging = true; sx = e.clientX - tx; sy = e.clientY - ty; wrap.style.cursor = 'grabbing';
-  }});
-  window.addEventListener('mousemove', function(e) {{
-    if (!dragging) return;
-    tx = e.clientX - sx; ty = e.clientY - sy; apply();
-  }});
-  window.addEventListener('mouseup', function() {{ dragging = false; wrap.style.cursor = 'grab'; }});
+def measurement_rows(pid, sig, drawing_index):
+    rows = []
+    for page, state in sorted((k, v) for k, v in _markups(pid, sig).items() if k != "_for"):
+        sheet = drawing_index.get(str(page), f"Page {page}")
+        for it in state.get("items", []):
+            qty, unit, detail = quantity(it)
+            scale = ""
+            if it["type"] != "count":
+                sc = state.get("scale") or {}
+                scale = sc.get("label", "") if abs(float(sc.get("k", 0)) - it["k"]) < 1e-6 \
+                    else f"1\" = {fmt_feet_inches(it['k'], 8)}"
+            rows.append({"page": page, "id": it["id"], "Sheet": sheet, "Name": it["name"],
+                         "Type": TYPES[it["type"]][0], "Qty": round(qty, 2), "Unit": unit,
+                         "Detail": detail, "Scale": scale})
+    return rows
 
-  // Touch: single-finger pan, two-finger pinch
-  let pinch = 0;
-  wrap.addEventListener('touchstart', function(e) {{
-    if (e.touches.length === 1) {{
-      dragging = true; sx = e.touches[0].clientX - tx; sy = e.touches[0].clientY - ty;
-    }} else if (e.touches.length === 2) {{
-      dragging = false;
-      pinch = Math.hypot(e.touches[0].clientX - e.touches[1].clientX,
-                         e.touches[0].clientY - e.touches[1].clientY);
-    }}
-  }}, {{ passive: true }});
-  wrap.addEventListener('touchmove', function(e) {{
-    if (e.touches.length === 1 && dragging) {{
-      tx = e.touches[0].clientX - sx; ty = e.touches[0].clientY - sy; apply();
-    }} else if (e.touches.length === 2) {{
-      e.preventDefault();
-      const d = Math.hypot(e.touches[0].clientX - e.touches[1].clientX,
-                           e.touches[0].clientY - e.touches[1].clientY);
-      if (pinch) {{
-        const r = wrap.getBoundingClientRect();
-        const mx = (e.touches[0].clientX + e.touches[1].clientX) / 2 - r.left;
-        const my = (e.touches[0].clientY + e.touches[1].clientY) / 2 - r.top;
-        const ix = (mx - tx) / scale, iy = (my - ty) / scale;
-        scale = Math.min(8, Math.max(0.05, scale * (d / pinch)));
-        tx = mx - ix * scale; ty = my - iy * scale;
-        apply();
-      }}
-      pinch = d;
-    }}
-  }}, {{ passive: false }});
-  wrap.addEventListener('touchend', function() {{ dragging = false; pinch = 0; }});
-}})();
-</script>
-"""
 
+# ------------------------------------------------------------------ viewer
+
+def render(proj, file_bytes, page_num, sheet_label, height=760):
+    """Draw the viewer for one sheet and persist whatever it sends back."""
+    pid, sig = proj["id"], proj.get("pdf_sig", "")
+    try:
+        jpeg, px_w, px_h = ai.page_jpeg(file_bytes, page_num)
+        w_in, h_in = ai.page_inches(file_bytes, page_num)
+    except Exception as e:
+        st.error(f"Couldn't render this sheet: {e}")
+        return
+
+    sheet_key = f"{ai.doc_key(file_bytes)}:{page_num}"
+    found = st.session_state.get("_scales", {}).get(sheet_key)
+    event = _plan_viewer(
+        image="data:image/jpeg;base64," + base64.b64encode(jpeg).decode("ascii"),
+        sheet_key=sheet_key, page=int(page_num), label=sheet_label,
+        page_w_in=w_in, page_h_in=h_in, height=height,
+        state=_markups(pid, sig).get(int(page_num)) or {"scale": None, "items": []},
+        scales_found=(found or {}).get("scales"), scales_note=(found or {}).get("note", ""),
+        scales_for=sheet_key if found else None,
+        key="plan_viewer", default=None,
+    )
+
+    if not isinstance(event, dict) or event.get("seq") == st.session_state.get("_viewer_seq"):
+        return
+    st.session_state._viewer_seq = event.get("seq")
+    try:
+        ev_page = int(event.get("page"))
+    except (TypeError, ValueError):
+        return
+    status = _save_markup(pid, sig, ev_page, event.get("state"))
+    st.session_state._markup_save = status
+
+    if event.get("type") == "detect_scale" and event.get("sheet_key") == sheet_key:
+        with st.spinner("Reading the scales printed on this sheet..."):
+            scales, err = analysis.find_scales(file_bytes, ev_page, sheet_label)
+        note = ""
+        if err is not None:
+            note = "Couldn't read the sheet: " + ai.explain_error(ai.classify_error(err), err)
+        st.session_state.setdefault("_scales", {})[sheet_key] = {"scales": scales, "note": note}
+        st.rerun()
+
+
+def measurement_log(proj, drawing_index, active_page):
+    """Project-wide list of what's been measured, with exports."""
+    pid, sig = proj["id"], proj.get("pdf_sig", "")
+    rows = measurement_rows(pid, sig, drawing_index)
+    here = sum(1 for r in rows if r["page"] == active_page)
+
+    if st.session_state.get("_markup_save") == "lost":
+        st.warning("**Measurements aren't reaching the cloud.** They're held for this "
+                   "session only — check your connection.")
+
+    # The label must not change as measurements are added: Streamlit treats a
+    # relabelled expander as a new one and snaps it shut.
+    with st.expander("Measurement log", expanded=False):
+        st.caption(f"{here} on this sheet · {len(rows)} in the project")
+        if not rows:
+            st.caption("Set a sheet's scale in the viewer toolbar, then use Length, Run, "
+                       "Area or Count. Everything you measure is saved with the project "
+                       "and listed here.")
+            return
+        import pandas as pd
+        df = pd.DataFrame(rows)[["Sheet", "Name", "Type", "Qty", "Unit", "Detail", "Scale"]]
+        st.dataframe(df, hide_index=True, **compat.stretch())
+
+        c1, c2, _ = st.columns([1, 1, 2])
+        with c1:
+            st.download_button(
+                "Download CSV", df.to_csv(index=False).encode("utf-8"),
+                f"Measurements_{proj.get('number') or proj.get('name', 'project')}.csv",
+                "text/csv", key="meas_csv", **compat.stretch())
+        with c2:
+            if st.button("Send to Estimator", key="meas_to_est", **compat.stretch(),
+                         help="Adds each measurement as a line item with its quantity. "
+                              "Re-sending updates quantities rather than duplicating."):
+                added, updated = _send_to_estimate(rows)
+                st.session_state.meas_msg = (f"Estimator: {added} line(s) added, {updated} "
+                                             f"updated. Unit costs start at $0.")
+                st.rerun()
+        msg = st.session_state.pop("meas_msg", None)
+        if msg:
+            st.success(msg)
+        st.caption("Quantities are computed from the points you clicked and the scale each "
+                   "was taken at. They are as good as the calibration — check one known "
+                   "dimension per sheet.")
+
+
+def _send_to_estimate(rows):
+    base = list(st.session_state.get("est_current") or st.session_state.get("est_lines") or [])
+    by_mid = {l.get("_mid"): l for l in base if l.get("_mid")}
+    added = updated = 0
+    for r in rows:
+        mid = f"{r['page']}:{r['id']}"
+        line = {"division": "Measured", "item": f"{r['Name']} ({r['Type'].lower()})",
+                "quantity": r["Qty"], "unit": r["Unit"], "unit_cost": 0.0,
+                "confidence": "Medium", "sheet": r["Sheet"],
+                "basis": "Measured in Plan Room"
+                         + (f" at {r['Scale']}" if r["Scale"] else ""), "_mid": mid}
+        if mid in by_mid:
+            if by_mid[mid].get("quantity") != line["quantity"]:
+                by_mid[mid]["quantity"] = line["quantity"]
+                updated += 1
+        else:
+            base.append(line)
+            added += 1
+    st.session_state.est_lines = base
+    st.session_state.est_ver = st.session_state.get("est_ver", 0) + 1
+    return added, updated
+
+
+# -------------------------------------------------------------- navigation
 
 def sheet_labels(drawing_index):
     """Return (pages, labels, label_to_page) with GUARANTEED-UNIQUE labels.
 
     Sheet titles are not unique in practice -- a bad index run can emit the
-    same title for several pages, or fall back to "Page N" for some. Any
-    labels.index(pick) lookup then silently resolves to the FIRST match, so
-    selecting sheet 47 quietly opens sheet 12. Disambiguating here removes
-    that whole class of wrong-sheet bug.
+    same title for several pages. Any labels.index(pick) lookup then silently
+    resolves to the FIRST match, so selecting sheet 47 quietly opens sheet 12.
     """
     pages = sorted(int(k) for k in drawing_index.keys())
     counts = {}
@@ -171,75 +285,57 @@ def sheet_labels(drawing_index):
     return pages, labels, mapping
 
 
-def _btn():
-    return ("width:30px;height:26px;background:rgba(14,27,46,0.92);color:#fff;border:none;"
-            "border-radius:3px;font:600 13px 'IBM Plex Mono',monospace;cursor:pointer;"
-            "display:flex;align-items:center;justify-content:center;")
+def _goto(key, page):
+    st.session_state[key] = page
 
 
-def render(file_bytes, page_num, sheet_label, height=760):
-    """Draw the pan/zoom viewer for one sheet."""
-    try:
-        jpeg = ai.page_jpeg(file_bytes, page_num)
-        b64 = base64.b64encode(jpeg).decode("ascii")
-        components.html(_viewer_html(b64, sheet_label, height), height=height + 8)
-    except Exception as e:
-        st.error(f"Couldn't render this sheet: {e}")
+def _picked(key, mapping):
+    page = mapping.get(st.session_state.get(f"{key}_sel"))
+    if page is not None:
+        st.session_state[key] = page
 
 
 def sheet_picker(drawing_index, key="active_sheet"):
-    """Sheet selector + prev/next. Returns the selected page number."""
+    """Sheet selector + prev/next. Returns the selected page number.
+
+    ONE source of truth: st.session_state[key]. The dropdown is re-pointed at
+    it before it is drawn on every run. The earlier version let the dropdown
+    keep its own state, so pressing Next moved the sheet and the dropdown
+    immediately moved it back.
+    """
     pages, labels, label_to_page = sheet_labels(drawing_index)
     if not pages:
         return None
-
-    if key not in st.session_state or st.session_state[key] not in pages:
+    if st.session_state.get(key) not in pages:
         st.session_state[key] = pages[0]
+    pos = pages.index(st.session_state[key])
+    st.session_state[f"{key}_sel"] = labels[pos]
 
-    current = st.session_state[key]
-    pos = pages.index(current)
-
-    c_prev, c_sel, c_next = st.columns([1, 6, 1])
+    c_prev, c_sel, c_next, c_n = st.columns([0.6, 7, 0.6, 1.1], vertical_alignment="center")
     with c_prev:
-        st.markdown('<div class="btn-ghost">', unsafe_allow_html=True)
-        if st.button("◀", key=f"{key}_prev", disabled=(pos == 0), **compat.stretch()):
-            st.session_state[key] = pages[pos - 1]
-            st.rerun()
-        st.markdown("</div>", unsafe_allow_html=True)
+        st.button("◀", key=f"{key}_prev", disabled=(pos == 0), help="Previous sheet",
+                  on_click=_goto, args=(key, pages[max(0, pos - 1)]), **compat.stretch())
     with c_sel:
-        picked = st.selectbox(
-            "Sheet", labels, index=pos, label_visibility="collapsed", key=f"{key}_sel"
-        )
-        new_page = label_to_page[picked]
-        if new_page != current:
-            st.session_state[key] = new_page
-            st.rerun()
+        st.selectbox("Sheet", labels, label_visibility="collapsed", key=f"{key}_sel",
+                     on_change=_picked, args=(key, label_to_page))
     with c_next:
-        st.markdown('<div class="btn-ghost">', unsafe_allow_html=True)
-        if st.button("▶", key=f"{key}_next", disabled=(pos == len(pages) - 1), **compat.stretch()):
-            st.session_state[key] = pages[pos + 1]
-            st.rerun()
-        st.markdown("</div>", unsafe_allow_html=True)
-
+        st.button("▶", key=f"{key}_next", disabled=(pos == len(pages) - 1), help="Next sheet",
+                  on_click=_goto, args=(key, pages[min(len(pages) - 1, pos + 1)]),
+                  **compat.stretch())
+    with c_n:
+        st.markdown(f'<div class="sheet-count">{pos + 1} / {len(pages)}</div>',
+                    unsafe_allow_html=True)
     return st.session_state[key]
 
 
 def thumbnail_rail(file_bytes, drawing_index, active_page, key="active_sheet", per_row=6):
-    """Contact-sheet strip for fast visual navigation. Paged, because
-    rendering 100 thumbnails at once is both slow and memory-hungry."""
+    """Contact-sheet strip for fast visual navigation, paged around the
+    active sheet so a 100-sheet set never renders 100 thumbnails at once."""
     pages = sorted(int(k) for k in drawing_index.keys())
     if not pages:
         return
-
     page_size = per_row * 2
-    total_chunks = max(1, (len(pages) + page_size - 1) // page_size)
-    chunk_key = f"{key}_thumbchunk"
-    if chunk_key not in st.session_state:
-        st.session_state[chunk_key] = 0
-    # Follow the active sheet so the rail stays in sync with the viewer
-    st.session_state[chunk_key] = min(pages.index(active_page) // page_size, total_chunks - 1)
-    chunk = st.session_state[chunk_key]
-
+    chunk = pages.index(active_page) // page_size if active_page in pages else 0
     subset = pages[chunk * page_size:(chunk + 1) * page_size]
     st.caption(f"Sheets {subset[0]}–{subset[-1]} of {len(pages)}")
 
@@ -252,10 +348,8 @@ def thumbnail_rail(file_bytes, drawing_index, active_page, key="active_sheet", p
                     st.image(ai.render_thumb(file_bytes, p), **compat.stretch())
                 except Exception:
                     st.caption("—")
-                name = drawing_index.get(str(p), f"Page {p}")
-                is_active = (p == active_page)
-                st.markdown('<div class="btn-ghost">' if not is_active else "", unsafe_allow_html=True)
-                if st.button(name[:16] or f"P{p}", key=f"{key}_thumb_{p}", **compat.stretch()):
-                    st.session_state[key] = p
-                    st.rerun()
-                st.markdown("</div>" if not is_active else "", unsafe_allow_html=True)
+                name = str(drawing_index.get(str(p), f"Page {p}"))
+                st.button(name[:18] or f"P{p}", key=f"{key}_thumb_{p}",
+                          type="primary" if p == active_page else "secondary",
+                          on_click=_goto, args=(key, p), help=html.escape(name),
+                          **compat.stretch())

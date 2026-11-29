@@ -1,28 +1,43 @@
-"""Gemini wrapper: rendering, batching, retries, structured output.
+"""Gemini wrapper: rendering, tiling, batching, retries, structured output.
 
 MEMORY DISCIPLINE: every PDF page renders to a multi-MB in-memory image.
 Holding a whole 100+ sheet set at once will get the process OOM-killed with
 no Python traceback (a silent crash, which is miserable to debug). Every
-function here processes in bounded batches and frees each batch before the
-next one starts.
+function here processes in bounded batches, keeps only ENCODED bytes, and
+frees each batch before the next one starts.
+
+SPEED DISCIPLINE: Streamlit's cache hashes every argument on every call, and
+pdf2image writes the whole PDF to a temp file on every render. With the PDF
+bytes as the cache key, a 60 MB set paid both costs for each thumbnail. So
+the set is fingerprinted once, written to disk once, and everything below
+keys on the short fingerprint.
 """
 import gc
+import hashlib
 import io
 import json
+import math
+import os
 import re
 import random
+import tempfile
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
 
 import streamlit as st
 from google import genai
 from google.genai import types
-from pdf2image import convert_from_bytes, pdfinfo_from_bytes
+from pdf2image import convert_from_path, pdfinfo_from_path
 
 from sp_config import (MODEL_NAME, ANALYSIS_WIDTH, VIEWER_WIDTH, THUMB_WIDTH,
                        TITLE_BLOCK_DPI, MAX_RENDER_PX, TITLE_CROP_W, TITLE_CROP_H,
                        TITLE_CROP_MAX_PX, TITLE_CACHE_ENTRIES,
                        VIEWER_DPI, MAX_VIEWER_PX, VIEWER_QUALITY,
-                       VIEWER_CACHE_ENTRIES)
+                       VIEWER_CACHE_ENTRIES,
+                       AI_OVERVIEW_PX, AI_TILE_DPI, AI_TILE_PX, AI_TILE_OVERLAP,
+                       AI_TILE_MAX, AI_SMALL_PAGE_DPI, AI_JPEG_QUALITY,
+                       DETAIL_BATCH, AI_WORKERS, AI_TIMEOUT_MS)
 
 _client = None
 
@@ -31,73 +46,159 @@ def client():
     global _client
     if _client is None:
         try:
-            _client = genai.Client(api_key=st.secrets["GEMINI_API_KEY"])
+            key = st.secrets["GEMINI_API_KEY"]
         except Exception:
             st.error("GEMINI_API_KEY not found. Add it to your app secrets.")
             st.stop()
+        try:
+            _client = genai.Client(
+                api_key=key, http_options=types.HttpOptions(timeout=AI_TIMEOUT_MS))
+        except TypeError:
+            _client = genai.Client(api_key=key)
     return _client
+
+
+# ------------------------------------------------------- the drawing on disk
+
+_PDF_LOCK = threading.Lock()
+_PDF_PATHS = {}       # fingerprint -> temp file path
+_PDF_KEEP = 3
+
+
+def doc_key(file_bytes):
+    """Short fingerprint of the drawing set, computed once per session."""
+    cached = st.session_state.get("_doc_key")
+    if cached and cached[0] == id(file_bytes) and cached[1] == len(file_bytes):
+        return cached[2]
+    key = hashlib.sha1(file_bytes).hexdigest()[:20]
+    st.session_state["_doc_key"] = (id(file_bytes), len(file_bytes), key)
+    return key
+
+
+def _pdf_path(key, file_bytes):
+    with _PDF_LOCK:
+        path = _PDF_PATHS.get(key)
+        if path and os.path.exists(path):
+            return path
+        while len(_PDF_PATHS) >= _PDF_KEEP:
+            old = _PDF_PATHS.pop(next(iter(_PDF_PATHS)))
+            try:
+                os.remove(old)
+            except OSError:
+                pass
+        fd, path = tempfile.mkstemp(prefix=f"sitepilot_{key}_", suffix=".pdf")
+        with os.fdopen(fd, "wb") as f:
+            f.write(file_bytes)
+        _PDF_PATHS[key] = path
+        return path
+
+
+def _raster(key, file_bytes, page_num, width_px):
+    """One page -> PIL image at the given pixel width. Never cached: bitmaps
+    are tens of MB each, so callers encode or crop and let go."""
+    return convert_from_path(
+        _pdf_path(key, file_bytes), first_page=page_num, last_page=page_num,
+        size=(int(width_px), None))[0]
+
+
+def _jpeg(img, quality):
+    buf = io.BytesIO()
+    img.convert("RGB").save(buf, format="JPEG", quality=quality, optimize=True)
+    return buf.getvalue()
+
+
+# ---------------------------------------------------------------- page facts
+
+@st.cache_data(show_spinner=False, max_entries=4)
+def _doc_meta(key, _file_bytes):
+    """Page count and the PHYSICAL size of every page, in inches.
+
+    Per page, not per set: a drawing set bound with a letter-size spec book
+    or a tabloid cover has mixed sizes, and both the measuring tool and the
+    tile maths need the real one. Rotation is applied so width is what you
+    see on screen.
+    """
+    path = _pdf_path(key, _file_bytes)
+    info = pdfinfo_from_path(path)
+    pages = int(info["Pages"])
+    sizes = {}
+    try:
+        full = pdfinfo_from_path(path, first_page=1, last_page=pages)
+        for k, v in full.items():
+            m = re.match(r"Page\s+(\d+)\s+size", k)
+            if not m:
+                continue
+            n = int(m.group(1))
+            dims = re.match(r"\s*([\d.]+)\s*x\s*([\d.]+)", str(v))
+            if not dims:
+                continue
+            w, h = float(dims.group(1)) / 72.0, float(dims.group(2)) / 72.0
+            rot = str(full.get(k.replace("size", "rot"), "0")).strip()
+            if rot in ("90", "270"):
+                w, h = h, w
+            if w > 1 and h > 1:
+                sizes[n] = (round(w, 3), round(h, 3))
+    except Exception:
+        pass
+    return {"pages": pages, "sizes": sizes}
+
+
+def page_count(file_bytes):
+    """Raises ValueError with a plain message if this isn't a readable PDF."""
+    try:
+        return _doc_meta(doc_key(file_bytes), file_bytes)["pages"]
+    except Exception as e:
+        low = str(e).lower()
+        if "password" in low or "encrypt" in low:
+            raise ValueError("This PDF is password-protected. Export an unlocked copy "
+                             "and upload that.") from e
+        raise ValueError("This file couldn't be opened as a PDF — it may be damaged "
+                         "or only partly downloaded. Re-export it and try again.") from e
+
+
+def page_inches(file_bytes, page_num=1):
+    """(width, height) of one sheet in inches. Falls back to ARCH D."""
+    try:
+        sizes = _doc_meta(doc_key(file_bytes), file_bytes)["sizes"]
+        return sizes.get(int(page_num)) or sizes.get(1) or (36.0, 24.0)
+    except Exception:
+        return 36.0, 24.0
 
 
 # ---------------------------------------------------------------- rendering
 
-@st.cache_resource(show_spinner=False)
-def page_count(file_bytes):
-    return pdfinfo_from_bytes(file_bytes)["Pages"]
-
-
 @st.cache_data(show_spinner=False, max_entries=12)
+def _render_page(key, page_num, width, _file_bytes):
+    return _raster(key, _file_bytes, page_num, width)
+
+
 def render_page(file_bytes, page_num, width=ANALYSIS_WIDTH):
-    """Render one page. Cached, so re-viewing a sheet is instant.
-    max_entries caps the cache so a big set can't balloon memory."""
-    return convert_from_bytes(
-        file_bytes, first_page=page_num, last_page=page_num, size=(width, None)
-    )[0]
+    """Whole sheet at a pixel width. Fine for layout; too coarse to read
+    notes on a large sheet -- use sheet_parts() for anything the AI reads."""
+    return _render_page(doc_key(file_bytes), page_num, width, file_bytes)
 
 
-@st.cache_data(show_spinner=False, max_entries=200)
-def render_thumb(file_bytes, page_num):
-    return convert_from_bytes(
-        file_bytes, first_page=page_num, last_page=page_num, size=(THUMB_WIDTH, None)
-    )[0]
-
-
-@st.cache_data(show_spinner=False, max_entries=2)
-def page_inches(file_bytes):
-    """Physical sheet size, so resolution can be set in DPI rather than
-    pixels. A fixed pixel width means a 42" sheet is read at lower DPI than
-    a 24" one -- exactly backwards, since the big sheets carry the fine print."""
+@st.cache_data(show_spinner=False, max_entries=240)
+def _render_thumb(key, page_num, _file_bytes):
+    img = _raster(key, _file_bytes, page_num, THUMB_WIDTH)
     try:
-        info = pdfinfo_from_bytes(file_bytes)
-        m = re.match(r"\s*([\d.]+)\s*x\s*([\d.]+)", str(info.get("Page size", "")))
-        if m:
-            w, h = float(m.group(1)) / 72.0, float(m.group(2)) / 72.0
-            if w > 1 and h > 1:
-                return w, h
-    except Exception:
-        pass
-    return 36.0, 24.0   # assume ARCH D
+        return _jpeg(img, 70)
+    finally:
+        img.close()
+
+
+def render_thumb(file_bytes, page_num):
+    """JPEG bytes -- a few KB each, so the whole set can stay cached."""
+    return _render_thumb(doc_key(file_bytes), page_num, file_bytes)
+
+
+def _title_target_w(w_in):
+    return int(max(ANALYSIS_WIDTH, min(w_in * TITLE_BLOCK_DPI, MAX_RENDER_PX)))
 
 
 @st.cache_data(show_spinner=False, max_entries=TITLE_CACHE_ENTRIES)
-def render_title_block(file_bytes, page_num):
-    """Crop of the title block, rendered at legible resolution.
-
-    WHY THIS EXISTS: full sheets go to the model at ANALYSIS_WIDTH, which on
-    a 36x24 sheet is ~44 DPI -- 1/8" title text lands about 5 px tall and is
-    genuinely unreadable, so the indexer was being asked to do the
-    impossible. Title blocks sit in a known place, so this renders the page
-    large, keeps only the bottom-right corner, and throws the rest away. The
-    crop is a fraction of the pixels at several times the DPI.
-
-    The big intermediate exists only inside this call and is released before
-    returning, so peak memory is one page, not the batch.
-    """
-    w_in, h_in = page_inches(file_bytes)
-    target_w = int(max(ANALYSIS_WIDTH, min(w_in * TITLE_BLOCK_DPI, MAX_RENDER_PX)))
-
-    full = convert_from_bytes(
-        file_bytes, first_page=page_num, last_page=page_num, size=(target_w, None)
-    )[0]
+def _render_title_block(key, page_num, w_in, _file_bytes):
+    full = _raster(key, _file_bytes, page_num, _title_target_w(w_in))
     try:
         W, H = full.size
         crop = full.crop((int(W * (1 - TITLE_CROP_W)), int(H * (1 - TITLE_CROP_H)), W, H))
@@ -105,50 +206,130 @@ def render_title_block(file_bytes, page_num):
         full.close()
         del full
         gc.collect()
-
     if crop.width > TITLE_CROP_MAX_PX:
         ratio = TITLE_CROP_MAX_PX / crop.width
         crop = crop.resize((TITLE_CROP_MAX_PX, max(1, int(crop.height * ratio))))
     return crop
 
 
-def title_block_dpi(file_bytes):
+def render_title_block(file_bytes, page_num):
+    """Crop of the title block (bottom-right corner) at legible resolution.
+
+    Title blocks sit in a known place, so this renders the page large, keeps
+    only the corner, and throws the rest away: a fraction of the pixels at
+    several times the DPI.
+    """
+    w_in, _ = page_inches(file_bytes, page_num)
+    return _render_title_block(doc_key(file_bytes), page_num, w_in, file_bytes)
+
+
+def title_block_dpi(file_bytes, page_num=1):
     """Effective DPI of the title-block crop -- for reporting, not logic."""
-    w_in, _ = page_inches(file_bytes)
-    target_w = int(max(ANALYSIS_WIDTH, min(w_in * TITLE_BLOCK_DPI, MAX_RENDER_PX)))
-    crop_px = min(target_w * TITLE_CROP_W, TITLE_CROP_MAX_PX)
-    crop_in = max(0.1, w_in * TITLE_CROP_W)
-    return crop_px / crop_in
+    w_in, _ = page_inches(file_bytes, page_num)
+    crop_px = min(_title_target_w(w_in) * TITLE_CROP_W, TITLE_CROP_MAX_PX)
+    return crop_px / max(0.1, w_in * TITLE_CROP_W)
 
 
 @st.cache_data(show_spinner=False, max_entries=VIEWER_CACHE_ENTRIES)
-def page_jpeg(file_bytes, page_num, quality=VIEWER_QUALITY):
-    """JPEG bytes for the HTML viewer, rendered at a real DPI.
-
-    The viewer zooms client-side, so sharpness at 4x is set entirely by how
-    much detail is in the image it was handed. At the old fixed 1500 px a
-    36" sheet was ~42 DPI, and zooming in just magnified blur -- there was no
-    more detail to find. Rendering by DPI instead means a big sheet gets more
-    pixels, not fewer.
-
-    Caches the ENCODED BYTES (a couple of hundred KB), never the PIL image.
-    A 150 DPI render of a D-size sheet is ~58 MB as a bitmap, so caching
-    those would be gigabytes on a 1 GB host -- the same trap that made the
-    original app die with no traceback.
-    """
-    w_in, _ = page_inches(file_bytes)
+def _page_jpeg(key, page_num, w_in, quality, _file_bytes):
     target = int(max(VIEWER_WIDTH, min(w_in * VIEWER_DPI, MAX_VIEWER_PX)))
-    img = convert_from_bytes(
-        file_bytes, first_page=page_num, last_page=page_num, size=(target, None)
-    )[0]
+    img = _raster(key, _file_bytes, page_num, target)
     try:
-        buf = io.BytesIO()
-        img.convert("RGB").save(buf, format="JPEG", quality=quality, optimize=True)
-        return buf.getvalue()
+        return _jpeg(img, quality), img.size[0], img.size[1]
     finally:
         img.close()
         del img
         gc.collect()
+
+
+def page_jpeg(file_bytes, page_num, quality=VIEWER_QUALITY):
+    """(jpeg_bytes, px_width, px_height) for the viewer, rendered at real DPI.
+
+    The viewer zooms in the browser, so sharpness at 4x is set entirely by
+    how much detail is in the image it was handed. Caches the ENCODED bytes,
+    never the bitmap -- a 150 DPI D-size sheet is ~58 MB decoded.
+    """
+    w_in, _ = page_inches(file_bytes, page_num)
+    return _page_jpeg(doc_key(file_bytes), page_num, w_in, quality, file_bytes)
+
+
+# ------------------------------------------------------ what the AI is shown
+
+def tile_grid(w_in, h_in):
+    """(render_width_px, cols, rows) for one sheet, or (px, 1, 1) when the
+    page is small enough to go as a single sharp image."""
+    small_w = w_in * AI_SMALL_PAGE_DPI
+    small_h = h_in * AI_SMALL_PAGE_DPI
+    if max(small_w, small_h) <= AI_TILE_PX * 1.6:
+        return int(small_w), 1, 1
+    dpi = AI_TILE_DPI
+    while True:
+        W, H = w_in * dpi, h_in * dpi
+        cols = max(1, math.ceil(W / AI_TILE_PX - 0.15))
+        rows = max(1, math.ceil(H / AI_TILE_PX - 0.15))
+        if cols * rows <= AI_TILE_MAX or dpi <= 60:
+            return int(W), cols, rows
+        dpi -= 10
+
+
+@st.cache_data(show_spinner=False, max_entries=24)
+def _sheet_images(key, page_num, w_in, h_in, detail, _file_bytes):
+    """[(caption, jpeg_bytes), ...] -- overview first, then tiles."""
+    width, cols, rows = tile_grid(w_in, h_in) if detail else (AI_OVERVIEW_PX, 1, 1)
+    out = []
+    full = _raster(key, _file_bytes, page_num, max(width, AI_OVERVIEW_PX if not detail else width))
+    try:
+        W, H = full.size
+        if cols * rows == 1:
+            out.append(("whole sheet", _jpeg(full, AI_JPEG_QUALITY)))
+            return out
+        ov = full.resize((AI_OVERVIEW_PX, max(1, int(H * AI_OVERVIEW_PX / W))))
+        out.append(("overview of the whole sheet", _jpeg(ov, AI_JPEG_QUALITY)))
+        ov.close()
+        tw, th = W / cols, H / rows
+        ox, oy = tw * AI_TILE_OVERLAP, th * AI_TILE_OVERLAP
+        for r in range(rows):
+            for c in range(cols):
+                box = (int(max(0, c * tw - ox)), int(max(0, r * th - oy)),
+                       int(min(W, (c + 1) * tw + ox)), int(min(H, (r + 1) * th + oy)))
+                tile = full.crop(box)
+                vert = "top" if r == 0 else ("bottom" if r == rows - 1 else "middle")
+                horiz = "left" if c == 0 else ("right" if c == cols - 1 else "centre")
+                out.append((f"enlarged {vert}-{horiz} portion (row {r + 1} of {rows}, "
+                            f"column {c + 1} of {cols})", _jpeg(tile, AI_JPEG_QUALITY)))
+                tile.close()
+        return out
+    finally:
+        full.close()
+        del full
+        gc.collect()
+
+
+TILE_NOTE = ("HOW THE SHEETS ARE PROVIDED: each sheet is one overview image followed by "
+             "enlarged, slightly overlapping portions of THAT SAME sheet. The enlargements "
+             "are not additional drawings. Use the overview for layout and for counting; "
+             "use the enlargements to read text, tags, schedules and dimension strings. "
+             "Never count an item twice because it appears in both an overview and an "
+             "enlargement, or in two overlapping enlargements.")
+
+
+def sheet_parts(file_bytes, page_num, label, detail=True):
+    """Content parts for one sheet: captions interleaved with images, so the
+    model always knows which sheet and which part of it it is looking at."""
+    w_in, h_in = page_inches(file_bytes, page_num)
+    images = _sheet_images(doc_key(file_bytes), page_num, w_in, h_in, bool(detail), file_bytes)
+    parts = []
+    for caption, data in images:
+        parts.append(f"[SHEET: {label} — {caption}]")
+        parts.append(types.Part.from_bytes(data=data, mime_type="image/jpeg"))
+    return parts
+
+
+def images_per_sheet(file_bytes, page_num, detail=True):
+    if not detail:
+        return 1
+    _, cols, rows = tile_grid(*page_inches(file_bytes, page_num))
+    return 1 if cols * rows == 1 else cols * rows + 1
 
 
 # ------------------------------------------------------------------ calling
@@ -213,6 +394,10 @@ def classify_error(exc):
         return "model"
     if "safety" in msg or "blocked" in msg or "recitation" in msg:
         return "blocked"
+    if isinstance(exc, EmptyResponse):
+        return "empty"
+    if isinstance(exc, (json.JSONDecodeError, ValueError)) and "json" in type(exc).__name__.lower():
+        return "unparseable"
     return "other"
 
 
@@ -230,6 +415,10 @@ def explain_error(kind, exc=None):
                  f"Check ai.google.dev/gemini-api/docs/deprecations.",
         "blocked": "Gemini blocked the response for this content.",
         "timeout": "The request timed out. Usually transient — retry.",
+        "empty": "Gemini answered with no text — usually a cut-off or filtered reply. "
+                 "Retry, or narrow the sheet selection.",
+        "unparseable": "The model answered, but not in a form that could be read. "
+                       "Re-running usually clears it.",
     }.get(kind, f"Unexpected API error: {str(exc)[:160]}" if exc else "Unexpected API error.")
 
 
@@ -254,13 +443,30 @@ def raw_error_text(exc, limit=600):
         return str(exc)[:limit]
 
 
-def generate(contents, system_prompt, temperature=0.2, json_mode=False, retries=2):
-    """Single call with retry. Returns text, or raises the last exception.
+class EmptyResponse(Exception):
+    """The API answered, but with no text -- a safety block, a token cut-off,
+    or an empty candidate. Has to be an error: `None` used to flow onward and
+    surface as a crash somewhere unrelated, or as a blank 'result'."""
 
-    Retries now back off. The old version fired all three attempts within
-    milliseconds, which meant a rate limit was guaranteed to fail all three
-    and look like a permanent error.
-    """
+
+def _response_text(res):
+    text = getattr(res, "text", None)
+    if text is not None and str(text).strip():
+        return text
+    reason = ""
+    try:
+        cand = (getattr(res, "candidates", None) or [None])[0]
+        reason = str(getattr(cand, "finish_reason", "") or "")
+        if not reason:
+            reason = str(getattr(getattr(res, "prompt_feedback", None), "block_reason", "") or "")
+    except Exception:
+        pass
+    raise EmptyResponse(f"Gemini returned no text"
+                        f"{' (finish reason: ' + reason + ')' if reason else ''}.")
+
+
+def generate(contents, system_prompt, temperature=0.2, json_mode=False, retries=2):
+    """Single call with backoff. Returns text, or raises the last exception."""
     cfg = {"system_instruction": system_prompt, "temperature": temperature}
     if json_mode:
         cfg["response_mime_type"] = "application/json"
@@ -273,7 +479,7 @@ def generate(contents, system_prompt, temperature=0.2, json_mode=False, retries=
                 contents=contents,
                 config=types.GenerateContentConfig(**cfg),
             )
-            return res.text
+            return _response_text(res)
         except Exception as e:
             last = e
             kind = classify_error(e)
@@ -287,18 +493,20 @@ def generate(contents, system_prompt, temperature=0.2, json_mode=False, retries=
     raise last
 
 
+def parse_json(raw):
+    cleaned = str(raw).strip().replace("```json", "").replace("```", "").strip()
+    return json.loads(cleaned)
+
+
 def generate_json(contents, system_prompt, temperature=0.1, default=None,
                   with_error=False):
     """JSON-mode call that never raises.
 
     with_error=True returns (value, error) so callers can report WHY it failed
-    instead of silently substituting the default — the gap that made indexing
-    failures impossible to diagnose.
+    instead of silently substituting the default.
     """
     try:
-        raw = generate(contents, system_prompt, temperature, json_mode=True)
-        cleaned = raw.strip().replace("```json", "").replace("```", "").strip()
-        value = json.loads(cleaned)
+        value = parse_json(generate(contents, system_prompt, temperature, json_mode=True))
         return (value, None) if with_error else value
     except Exception as e:
         if with_error:
@@ -306,139 +514,238 @@ def generate_json(contents, system_prompt, temperature=0.1, default=None,
         return default
 
 
-def batched_scan(file_bytes, pages, system_prompt, user_prompt,
-                 batch_size=12, label_fn=None, merge_prompt=None,
-                 progress_label="Analyzing sheets"):
-    """Run a prompt across many sheets in memory-safe batches, then merge.
+def unwrap_list(value):
+    """Models sometimes wrap the array in a single-key object:
+    {"items": [...]}. Returns the list, or None if there isn't one."""
+    if isinstance(value, list):
+        return value
+    if isinstance(value, dict):
+        for v in value.values():
+            if isinstance(v, list):
+                return v
+    return None
 
-    label_fn(page_num) -> str lets callers pass real sheet names so the model
-    cites "A-201 Kitchen Plan" instead of "page 34".
+
+# ------------------------------------------------------------ batched scans
+
+FATAL = ("auth", "quota", "model")
+
+
+def new_report():
+    return {"batches": 0, "ok": 0, "failed": [], "error": None, "stopped_early": False}
+
+
+def report_messages(report, noun="sheet group"):
+    """Plain-language warnings for a scan report. Empty list == clean run.
+
+    This is the single place a failed AI call becomes words on screen, so no
+    engine can show an empty result and call it 'nothing found'.
     """
-    batches = [pages[i:i + batch_size] for i in range(0, len(pages), batch_size)]
-    total = len(batches)
-    outputs = []
+    if not report or not report.get("failed"):
+        return []
+    err = report.get("error") or {}
+    n, total = len(report["failed"]), report.get("batches", 0)
+    if report.get("ok", 0) == 0:
+        head = f"**Nothing could be read — every {noun} failed.**"
+    else:
+        head = (f"**{n} of {total} {noun}s could not be read**, so this result is "
+                f"incomplete: {'; '.join(report['failed'])[:160]}.")
+    out = [f"{head} {err.get('message', '')}".strip()]
+    if report.get("stopped_early"):
+        out.append("Stopped early rather than spend calls that would fail the same way.")
+    if err.get("raw"):
+        out.append(f"Exact error from Gemini: `{err['raw'][:300]}`")
+    return out
 
+
+def _note_failure(report, names, exc):
+    report["failed"].append(names)
+    if exc is not None:
+        kind = classify_error(exc)
+        # Keep the most actionable cause, not merely the last one
+        if report["error"] is None or kind in FATAL:
+            report["error"] = {"kind": kind, "message": explain_error(kind, exc),
+                               "raw": raw_error_text(exc)}
+        if kind in FATAL:
+            report["stopped_early"] = True
+    elif report["error"] is None:
+        report["error"] = {"kind": "unparseable", "raw": "",
+                           "message": "The model answered, but not in a form that "
+                                      "could be read. Re-running usually clears it."}
+
+
+MAX_PAYLOAD_BYTES = 12_000_000   # inline requests cap at 20 MB once base64'd
+
+
+def _part_bytes(parts):
+    total = 0
+    for part in parts:
+        data = getattr(getattr(part, "inline_data", None), "data", None)
+        if data:
+            total += len(data)
+    return total
+
+
+def scan(file_bytes, pages, system_prompt, user_prompt, label_fn=None,
+         detail=True, as_json=True, batch_size=None, temperature=0.15,
+         progress_label="Analyzing sheets"):
+    """Run one prompt across many sheets, in bounded groups, in parallel.
+
+    Returns (outputs, report). With as_json=True, outputs is a flat list of
+    record dicts merged in PYTHON (no model 'merge pass' to drop or reword
+    them). With as_json=False it is a list of (sheet_names, text) per group.
+
+    Rendering stays on this thread -- it's CPU-bound and uses Streamlit's
+    cache -- while the API calls, which are all waiting, run AI_WORKERS at a
+    time. At most AI_WORKERS payloads exist at once, so memory stays flat no
+    matter how long the set is. Groups are closed by sheet count OR by size,
+    so a run of dense scanned sheets can't push a request over the API's
+    inline limit.
+    """
+    label_fn = label_fn or (lambda p: f"Page {p}")
+    size = batch_size or (DETAIL_BATCH if detail else 12)
+    multi = len(pages) > size
+    report = new_report()
+    results = []
+
+    client()                      # build on this thread: needs st.secrets
     bar = st.progress(0)
     status = st.empty()
+    seen = 0
 
-    for idx, batch in enumerate(batches):
-        names = ", ".join(label_fn(p) for p in batch) if label_fn else \
-            f"pages {batch[0]}-{batch[-1]}"
-        status.caption(f"{progress_label} — group {idx + 1} of {total}: {names[:80]}")
-
-        prompt = user_prompt
-        if total > 1:
-            prompt += (
-                f"\n\n[This is group {idx + 1} of {total}, covering: {names}. "
-                f"Report findings ONLY from these sheets; the rest are handled separately.]"
-            )
-
-        payload = [prompt]
-        for p in batch:
-            payload.append(render_page(file_bytes, p, ANALYSIS_WIDTH))
-
+    def call(payload):
+        if as_json:
+            return generate_json(payload, system_prompt, temperature, default=None,
+                                 with_error=True)
         try:
-            outputs.append(generate(payload, system_prompt, 0.2))
+            return generate(payload, system_prompt, temperature), None
         except Exception as e:
-            status.warning(f"Group {idx + 1} failed: {e}")
-            outputs.append(f"[Group {idx + 1} ({names}) could not be processed: {e}]")
+            return None, e
 
-        del payload
-        gc.collect()
-        bar.progress(int(((idx + 1) / total) * 90))
-
-    bar.progress(100)
-    status.empty()
-
-    if total == 1:
-        return outputs[0]
-
-    # Merge pass is text-only, so it's cheap regardless of set size
-    combined = "\n\n---\n\n".join(outputs)
-    merge_sys = merge_prompt or (
-        system_prompt
-        + "\n\nYou are merging findings extracted from separate groups of the same "
-          "drawing set. Combine into ONE result in the same output format. Remove "
-          "duplicates across groups; never drop a unique finding."
-    )
-    try:
-        return generate([f"Merge these into one consolidated result:\n\n{combined}"],
-                        merge_sys, 0.1)
-    except Exception:
-        return combined
-
-
-def batched_json_scan(file_bytes, pages, system_prompt, user_prompt,
-                      batch_size=12, label_fn=None,
-                      progress_label="Analyzing sheets"):
-    """Like batched_scan, but each batch returns a JSON array and the results
-    are concatenated in PYTHON.
-
-    WHY THIS EXISTS: the text version asks the model to re-emit findings during
-    a merge pass, and models routinely drop the 'ISSUE:'/'TAKEOFF:' prefixes
-    when they do -- which made downstream prefix-parsing return an empty list
-    and look like the engine had silently failed. Structured output plus a
-    Python-side merge removes both failure modes.
-
-    Returns (records, failed_batches).
-    """
-    batches = [pages[i:i + batch_size] for i in range(0, len(pages), batch_size)]
-    total = len(batches)
-    records, failed = [], []
-
-    bar = st.progress(0)
-    status = st.empty()
-
-    for idx, batch in enumerate(batches):
-        names = ", ".join(label_fn(p) for p in batch) if label_fn else \
-            f"pages {batch[0]}-{batch[-1]}"
-        status.caption(f"{progress_label} — group {idx + 1} of {total}: {names[:80]}")
-
-        prompt = (user_prompt +
-                  f"\n\nThe attached sheets are, in order: {names}. "
-                  f"Use these exact sheet names when citing.")
-
-        payload = [prompt]
-        for p in batch:
-            payload.append(render_page(file_bytes, p, ANALYSIS_WIDTH))
-
-        got = generate_json(payload, system_prompt, temperature=0.15, default=None)
-        if isinstance(got, dict):
-            # Model sometimes wraps the array in a single-key object
-            for v in got.values():
-                if isinstance(v, list):
-                    got = v
-                    break
-        if isinstance(got, list):
-            records.extend([r for r in got if isinstance(r, dict)])
+    def settle(fut, idx, names):
+        got, err = fut.result()
+        if as_json:
+            rows = unwrap_list(got) if err is None else None
+            if rows is None:
+                _note_failure(report, names, err)
+            else:
+                results[idx] = [r for r in rows if isinstance(r, dict)]
+                report["ok"] += 1
+        elif err is not None or not got:
+            _note_failure(report, names, err)
         else:
-            failed.append(names)
+            results[idx] = (names, got)
+            report["ok"] += 1
 
-        del payload
+    def drain(pool_full_only):
+        while pending and (not pool_full_only or len(pending) >= AI_WORKERS):
+            finished, _ = wait(list(pending), return_when=FIRST_COMPLETED)
+            for fut in finished:
+                settle(fut, *pending.pop(fut))
+
+    pending = {}
+    group_pages, group_parts, group_bytes = [], [], 0
+
+    def flush(pool):
+        nonlocal group_pages, group_parts, group_bytes
+        if not group_pages:
+            return
+        names = ", ".join(label_fn(p) for p in group_pages)
+        report["batches"] += 1
+        results.append(None)
+        if report["stopped_early"]:
+            report["failed"].append(names)
+        else:
+            prompt = (f"{user_prompt}\n\nThe sheets attached to this message are: {names}. "
+                      f"Cite sheets by exactly these names.")
+            if multi:
+                prompt += (" They are one group from a larger set that is being read in "
+                           "groups; report only what is on these sheets.")
+            if detail:
+                prompt += "\n\n" + TILE_NOTE
+            pending[pool.submit(call, [prompt] + group_parts)] = (len(results) - 1, names)
+        group_pages, group_parts, group_bytes = [], [], 0
+        drain(pool_full_only=True)
         gc.collect()
-        bar.progress(int(((idx + 1) / total) * 100))
+
+    with ThreadPoolExecutor(max_workers=AI_WORKERS) as pool:
+        for p in pages:
+            seen += 1
+            status.caption(f"{progress_label} — sheet {seen} of {len(pages)}: "
+                           f"{label_fn(p)[:60]}")
+            bar.progress(min(95, int(seen / len(pages) * 95)))
+            if report["stopped_early"]:
+                group_pages.append(p)
+                continue
+            try:
+                parts = sheet_parts(file_bytes, p, label_fn(p), detail)
+            except Exception as e:
+                report["batches"] += 1
+                results.append(None)
+                _note_failure(report, label_fn(p), e)
+                continue
+            weight = _part_bytes(parts)
+            if group_pages and (len(group_pages) >= size
+                                or group_bytes + weight > MAX_PAYLOAD_BYTES):
+                flush(pool)
+            group_pages.append(p)
+            group_parts.extend(parts)
+            group_bytes += weight
+        flush(pool)
+        status.caption(f"{progress_label} — waiting on the last replies")
+        drain(pool_full_only=False)
 
     bar.empty()
     status.empty()
-    return records, failed
+
+    if as_json:
+        records = []
+        for rows in results:
+            if rows:
+                records.extend(rows)
+        return records, report
+    return [r for r in results if r], report
 
 
-def analyze_images(images, system_prompt, user_prompt, batch_size=6, temperature=0.2):
-    """Same batching discipline for photos (PIL images already in memory)."""
-    batches = [images[i:i + batch_size] for i in range(0, len(images), batch_size)]
-    outputs = []
+def merge_text(parts, system_prompt, instruction):
+    """Text-only consolidation of per-group outputs. Returns (text, merged_ok)."""
+    if len(parts) == 1:
+        return parts[0][1], True
+    combined = "\n\n---\n\n".join(f"[From sheets: {names}]\n{text}" for names, text in parts)
+    try:
+        return generate([f"{instruction}\n\n{combined}"], system_prompt, 0.1), True
+    except Exception:
+        return combined, False
+
+
+def analyze_images(labeled_images, system_prompt, prompt_fn, batch_size=6, temperature=0.2):
+    """Photos (PIL images already in memory), batched.
+
+    prompt_fn(labels) builds the prompt for ONE batch, so every batch is told
+    which photos it is actually holding. Returns (text, failed_count).
+    """
+    batches = [labeled_images[i:i + batch_size]
+               for i in range(0, len(labeled_images), batch_size)]
+    outputs, failed, last = [], 0, None
     for batch in batches:
-        payload = [user_prompt] + [img for _, img in batch]
+        labels = [lbl for lbl, _ in batch]
+        payload = [prompt_fn(labels)]
+        for n, (lbl, img) in enumerate(batch, 1):
+            payload.append(f"[PHOTO {n}: {lbl}]")
+            payload.append(img)
         try:
             outputs.append(generate(payload, system_prompt, temperature))
         except Exception as e:
-            outputs.append(f"[Batch could not be processed: {e}]")
+            failed += len(batch)
+            last = e
         gc.collect()
+    if not outputs:
+        raise last or EmptyResponse("No photo batch returned a result.")
     if len(outputs) == 1:
-        return outputs[0]
+        return outputs[0], failed
     combined = "\n\n---\n\n".join(outputs)
     try:
-        return generate([f"Consolidate these photo observations:\n\n{combined}"],
-                        system_prompt, 0.1)
+        return generate([f"Consolidate these photo observations into one report. Keep every "
+                         f"photo reference.\n\n{combined}"], system_prompt, 0.1), failed
     except Exception:
-        return combined
+        return combined, failed

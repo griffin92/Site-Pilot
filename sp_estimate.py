@@ -11,15 +11,14 @@ dangerous thing this app could do, so it never computes money here. Every
 figure below the unit-cost column is Python.
 """
 import io
+import re
 from datetime import datetime
 
 import openpyxl
 from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
-from openpyxl.utils import get_column_letter
 
 import sp_ai as ai
 import sp_prompts as prompts
-from sp_config import DEEP_SCAN_BATCH
 
 # Rough regional cost factors relative to US national average. These are
 # planning-grade adjustments, not indexed data -- override them if you have
@@ -60,37 +59,60 @@ If nothing is quantifiable on these sheets, return an empty array: []"""
 
 
 def generate_line_items(file_bytes, pages, label_fn=None):
-    """Returns (line_items, warnings)."""
+    """Returns (line_items, warnings, report)."""
     user = ("Produce a trade-grouped ROM estimate basis from the attached sheets. "
             "Identify scope, quantities, and starting unit costs.\n\n" + LINE_SCHEMA)
 
-    records, failed = ai.batched_json_scan(
-        file_bytes, pages, prompts.ESTIMATOR, user,
-        batch_size=DEEP_SCAN_BATCH, label_fn=label_fn,
+    records, report = ai.scan(
+        file_bytes, pages, prompts.ESTIMATOR, user, label_fn=label_fn,
         progress_label="Pricing scope",
     )
 
-    clean = []
+    clean, dropped = [], 0
     for r in records:
         try:
             r["quantity"] = float(str(r.get("quantity", "")).replace(",", ""))
             r["unit_cost"] = float(str(r.get("unit_cost", "")).replace(",", "").replace("$", ""))
         except (TypeError, ValueError):
+            dropped += 1
             continue
         if r["quantity"] <= 0:
+            dropped += 1
             continue
         clean.append(r)
 
+    # Same line on the same sheet twice is a repeat; the same item on two
+    # sheets is two quantities and both stay. Cross-sheet double counting --
+    # the tile floor on the plan AND the finish plan -- can't be settled by
+    # string matching, so it's flagged for a human instead of guessed at.
+    seen, unique = set(), []
+    for r in clean:
+        key = tuple(re.sub(r"[^a-z0-9]", "", str(r.get(f, "")).lower())
+                    for f in ("item", "unit", "sheet"))
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(r)
+    clean = unique
     clean.sort(key=lambda r: (str(r.get("division", "zz")), str(r.get("item", ""))))
 
-    warnings = []
-    if failed:
-        warnings.append(f"{len(failed)} sheet group(s) returned unreadable output.")
+    warnings = ai.report_messages(report)
+    if dropped:
+        warnings.append(f"{dropped} line(s) came back without a usable quantity or unit "
+                        f"cost and were left out.")
+    names = {}
+    for r in clean:
+        k = (re.sub(r"[^a-z0-9]", "", str(r.get("item", "")).lower()), str(r.get("unit", "")).upper())
+        names.setdefault(k, set()).add(str(r.get("sheet", "")))
+    repeats = sum(1 for v in names.values() if len(v) > 1)
+    if repeats:
+        warnings.append(f"{repeats} item(s) are priced from more than one sheet. Check they "
+                        f"are separate scope and not the same work drawn twice.")
     low = sum(1 for r in clean if str(r.get("confidence", "")).lower() == "low")
     if low:
         warnings.append(f"{low} of {len(clean)} line items are low-confidence — "
                         f"the scope is implied but not quantified on the drawings.")
-    return clean, warnings
+    return clean, warnings, report
 
 
 def from_takeoff(takeoff_items):
@@ -211,9 +233,9 @@ def to_xlsx(result, project):
             r += 1
 
         ws.cell(row=r, column=2, value=l.get("item", ""))
-        ws.cell(row=r, column=3, value=round(l["quantity"], 2))
+        ws.cell(row=r, column=3, value=l["quantity"]).number_format = "#,##0.##"
         ws.cell(row=r, column=4, value=l.get("unit", ""))
-        ws.cell(row=r, column=5, value=round(l["unit_cost"], 2)).number_format = '"$"#,##0.00'
+        ws.cell(row=r, column=5, value=l["unit_cost"]).number_format = '"$"#,##0.00'
         # Live formulas so the sheet stays editable after export
         ws.cell(row=r, column=6, value=f"=C{r}*E{r}").number_format = '"$"#,##0'
         ws.cell(row=r, column=7,
@@ -224,7 +246,7 @@ def to_xlsx(result, project):
             ws.cell(row=r, column=c).border = border
         r += 1
 
-    first_data, last_data = hrow + 1, r - 1
+    first_data, last_data = hrow + 1, max(hrow + 1, r - 1)
     r += 1
 
     def total_row(label, formula, bold=False, money=True):

@@ -1,350 +1,549 @@
 """The AI drawer -- lives in Streamlit's native (collapsible) sidebar so the
 drawing surface owns the main canvas.
 
-Design note: the sidebar collapses natively via the chevron, which is exactly
-the Procore-style behaviour wanted -- drawings full-bleed when you're reading
-them, AI a click away when you need it.
+Every action here follows the same contract:
+  1. run the engine
+  2. if the AI could not be reached, say so -- and keep the previous result
+  3. otherwise save, and say plainly if the save didn't reach the cloud
+Messages go through session state because each action ends in st.rerun(),
+which erases anything written straight to the page.
 """
-from datetime import datetime, timedelta
+import math
+from datetime import datetime
 
+import pandas as pd
 import streamlit as st
 
 import sp_ai as ai
-import sp_projects as projects
 import sp_analysis as analysis
+import sp_compat as compat
+import sp_projects as projects
 import sp_qa as qa
 import sp_schedule as schedule
 import sp_suggestions as suggestions
 import sp_viewer as viewer
+from sp_config import DETAIL_BATCH
 
 
-def _sheet_scope(proj, drawing_index):
-    """Which sheets the engines run against. Defaults to the sheet you're
-    looking at, since that's usually the intent."""
+def current_scope(drawing_index):
+    """The sheet scope the panel is set to, readable from anywhere (the
+    Estimator prices the same sheets you've been working with)."""
     pages = sorted(int(k) for k in drawing_index.keys())
     if not pages:
         return []
-
-    mode = st.radio(
-        "Scope",
-        ["Current sheet", "Choose sheets", "Entire set"],
-        key="ai_scope", horizontal=False, label_visibility="collapsed",
-    )
-    if mode == "Current sheet":
-        cur = st.session_state.get("active_sheet", pages[0])
-        return [cur]
+    mode = st.session_state.get("ai_scope", "Current sheet")
     if mode == "Entire set":
         return pages
+    if mode == "Current sheet":
+        cur = st.session_state.get("active_sheet", pages[0])
+        return [cur if cur in pages else pages[0]]
+    _, _, label_to_page = viewer.sheet_labels(drawing_index)
+    return [label_to_page[l] for l in st.session_state.get("ai_sheet_pick", [])
+            if l in label_to_page]
 
-    _, labels, label_to_page = viewer.sheet_labels(drawing_index)
-    picked = st.multiselect("Sheets", labels, key="ai_sheet_pick",
-                            label_visibility="collapsed")
-    return [label_to_page[l] for l in picked if l in label_to_page]
+
+def _set_msgs(tab, msgs):
+    st.session_state.setdefault("_panel_msgs", {})[tab] = list(msgs)
+
+
+def _show_msgs(tab):
+    for level, text in st.session_state.get("_panel_msgs", {}).get(tab, []):
+        getattr(st, level, st.info)(text)
+
+
+def _warn(texts):
+    return [("warning", t) for t in texts]
+
+
+def _saved(status):
+    note = projects.save_note(status)
+    return [("warning", note)] if note else []
+
+
+def _qty(v):
+    """Whole numbers stay clean; fractions keep their decimals."""
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return str(v)
+    return f"{f:,.0f}" if abs(f - round(f)) < 0.005 else f"{f:,.2f}"
 
 
 def render(proj, file_bytes, drawing_index):
     pid = proj["id"]
     label_fn = lambda p: drawing_index.get(str(p), f"Page {p}")
+    all_pages = sorted(int(k) for k in drawing_index.keys())
 
     st.markdown("## AI Engines")
     st.caption(proj.get("name", "")[:34])
-    st.divider()
 
-    scope = _sheet_scope(proj, drawing_index)
-    if scope:
-        st.caption(f"{len(scope)} sheet{'s' if len(scope) != 1 else ''} in scope")
-    st.divider()
+    st.radio("Scope", ["Current sheet", "Choose sheets", "Entire set"],
+             key="ai_scope", label_visibility="collapsed")
+    if st.session_state.get("ai_scope") == "Choose sheets":
+        _, labels, _ = viewer.sheet_labels(drawing_index)
+        st.multiselect("Sheets", labels, key="ai_sheet_pick", label_visibility="collapsed",
+                       placeholder="Choose sheets")
+    scope = current_scope(drawing_index)
+    if len(scope) == 1:
+        st.caption(f"In scope: {label_fn(scope[0])[:40]}")
+    else:
+        st.caption(f"{len(scope)} sheets in scope")
 
     tab_ask, tab_scan, tab_plan = st.tabs(["Ask", "Scan", "Plan"])
 
     # ---------------------------------------------------------------- ASK
     with tab_ask:
-        st.markdown("**Ask the Drawings**")
-        indexed = qa.routing_available(drawing_index, sorted(int(k) for k in drawing_index.keys()))
-        smart = st.checkbox("Smart routing", value=indexed, disabled=not indexed,
-                            help="Finds the sheets likely to hold the answer before reading "
-                                 "them. Needs the Sheet Indexer to have run.")
+        indexed = qa.routing_available(drawing_index)
+        smart = st.checkbox(
+            "Smart routing", value=indexed, disabled=not indexed,
+            help="Reads the sheet index and sends your question to the sheets most "
+                 "likely to hold the answer, anywhere in the set — so you can ask about "
+                 "the panel schedule while looking at the floor plan. Turn it off to "
+                 "search only the sheets in scope.")
         if not indexed:
             st.caption("Run the Sheet Indexer to enable routing.")
 
-        with st.form("qa_form", clear_on_submit=True):
+        with st.form("qa_form", clear_on_submit=True, border=False):
             question = st.text_area("Question", height=80,
                                     placeholder="Dimensions of the walk-in cooler?",
                                     label_visibility="collapsed")
-            asked = st.form_submit_button("Ask")
+            asked = st.form_submit_button("Ask the drawings", type="primary")
 
         if asked and question.strip():
-            all_pages = sorted(int(k) for k in drawing_index.keys())
-            search = scope or all_pages
+            q = question.strip()
+            search, routed = list(scope) or all_pages, False
             if smart and indexed:
-                routed = qa.select_relevant_sheets(question, drawing_index, search)
-                if routed:
-                    search = routed
-            answer = qa.ask(file_bytes, search, question.strip(), drawing_index,
-                            st.session_state.get("qa_history", []))
-            st.session_state.setdefault("qa_history", []).append({
-                "time": datetime.now().strftime("%I:%M %p"),
-                "q": question.strip(), "a": answer,
-                "sheets": ", ".join(label_fn(p) for p in search),
-            })
-            projects.save_artifact(pid, "qa", {"q": question.strip(), "a": answer})
+                picked = qa.select_relevant_sheets(q, drawing_index)
+                if picked:
+                    routed = True
+                    # Keep the sheet on screen in the mix: "this wall" means it
+                    cur = st.session_state.get("active_sheet")
+                    search = picked + ([cur] if cur in all_pages and cur not in picked
+                                       and st.session_state.get("ai_scope") == "Current sheet"
+                                       else [])
+            res = qa.ask(file_bytes, search, q, drawing_index,
+                         st.session_state.get("qa_history", []))
+            if not res["ok"]:
+                _set_msgs("ask", [("error", "**No answer — the AI could not be reached.** "
+                                            "Your question was not searched.")]
+                          + _warn(res["warnings"]))
+            else:
+                sheets = ", ".join(label_fn(p) for p in search)
+                turn = {"time": datetime.now().strftime("%b %d, %I:%M %p"), "q": q,
+                        "a": res["answer"], "sheets": sheets, "routed": routed}
+                _history(pid).append(turn)
+                status = projects.save_artifact(pid, "qa", turn)
+                _set_msgs("ask", _warn(res["warnings"]) + _saved(status))
             st.rerun()
 
-        for turn in reversed(st.session_state.get("qa_history", [])[-6:]):
-            with st.expander(turn["q"][:44], expanded=False):
+        _show_msgs("ask")
+        history = _history(pid)
+        for n, turn in enumerate(reversed(history[-8:])):
+            with st.expander(turn["q"][:60], expanded=(n == 0)):
                 st.markdown(turn["a"])
-                st.caption(turn["sheets"][:70])
+                st.caption(f"{'Routed to' if turn.get('routed') else 'Searched'}: "
+                           f"{turn.get('sheets', '')[:110]}"
+                           + (f"  ·  {turn['time']}" if turn.get("time") else ""))
 
     # --------------------------------------------------------------- SCAN
     with tab_scan:
         if not scope:
-            st.caption("Select sheets above to enable scanning.")
+            st.caption("Choose sheets above to enable scanning.")
         else:
-            if st.button("Clash Audit", key="run_clash"):
-                findings, warns = analysis.clash_audit(file_bytes, scope, label_fn)
-                projects.save_artifact(pid, "audit", findings, f"{len(scope)} sheets")
-                st.session_state.last_audit = findings
-                st.session_state.audit_warnings = warns
-                st.session_state.audit_ran = True
+            calls = math.ceil(len(scope) / DETAIL_BATCH)
+            st.caption(f"Each sheet is read as an overview plus enlarged sections, so fine "
+                       f"print is legible. {len(scope)} sheet{'s' if len(scope) != 1 else ''} "
+                       f"≈ {calls} AI call{'s' if calls != 1 else ''}.")
+            if st.button("Clash Audit", key="run_clash", type="primary",
+                         help="Checks each sheet, then cross-checks sheets against each "
+                              "other. Include every trade you want coordinated — a hood "
+                              "can only clash with a beam if both sheets are in scope."):
+                findings, warns, report = analysis.clash_audit(file_bytes, scope, label_fn)
+                if report["ok"] == 0:
+                    _set_msgs("scan", [("error", "**Clash audit did not run.** Any earlier "
+                                                 "result below is unchanged.")] + _warn(warns))
+                else:
+                    payload = {"findings": findings, "sheets": [label_fn(p) for p in scope],
+                               "complete": not report["failed"]}
+                    status = projects.save_artifact(pid, "audit", payload, f"{len(scope)} sheets")
+                    st.session_state.last_audit = payload
+                    _set_msgs("scan", _warn(warns) + _saved(status))
                 st.rerun()
 
-            if st.button("Material Takeoff", key="run_takeoff"):
-                items, warns = analysis.takeoff(file_bytes, scope, label_fn)
-                projects.save_artifact(pid, "takeoff", items, f"{len(scope)} sheets")
-                st.session_state.last_takeoff = items
-                st.session_state.takeoff_warnings = warns
-                st.session_state.takeoff_ran = True
+            if st.button("Material Takeoff", key="run_takeoff", type="primary"):
+                items, warns, report = analysis.takeoff(file_bytes, scope, label_fn)
+                if report["ok"] == 0:
+                    _set_msgs("scan", [("error", "**Takeoff did not run.** Any earlier result "
+                                                 "below is unchanged.")] + _warn(warns))
+                else:
+                    payload = {"items": items, "sheets": [label_fn(p) for p in scope],
+                               "complete": not report["failed"]}
+                    status = projects.save_artifact(pid, "takeoff", payload, f"{len(scope)} sheets")
+                    st.session_state.last_takeoff = payload
+                    _set_msgs("scan", _warn(warns) + _saved(status))
                 st.rerun()
 
-        st.caption("Cost estimating lives in the Estimator tab on the main canvas.")
+        _show_msgs("scan")
 
         # ---- Audit results ----
-        audit = st.session_state.get("last_audit")
-        if audit is None:
-            audit = (projects.latest_artifact(pid, "audit") or {}).get("payload")
-        for w in st.session_state.get("audit_warnings", []):
-            st.warning(w)
+        audit = _payload(pid, "audit", "last_audit", "findings")
         if audit is not None:
-            if not audit:
-                # Distinguish "found nothing" from "silently broke" -- the old
-                # version showed an empty panel for both.
-                if st.session_state.get("audit_ran"):
-                    st.success("Audit complete — no qualifying issues found on those sheets.")
+            findings = audit["findings"]
+            covered = _coverage(audit)
+            if not findings:
+                (st.success if audit.get("complete", True) else st.warning)(
+                    f"Audit {'complete' if audit.get('complete', True) else 'partly ran'} — "
+                    f"no qualifying issues found{covered}.")
             else:
                 sev_counts = {}
-                for f in audit:
+                for f in findings:
                     s = str(f.get("severity", "—"))
                     sev_counts[s] = sev_counts.get(s, 0) + 1
                 summary = " · ".join(f"{v} {k}" for k, v in sev_counts.items())
-                with st.expander(f"Audit — {len(audit)} findings ({summary})", expanded=False):
-                    for f in audit[:30]:
+                with st.expander(f"Audit — {len(findings)} findings ({summary})", expanded=False):
+                    if covered:
+                        st.caption(f"Run{covered}"
+                                   + ("" if audit.get("complete", True) else " — INCOMPLETE"))
+                    for f in findings:
                         sev = str(f.get("severity", "")).lower()
                         mark = {"critical": "▲", "high": "▲", "medium": "■"}.get(sev, "·")
-                        st.markdown(
-                            f"**{mark} {f.get('severity','')} · {f.get('category','')}**  \n"
-                            f"{f.get('issue','')}  \n"
-                            f"<span style='opacity:.65;font-size:.85em'>"
-                            f"{f.get('sheets','')} — {f.get('impact','')}</span>",
-                            unsafe_allow_html=True)
-                        st.markdown("---")
+                        cross = " · between sheets" if f.get("cross_sheet") else ""
+                        st.markdown(f"**{mark} {f.get('severity', '')} · "
+                                    f"{f.get('category', '')}{cross}**")
+                        st.markdown(str(f.get("issue", "")))
+                        st.caption(f"{f.get('sheets', '')} — {f.get('impact', '')}")
+                        st.divider()
 
         # ---- Takeoff results ----
-        takeoff = st.session_state.get("last_takeoff")
-        if takeoff is None:
-            takeoff = (projects.latest_artifact(pid, "takeoff") or {}).get("payload")
-        for w in st.session_state.get("takeoff_warnings", []):
-            st.warning(w)
+        takeoff = _payload(pid, "takeoff", "last_takeoff", "items")
         if takeoff is not None:
-            if not takeoff:
-                if st.session_state.get("takeoff_ran"):
-                    st.info("Takeoff complete — nothing quantifiable on those sheets. "
-                            "Plan and schedule sheets work better than details.")
+            items = takeoff["items"]
+            covered = _coverage(takeoff)
+            if not items:
+                st.info(f"Takeoff ran{covered} — nothing quantifiable on those sheets. "
+                        f"Plan and schedule sheets work better than details.")
             else:
-                def _qty(v):
-                    """Whole numbers stay clean; fractions keep their decimals.
-                    ',.0f' turned 2.5 CY into '2' and 0.4 TON into '0'."""
-                    try:
-                        f = float(v)
-                    except (TypeError, ValueError):
-                        return str(v)
-                    return f"{f:,.0f}" if abs(f - round(f)) < 0.005 else f"{f:,.2f}"
-
-                totals = analysis.takeoff_totals(takeoff)
-                with st.expander(f"Takeoff — {len(takeoff)} items", expanded=False):
+                totals = analysis.takeoff_totals(items)
+                with st.expander(f"Takeoff — {len(items)} items", expanded=False):
+                    if covered:
+                        st.caption(f"Run{covered}"
+                                   + ("" if takeoff.get("complete", True) else " — INCOMPLETE"))
                     if totals:
                         st.markdown("**Totals across sheets**")
                         for v in totals.values():
-                            st.markdown(
-                                f"- **{_qty(v['total'])} {v['unit']}** {v['item']}  \n"
-                                f"<span style='opacity:.6;font-size:.8em'>"
-                                f"summed from {len(v['sheets'])} sheets: "
-                                f"{', '.join(v['sheets'][:6])}</span>",
-                                unsafe_allow_html=True)
-                        st.caption("Per-sheet rows below — every figure traces to one drawing.")
-                        st.markdown("---")
-                    for div, rows in analysis.group_by_division(takeoff).items():
+                            st.markdown(f"- **{_qty(v['total'])} {v['unit']}** {v['item']}")
+                            st.caption(f"summed from {len(v['sheets'])} sheets: "
+                                       f"{', '.join(v['sheets'][:6])}")
+                        st.caption("Check these aren't the same work drawn on two sheets "
+                                   "before ordering. Per-sheet rows follow.")
+                        st.divider()
+                    for div, rows in analysis.group_by_division(items).items():
                         st.markdown(f"**{div}**")
-                        shown = rows[:20]
-                        for r in shown:
+                        for r in rows[:30]:
                             flag = "" if str(r.get("basis", "")).upper() == "LABELED" else " ⚠"
-                            st.markdown(
-                                f"- {_qty(r.get('quantity'))} {r.get('unit','')} — "
-                                f"{r.get('item','')}{flag}  \n"
-                                f"<span style='opacity:.6;font-size:.8em'>"
-                                f"{r.get('material','')} · {r.get('sheet','')}</span>",
-                                unsafe_allow_html=True)
-                        if len(rows) > len(shown):
-                            st.caption(f"+ {len(rows) - len(shown)} more in {div} "
-                                       f"(not shown here — use the PDF export for the full list)")
-                    st.caption("⚠ = quantity derived, not read directly off the drawing")
+                            st.markdown(f"- {_qty(r.get('quantity'))} {r.get('unit', '')} — "
+                                        f"{r.get('item', '')}{flag}")
+                            st.caption(f"{r.get('material', '')} · {r.get('sheet', '')}")
+                        if len(rows) > 30:
+                            st.caption(f"+ {len(rows) - 30} more in {div} — all of them are "
+                                       f"in the CSV.")
+                    st.caption("⚠ = quantity calculated from dimensions, not read directly "
+                               "off the drawing")
+                    cols = ["division", "item", "quantity", "unit", "material", "sheet", "basis"]
+                    df = pd.DataFrame(items)
+                    for c in cols:
+                        if c not in df.columns:
+                            df[c] = ""
+                    st.download_button("Download takeoff (.csv)",
+                                       df[cols].to_csv(index=False).encode("utf-8"),
+                                       f"Takeoff_{proj.get('number') or proj.get('name', 'project')}.csv",
+                                       "text/csv", key="dl_takeoff")
+
+        st.caption("Cost estimating lives in the Estimator tab on the main canvas.")
 
     # --------------------------------------------------------------- PLAN
     with tab_plan:
-        st.markdown("**Timeline**")
-        start = st.date_input("Project start", value=datetime.now().date(), key="sched_start")
+        _plan_tab(proj, file_bytes, scope, label_fn)
 
-        dc_job = st.checkbox(
-            "DC jobsite — use DOB no-construction holidays", key="dc_calendar",
-            help="In DC, permitted construction is ILLEGAL on the DOB holiday list "
-                 "and no inspections can be booked. That list is longer than the "
-                 "usual crew holidays: it adds MLK, Presidents Day, Emancipation "
-                 "Day, Juneteenth, Indigenous Peoples' Day and Veterans Day, and "
-                 "drops the day after Thanksgiving.",
-        )
-        cal = schedule.CAL_DC if dc_job else schedule.CAL_STANDARD
-        with st.expander(f"Holidays in {start.year} · "
-                         f"{schedule.CALENDAR_LABELS[cal]}", expanded=False):
-            for d, name in schedule.holidays_for_year(start.year, cal):
-                weekend = " · falls on a weekend, no schedule impact" if d.weekday() >= 5 else ""
-                st.caption(f"{d.strftime('%a %b %d')} — {name}{weekend}")
-            if dc_job:
-                st.caption("Source: dob.dc.gov/no-construction-holidays")
 
-        use_target = st.checkbox("Work to a deadline", key="use_target",
-                                 help="Sequence the schedule toward a fixed duration. "
-                                      "Leave off for an unconstrained timeline.")
-        target_weeks = None
-        if use_target:
-            target_weeks = st.number_input(
-                "Target duration (weeks)", min_value=1, max_value=260, value=12, step=1,
-                key="target_weeks",
-                help="Substantial completion within this many weeks of the start date.",
-            )
-            finish_by = start + timedelta(weeks=int(target_weeks))
-            st.caption(f"Finish by {finish_by.strftime('%b %d, %Y')} "
-                       f"({int(target_weeks) * 5} working days)")
+# ------------------------------------------------------------------ helpers
 
-        if st.button("Generate Timeline", key="run_timeline"):
-            if not scope:
-                st.warning("Select sheets first.")
+def _history(pid):
+    """Q&A history for the session, seeded from what's saved with the project
+    so yesterday's answers are still there today."""
+    if "qa_history" not in st.session_state:
+        saved = [a.get("payload") for a in projects.list_artifacts(pid, "qa")[:8]]
+        st.session_state.qa_history = [
+            {"q": p.get("q", ""), "a": p.get("a", ""), "sheets": p.get("sheets", ""),
+             "time": p.get("time", ""), "routed": p.get("routed", False)}
+            for p in reversed(saved) if isinstance(p, dict) and p.get("q")]
+    return st.session_state.qa_history
+
+
+def _payload(pid, kind, session_key, list_key):
+    """Latest result of a scan, as a dict. Older projects stored the bare
+    list; wrap it so both read the same."""
+    data = st.session_state.get(session_key)
+    if data is None:
+        data = projects.latest_payload(pid, kind)
+    if data is None:
+        return None
+    if isinstance(data, list):
+        return {list_key: data, "sheets": [], "complete": True}
+    if isinstance(data, dict) and isinstance(data.get(list_key), list):
+        return data
+    return None
+
+
+def _coverage(payload):
+    sheets = payload.get("sheets") or []
+    if not sheets:
+        return ""
+    if len(sheets) <= 3:
+        return f" on {', '.join(sheets)}"
+    return f" on {len(sheets)} sheets ({sheets[0]} … {sheets[-1]})"
+
+
+def _current_plan(pid):
+    plan = st.session_state.get("last_plan")
+    if plan is None:
+        plan = schedule.read_plan(projects.latest_payload(pid, "timeline"))
+        st.session_state.last_plan = plan or False
+    return plan or None
+
+
+def _store_plan(pid, plan, label):
+    st.session_state.last_plan = plan
+    for k in ("gantt_cache",):
+        st.session_state.pop(k, None)
+    return projects.save_artifact(pid, "timeline", plan, label)
+
+
+def _plan_label(plan):
+    start = schedule.plan_start(plan)
+    return (start.strftime("%m/%d/%Y")
+            + (f" · {plan['target_weeks']}wk target" if plan.get("target_weeks") else "")
+            + (" · DC" if plan.get("calendar") == schedule.CAL_DC else ""))
+
+
+def _plan_tab(proj, file_bytes, scope, label_fn):
+    pid = proj["id"]
+    plan = _current_plan(pid)
+
+    st.markdown("**Timeline**")
+    default_start = schedule.plan_start(plan) if plan and plan.get("start") \
+        else datetime.now().date()
+    if "sched_start" not in st.session_state:
+        st.session_state.sched_start = default_start
+        if plan:
+            st.session_state.dc_calendar = plan.get("calendar") == schedule.CAL_DC
+            if plan.get("target_weeks"):
+                st.session_state.use_target = True
+                st.session_state.target_weeks = int(plan["target_weeks"])
+    start = st.date_input("Project start", key="sched_start", format="MM/DD/YYYY")
+
+    dc_job = st.checkbox(
+        "DC jobsite — use DOB no-construction holidays", key="dc_calendar",
+        help="In DC, permitted construction is ILLEGAL on the DOB holiday list "
+             "and no inspections can be booked. That list is longer than the "
+             "usual crew holidays: it adds MLK, Presidents Day, Emancipation "
+             "Day, Juneteenth, Indigenous Peoples' Day and Veterans Day, and "
+             "drops the day after Thanksgiving.")
+    cal = schedule.CAL_DC if dc_job else schedule.CAL_STANDARD
+    with st.expander(f"Holidays in {start.year} · {schedule.CALENDAR_LABELS[cal]}",
+                     expanded=False):
+        for d, name in schedule.holidays_for_year(start.year, cal):
+            weekend = " · weekend, no schedule impact" if d.weekday() >= 5 else ""
+            st.caption(f"{d.strftime('%a %b %d')} — {name}{weekend}")
+        if dc_job:
+            st.caption("Source: dob.dc.gov/no-construction-holidays")
+
+    use_target = st.checkbox("Work to a deadline", key="use_target",
+                             help="Sequence the schedule toward a fixed duration. "
+                                  "Leave off for an unconstrained timeline.")
+    target_weeks = None
+    if use_target:
+        if "target_weeks" not in st.session_state:
+            st.session_state.target_weeks = 12
+        target_weeks = st.number_input(
+            "Target duration (weeks)", min_value=1, max_value=260, step=1, key="target_weeks",
+            help="Substantial completion within this many weeks of the start date.")
+        hols = schedule.holiday_set(start.year, calendar=cal)
+        finish_by = schedule.deadline_for(schedule.next_business_day(start, hols),
+                                          int(target_weeks), hols)
+        st.caption(f"Finish by {finish_by.strftime('%a %b %d, %Y')}")
+
+    if st.button("Generate Timeline", key="run_timeline", type="primary"):
+        if not scope:
+            _set_msgs("plan", [("warning", "Choose sheets first.")])
+        else:
+            text, report = schedule.generate_timeline(
+                file_bytes, scope, start, target_weeks=target_weeks, label_fn=label_fn,
+                calendar=cal)
+            msgs = _warn(ai.report_messages(report))
+            if not text:
+                _set_msgs("plan", [("error", "**No timeline was generated.** Any earlier "
+                                             "schedule below is unchanged.")] + msgs)
             else:
-                res = schedule.generate_timeline(file_bytes, scope, start,
-                                                 target_weeks=target_weeks, label_fn=label_fn,
-                                                 calendar=cal)
-                projects.save_artifact(pid, "timeline", res,
-                                       f"{start.strftime('%m/%d/%Y')}"
-                                       + (f" · {int(target_weeks)}wk target" if target_weeks else "")
-                                       + (" · DC" if dc_job else ""))
-                st.session_state.last_timeline = res
-                st.session_state.timeline_target = int(target_weeks) if target_weeks else None
-                st.rerun()
+                with st.spinner("Computing dates..."):
+                    tasks, notes, err = schedule.extract_tasks(text)
+                if err is not None:
+                    tasks = None
+                    msgs.append(("warning",
+                                 "The timeline was written, but turning it into dated tasks "
+                                 "failed: " + ai.explain_error(ai.classify_error(err), err)
+                                 + " Use **Build schedule from this timeline** below."))
+                new_plan = schedule.build_plan(text, tasks, start, cal, target_weeks, notes)
+                status = _store_plan(pid, new_plan, _plan_label(new_plan))
+                _set_msgs("plan", msgs + _saved(status))
+        st.rerun()
 
-        timeline = st.session_state.get("last_timeline") or \
-            (projects.latest_artifact(pid, "timeline") or {}).get("payload")
+    _show_msgs("plan")
 
-        if timeline:
-            with st.expander("Timeline", expanded=False):
-                st.markdown(timeline)
+    if plan:
+        _plan_view(proj, plan, start, cal)
 
-            if st.button("Build Gantt (.xlsx)", key="run_gantt"):
-                with st.spinner("Filling your Gantt template..."):
-                    # Messages go to session state, NOT straight to the screen.
-                    # The st.rerun() below restarts the script immediately, so
-                    # anything written here was erased before it could be read
-                    # -- which is why a truncated Gantt looked like a clean one.
-                    msg = None
-                    try:
-                        tasks = schedule.extract_tasks(timeline)
-                        if not tasks:
-                            msg = ("error", "Couldn't extract tasks from the timeline. "
-                                            "Re-generate the timeline and try again.")
-                            st.session_state.pop("gantt_bytes", None)
-                            st.session_state.pop("gantt_summary", None)
-                        else:
-                            data, truncated, kept = schedule.fill_gantt(start, tasks, calendar=cal)
-                            st.session_state.gantt_bytes = data
-                            st.session_state.gantt_summary = schedule.duration_summary(
-                                start, tasks[:kept], calendar=cal)
-                            if truncated:
-                                msg = ("warning",
-                                       f"Your timeline has **{len(tasks)} tasks** but the "
-                                       f"template holds {kept} rows, so the last "
-                                       f"{len(tasks) - kept} were left out of the file. "
-                                       f"The dates shown below cover only the {kept} that "
-                                       f"fit. Group minor tasks together, or ask Claude to "
-                                       f"extend the template further.")
-                    except Exception as e:
-                        # Don't leave a stale download sitting there after a failure.
-                        st.session_state.pop("gantt_bytes", None)
-                        st.session_state.pop("gantt_summary", None)
-                        msg = ("error", f"Gantt build failed: {e}")
-                    st.session_state.gantt_msg = msg
-                    st.rerun()
+    st.divider()
+    st.markdown("**Two-Week Look-Ahead**")
+    st.caption("What the schedule says should be happening over the next two weeks, "
+               "checked against your latest photo review.")
+    notes = st.text_area("Field notes (optional)", height=68, key="look_notes",
+                         placeholder="Weather delay Tues-Wed, steel arriving Friday")
 
-            gmsg = st.session_state.get("gantt_msg")
-            if gmsg:
-                (st.warning if gmsg[0] == "warning" else st.error)(gmsg[1])
+    if st.button("Build Look-Ahead", key="run_look", type="primary"):
+        photo_review = projects.latest_payload(pid, "photo_review", "")
+        if isinstance(photo_review, dict):
+            photo_review = photo_review.get("text", "")
+        if not (plan or photo_review):
+            _set_msgs("look", [("warning", "Generate a timeline or analyze photos first.")])
+        else:
+            today = datetime.now().date()
+            window = schedule.window_tasks(plan, today) if plan and plan.get("tasks") else None
+            try:
+                with st.spinner("Building look-ahead..."):
+                    res = suggestions.two_week_lookahead(
+                        photo_observations=photo_review, window=window,
+                        schedule_text=(plan or {}).get("text", ""),
+                        today_label=today.strftime("%A, %B %d, %Y"), extra_notes=notes)
+                payload = {"text": res, "date": today.isoformat()}
+                status = projects.save_artifact(pid, "lookahead", payload)
+                st.session_state.last_lookahead = payload
+                _set_msgs("look", _saved(status))
+            except Exception as e:
+                _set_msgs("look", [("error", "**Look-ahead failed.** "
+                                    + ai.explain_error(ai.classify_error(e), e))])
+        st.rerun()
 
-            # Target vs. what the dates actually compute to. The AI proposes
-            # durations; only this arithmetic says whether they land in time.
-            summary = st.session_state.get("gantt_summary")
-            if summary:
-                tgt = st.session_state.get("timeline_target")
-                st.caption(f"Scheduled finish: **{summary['finish'].strftime('%b %d, %Y')}** — "
-                           f"{summary['weeks']:.1f} weeks, {summary['task_count']} tasks")
-                if tgt:
-                    delta = summary["weeks"] - tgt
-                    if delta <= 0.5:
-                        st.success(f"Fits the {tgt}-week target "
-                                   f"({abs(delta):.1f} weeks of float).")
-                    elif delta <= 2:
-                        st.warning(f"Runs {delta:.1f} weeks past the {tgt}-week target.")
-                    else:
-                        st.error(f"Runs {delta:.1f} weeks past the {tgt}-week target — "
-                                 f"the deadline is not achievable as sequenced. Check the "
-                                 f"timeline for a SCHEDULE FEASIBILITY note.")
+    _show_msgs("look")
+    look = st.session_state.get("last_lookahead") or projects.latest_payload(pid, "lookahead")
+    if look:
+        text = look.get("text", "") if isinstance(look, dict) else str(look)
+        made = look.get("date", "") if isinstance(look, dict) else ""
+        with st.expander("Look-ahead" + (f" · built {made}" if made else ""), expanded=True):
+            st.markdown(text)
+            st.download_button("Download (.md)", text.encode("utf-8"),
+                               f"Lookahead_{made or 'latest'}.md", "text/markdown",
+                               key="dl_look")
 
-            if st.session_state.get("gantt_bytes"):
-                st.download_button(
-                    "Download Gantt", st.session_state.gantt_bytes,
-                    "Project_Schedule.xlsx",
-                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                    key="dl_gantt",
-                )
 
-        st.divider()
-        st.markdown("**Two-Week Look-Ahead**")
-        st.caption("Reconciles the drawings and schedule against what your photos show.")
-        notes = st.text_area("Field notes (optional)", height=68, key="look_notes",
-                             placeholder="Weather delay Tues-Wed, steel arriving Friday")
+def _plan_view(proj, plan, start, cal):
+    """The saved schedule: dates, verdict, Gantt. Everything here is computed
+    from the plan's OWN start date and calendar -- not from the inputs above,
+    which may have been changed since."""
+    pid = proj["id"]
+    p_start = schedule.plan_start(plan) if plan.get("start") else None
+    p_cal = plan.get("calendar", schedule.CAL_STANDARD)
 
-        if st.button("Build Look-Ahead", key="run_look"):
-            photo_review = (projects.latest_artifact(pid, "photo_review") or {}).get("payload", "")
-            if not (timeline or photo_review):
-                st.warning("Generate a timeline or analyze photos first.")
+    if not plan.get("tasks"):
+        with st.expander("Timeline", expanded=False):
+            st.markdown(plan.get("text", ""))
+        st.caption("This timeline has no dated tasks yet.")
+        if st.button("Build schedule from this timeline", key="plan_extract"):
+            with st.spinner("Computing dates..."):
+                tasks, notes, err = schedule.extract_tasks(plan.get("text", ""))
+            if err is not None or not tasks:
+                why = ai.explain_error(ai.classify_error(err), err) if err is not None \
+                    else "No tasks could be found in the timeline text."
+                _set_msgs("plan", [("error", f"**Couldn't build the schedule.** {why}")])
             else:
-                res = suggestions.two_week_lookahead(
-                    photo_observations=photo_review,
-                    schedule_context=timeline or "",
-                    today_label=datetime.now().strftime("%B %d, %Y"),
-                    extra_notes=notes,
-                )
-                projects.save_artifact(pid, "lookahead", res)
-                st.session_state.last_lookahead = res
-                st.rerun()
+                new_plan = schedule.build_plan(plan.get("text", ""), tasks, p_start or start,
+                                               p_cal if p_start else cal,
+                                               plan.get("target_weeks"), notes)
+                _set_msgs("plan", _saved(_store_plan(pid, new_plan, _plan_label(new_plan))))
+            st.rerun()
+        return
 
-        look = st.session_state.get("last_lookahead") or \
-            (projects.latest_artifact(pid, "lookahead") or {}).get("payload")
-        if look:
-            with st.expander("Look-ahead", expanded=True):
-                st.markdown(look)
+    summary = schedule.duration_summary(p_start, plan["tasks"], p_cal)
+    st.markdown(
+        f'<div class="kv">Baseline start <b>{summary["start"].strftime("%a %b %d, %Y")}</b><br>'
+        f'Finish <b>{summary["finish"].strftime("%a %b %d, %Y")}</b><br>'
+        f'{summary["work_days"]} working days · {summary["task_count"]} tasks · '
+        f'{schedule.CALENDAR_LABELS[p_cal].split(" — ")[0]}</div>',
+        unsafe_allow_html=True)
+
+    tgt = plan.get("target_weeks")
+    if tgt:
+        v = schedule.verdict(p_start, summary["finish"], tgt, p_cal)
+        by = v["deadline"].strftime("%b %d")
+        if v["fits"]:
+            st.success(f"Meets the {tgt}-week target ({by}) with {v['days']} working "
+                       f"day{'s' if v['days'] != 1 else ''} of float.")
+        else:
+            st.error(f"Runs **{v['days']} working day{'s' if v['days'] != 1 else ''} past** "
+                     f"the {tgt}-week target ({by}). Check the timeline for a SCHEDULE "
+                     f"FEASIBILITY note.")
+
+    for n in plan.get("notes") or []:
+        st.warning(n)
+    if summary["cycles"]:
+        st.warning(f"{summary['cycles']} task(s) depend on each other in a loop; the link "
+                   f"that closes each loop was ignored. Check those dates.")
+    if summary["unlinked"] >= max(3, summary["task_count"] // 4):
+        st.warning(f"{summary['unlinked']} tasks have no predecessor, so they all start on "
+                   f"day one. If that isn't the intent, the finish date is optimistic.")
+
+    # Start date or calendar changed above? Re-date without another AI call.
+    if (start != p_start or cal != p_cal):
+        st.caption("The inputs above differ from this schedule's baseline.")
+        if st.button(f"Re-date to start {start.strftime('%b %d, %Y')}", key="plan_redate",
+                     help="Keeps every task, duration and link; recalculates the dates for "
+                          "the start date and holiday calendar set above. No AI call."):
+            new_plan = schedule.build_plan(plan.get("text", ""), plan["tasks"], start, cal,
+                                           plan.get("target_weeks"), plan.get("notes"))
+            _set_msgs("plan", [("success", "Schedule re-dated.")]
+                      + _saved(_store_plan(pid, new_plan, _plan_label(new_plan))))
+            st.rerun()
+
+    rows = schedule.scheduled(plan)
+    with st.expander(f"Schedule — {len(rows)} tasks", expanded=False):
+        st.dataframe(pd.DataFrame([{
+            "#": t["wbs"], "Task": t["task"],
+            "Start": t["start"].strftime("%m/%d/%y"), "Finish": t["end"].strftime("%m/%d/%y"),
+            "Days": t["work_days"],
+            "After": ", ".join(str(p) for p in t.get("predecessors") or []),
+        } for t in rows]), hide_index=True, **compat.stretch())
+    with st.expander("Narrative", expanded=False):
+        st.markdown(plan.get("text", ""))
+
+    # Gantt: built once per plan and kept, so the download is one click.
+    key = (plan.get("start"), p_cal, len(plan["tasks"]), hash(plan.get("text", "")))
+    cache = st.session_state.get("gantt_cache")
+    if not cache or cache.get("key") != key:
+        try:
+            data, truncated, kept = schedule.fill_gantt(p_start, plan["tasks"], calendar=p_cal)
+            cache = {"key": key, "data": data, "truncated": truncated, "kept": kept, "err": None}
+        except Exception as e:
+            cache = {"key": key, "data": None, "err": str(e)}
+        st.session_state.gantt_cache = cache
+    if cache.get("err"):
+        st.error(f"Gantt build failed: {cache['err']}")
+    else:
+        if cache["truncated"]:
+            st.warning(f"The timeline has **{len(plan['tasks'])} tasks** but the Gantt "
+                       f"template holds {cache['kept']} rows; the last "
+                       f"{len(plan['tasks']) - cache['kept']} are left out of the file.")
+        st.download_button(
+            "Download Gantt (.xlsx)", cache["data"],
+            f"Schedule_{proj.get('number') or proj.get('name', 'project')}.xlsx",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            key="dl_gantt", type="primary")
