@@ -392,11 +392,13 @@ def build_index(file_bytes, total_pages, progress_cb=None, only_pages=None,
         if fatal_kind:
             diagnosis = {"kind": fatal_kind,
                          "message": ai.explain_error(fatal_kind, last_error),
+                         "raw": ai.raw_error_text(last_error),
                          "stopped_early": True}
         elif last_error is not None:
             kind = ai.classify_error(last_error)
             diagnosis = {"kind": kind,
                          "message": ai.explain_error(kind, last_error),
+                         "raw": ai.raw_error_text(last_error),
                          "stopped_early": False}
         else:
             # No API error at all -- the model read the sheets and found no

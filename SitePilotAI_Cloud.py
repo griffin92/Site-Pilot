@@ -226,6 +226,15 @@ def _ensure_index(proj, file_bytes):
                 st.caption("Indexing stopped early to avoid burning quota on calls that "
                            "would fail the same way. Sheets already named are saved — "
                            "fix the cause above, then press the retry button.")
+            # Gemini's own words. The classification above is inferred from the
+            # error string; when the inference is the thing that's wrong, this
+            # is the only way to tell -- it names the exact quota metric.
+            if diag.get("raw"):
+                with st.expander("Exact error from Gemini", expanded=False):
+                    st.code(diag["raw"], language=None)
+                    st.caption("The quota metric named here says whether this is a "
+                               "per-minute throttle (retry shortly) or a per-day cap "
+                               "(resets midnight Pacific), and which project it applies to.")
         else:
             st.warning(f"{len(fails)} sheet(s) couldn't be read.")
         st.caption(f"Unread: {', '.join(str(p) for p in fails[:25])}"

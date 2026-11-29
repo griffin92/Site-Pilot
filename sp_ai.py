@@ -197,15 +197,38 @@ def explain_error(kind, exc=None):
     """Plain-language cause, for the UI."""
     return {
         "rate_limit": "Hit Gemini's per-minute rate limit. Wait a minute and retry — "
-                      "the work already done is saved.",
-        "quota": "Gemini API quota exhausted. Free-tier daily limits reset at midnight "
-                 "Pacific. Check your usage at aistudio.google.com/apikey.",
+                      "sheets already read are saved.",
+        "quota": "Gemini refused the request for quota. If you're on the free tier the "
+                 "daily cap resets at midnight Pacific; if you've enabled billing, check "
+                 "that your API KEY belongs to the project you enabled it on — they're "
+                 "often different. Your limits: aistudio.google.com/rate-limit",
         "auth": "The API key was rejected. Check GEMINI_API_KEY in your Streamlit secrets.",
         "model": f"The model '{MODEL_NAME}' was rejected — it may have been retired. "
                  f"Check ai.google.dev/gemini-api/docs/deprecations.",
         "blocked": "Gemini blocked the response for this content.",
         "timeout": "The request timed out. Usually transient — retry.",
     }.get(kind, f"Unexpected API error: {str(exc)[:160]}" if exc else "Unexpected API error.")
+
+
+def raw_error_text(exc, limit=600):
+    """Gemini's own words, for when my paraphrase is the thing that's wrong.
+
+    Classification is a guess over error strings; the string itself is ground
+    truth and names the exact quota metric that tripped. Without it, 'quota'
+    and 'per-minute throttle' are indistinguishable from the UI and the user
+    is left waiting until midnight for something a 60-second pause would fix.
+    """
+    if exc is None:
+        return ""
+    try:
+        parts = [str(exc)]
+        for attr in ("code", "status", "status_code", "reason", "message"):
+            v = getattr(exc, attr, None)
+            if v is not None and str(v) not in parts[0]:
+                parts.append(f"{attr}={v}")
+        return " | ".join(parts)[:limit]
+    except Exception:
+        return str(exc)[:limit]
 
 
 def generate(contents, system_prompt, temperature=0.2, json_mode=False, retries=2):
