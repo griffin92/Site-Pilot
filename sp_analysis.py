@@ -199,7 +199,7 @@ INDEX_BATCH = 8   # sheets per call -- ~8x fewer round trips than one-per-page
 
 
 def build_index(file_bytes, total_pages, progress_cb=None, only_pages=None,
-                existing=None):
+                existing=None, save_cb=None):
     """Extract sheet numbers/titles from title blocks.
 
     REWRITTEN. The original made one API call per sheet and wrapped it in a
@@ -227,7 +227,28 @@ def build_index(file_bytes, total_pages, progress_cb=None, only_pages=None,
     def record(page, text):
         cleaned = str(text or "").strip().replace("\n", " ")
         cleaned = cleaned.replace("```", "").strip(" -\t")
-        if not cleaned or len(cleaned) < 2:
+        cleaned = re.sub(r"\s{2,}", " ", cleaned)
+        if not cleaned or len(cleaned) < 3:
+            return False
+        # Reject non-answers. The old check accepted anything >= 2 chars, so
+        # "N/A", "unknown", or a refusal sentence became a permanent sheet
+        # name that no retry would ever revisit.
+        low = cleaned.lower().strip(" .-")
+        if low in {"not visible", "no title block"}:
+            return False
+        # Strip every junk token and see whether anything substantive is left.
+        # Exact-match alone let composites like "N/A - N/A" through, and they
+        # then stuck as permanent sheet names that no retry would revisit.
+        residue = re.sub(
+            r"\b(n\s*/?\s*a|none|unknown|unreadable|illegible|null|page|sheet|"
+            r"untitled|blank|nil|tbd|not\s+available|not\s+visible)\b", " ", low)
+        if not re.sub(r"[^a-z0-9]", "", residue):
+            return False
+        if low.startswith(("i cannot", "i can't", "i'm unable", "unable to",
+                           "sorry", "there is no", "no sheet", "not legible",
+                           "the image", "cannot determine")):
+            return False
+        if not re.search(r"[A-Za-z0-9]", cleaned):
             return False
         index[str(page)] = cleaned[:70]
         return True
@@ -236,19 +257,28 @@ def build_index(file_bytes, total_pages, progress_cb=None, only_pages=None,
 
     for batch in batches:
         prompt = (
-            f"The {len(batch)} attached images are consecutive drawing sheets.\n"
-            f"For EACH image, read the title block and extract its sheet number and "
-            f"sheet title.\n\n"
+            f"The {len(batch)} attached images are TITLE BLOCK CROPS from consecutive "
+            f"construction drawing sheets — the bottom-right corner of each sheet, "
+            f"where the sheet number and sheet title are printed.\n\n"
+            f"For EACH image, read the sheet number (e.g. A-101, S-201, M-601, E-1.2) "
+            f"and the sheet title (e.g. FLOOR PLAN, ENLARGED KITCHEN PLAN, "
+            f"PANEL SCHEDULES).\n\n"
             f'Return ONLY a JSON array with one entry per image, in the same order:\n'
             f'[{{"n": 1, "sheet": "A-101 - FLOOR PLAN"}}, {{"n": 2, "sheet": "..."}}]\n\n'
             f'"n" is the image position (1 to {len(batch)}). "sheet" is the number and '
-            f'title joined by " - ". If a title block is unreadable, use "" for that entry.'
+            f'title joined by " - ".\n'
+            f'If you cannot read a title block, return "" for that entry. Do NOT guess, '
+            f'and do NOT write explanations like "N/A" or "unreadable" — use "".'
         )
         payload = [prompt]
         try:
             for pnum in batch:
-                payload.append(ai.render_page(file_bytes, pnum))
-        except Exception:
+                # Title-block CROP, not the full sheet. A whole sheet at
+                # analysis width puts the title text at ~5 px tall, which is
+                # why indexing failed regardless of model or quota.
+                payload.append(ai.render_title_block(file_bytes, pnum))
+        except Exception as e:
+            last_error = e
             failures.extend(batch)
             done += len(batch)
             if progress_cb:
@@ -289,33 +319,65 @@ def build_index(file_bytes, total_pages, progress_cb=None, only_pages=None,
                     if record(page, entry.get("sheet")):
                         resolved.add(page)
 
-        # Anything the batch missed gets one individual attempt, so a single
-        # bad title block doesn't take the whole group down with it.
+        # Anything the batch missed gets individual attempts, so one bad title
+        # block doesn't take the whole group down with it. Skip this entirely
+        # when the batch died of an API error -- firing N more calls into a
+        # throttle just deepens it, and the result would be identical.
+        batch_api_failed = err is not None
         for page in batch:
-            if page in resolved:
-                continue
-            try:
-                res = ai.generate(
-                    ["Read this drawing title block. Output ONLY the sheet number and "
-                     "sheet title in the format 'SheetNumber - SheetTitle', nothing else.",
-                     ai.render_page(file_bytes, page)],
-                    "You are a meticulous document archivist. Output strictly the "
-                    "requested format with no other text.",
-                    temperature=0.1, retries=1,
-                )
-                if not record(page, res):
+            if page in resolved or batch_api_failed:
+                if batch_api_failed and page not in failures:
                     failures.append(page)
-            except Exception as e:
-                last_error = e
-                kind = ai.classify_error(e)
+                continue
+            got_it = False
+            # Pass 1: the crop. Pass 2: the whole sheet, for the minority of
+            # sets whose title block isn't in the bottom-right corner.
+            for attempt, (img_fn, hint) in enumerate((
+                (ai.render_title_block, "This is the bottom-right corner of a construction "
+                                        "drawing, where the title block normally sits."),
+                (ai.render_page, "This is a full construction drawing sheet. Find the title "
+                                 "block — it may be along the right edge or across the "
+                                 "bottom."),
+            )):
+                try:
+                    res = ai.generate(
+                        [f"{hint} Read the sheet number and sheet title. Output ONLY "
+                         f"'SheetNumber - SheetTitle' and nothing else. If you cannot "
+                         f"read it, output exactly: UNREADABLE",
+                         img_fn(file_bytes, page)],
+                        "You are a meticulous document archivist. Output strictly the "
+                        "requested format with no other text.",
+                        temperature=0.1, retries=1,
+                    )
+                    if record(page, res):
+                        got_it = True
+                        break
+                except Exception as e:
+                    last_error = e
+                    kind = ai.classify_error(e)
+                    if kind in ("auth", "quota", "model"):
+                        fatal_kind = kind
+                        break
+            if fatal_kind:
+                if page not in failures:
+                    failures.append(page)
+                break
+            if not got_it:
                 failures.append(page)
-                if kind in ("auth", "quota", "model"):
-                    fatal_kind = kind
-                    break
 
         if fatal_kind:
             failures.extend(p for p in batch if p not in failures and p not in resolved)
             break
+
+        # Persist after every batch. Indexing a full set takes minutes, and
+        # any Streamlit rerun -- a stray click, a browser hiccup -- restarts
+        # the script and used to discard every name read so far, while the
+        # error text claimed "the work already done is saved".
+        if save_cb and resolved:
+            try:
+                save_cb(dict(index))
+            except Exception:
+                pass
 
         done += len(batch)
         if progress_cb:

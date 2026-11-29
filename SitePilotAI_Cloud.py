@@ -178,8 +178,12 @@ def _ensure_index(proj, file_bytes):
             bar.progress(min(100, int(done / max(1, tot) * 100)))
             note.caption(f"Read {done} of {tot} sheets")
 
+        def _checkpoint(partial):
+            projects.save_drawing_index(pid, partial)
+
         new_index, failures, diagnosis = analysis.build_index(
-            file_bytes, total, cb, only_pages=only, existing=index)
+            file_bytes, total, cb, only_pages=only, existing=index,
+            save_cb=_checkpoint)
         save_status = projects.save_drawing_index(pid, new_index)
         st.session_state.active_project["drawing_index"] = new_index
         st.session_state.index_failures = failures

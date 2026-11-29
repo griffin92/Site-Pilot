@@ -20,6 +20,18 @@ VIEWER_WIDTH = 1500      # px width for the on-screen drawing viewer
 ANALYSIS_WIDTH = 1600    # px width for images sent to the AI
 THUMB_WIDTH = 190        # px width for the sheet thumbnail rail
 
+# ---- Title-block reads ----
+# A whole 36" sheet at ANALYSIS_WIDTH is ~44 DPI, where 1/8" title text is
+# about 5 px tall and no model can read it. For indexing we render the page
+# at a real DPI, keep only the corner the title block lives in, and discard
+# the rest, so legibility goes up while the image sent stays small.
+TITLE_BLOCK_DPI = 150    # target DPI across the full sheet before cropping
+MAX_RENDER_PX = 6000     # hard ceiling on the intermediate render (memory)
+TITLE_CROP_W = 0.40      # keep the rightmost 40% of width
+TITLE_CROP_H = 0.55      # keep the bottom 55% of height
+TITLE_CROP_MAX_PX = 1800 # downscale the crop past this width
+TITLE_CACHE_ENTRIES = 6  # crops are small, but don't pin the whole set
+
 # ---- Gantt template ----
 GANTT_TEMPLATE_PATH = "gantt_template.xlsx"
 GANTT_TASK_START_ROW = 14

@@ -18,7 +18,9 @@ from google import genai
 from google.genai import types
 from pdf2image import convert_from_bytes, pdfinfo_from_bytes
 
-from sp_config import MODEL_NAME, ANALYSIS_WIDTH, VIEWER_WIDTH, THUMB_WIDTH
+from sp_config import (MODEL_NAME, ANALYSIS_WIDTH, VIEWER_WIDTH, THUMB_WIDTH,
+                       TITLE_BLOCK_DPI, MAX_RENDER_PX, TITLE_CROP_W, TITLE_CROP_H,
+                       TITLE_CROP_MAX_PX, TITLE_CACHE_ENTRIES)
 
 _client = None
 
@@ -55,6 +57,66 @@ def render_thumb(file_bytes, page_num):
     return convert_from_bytes(
         file_bytes, first_page=page_num, last_page=page_num, size=(THUMB_WIDTH, None)
     )[0]
+
+
+@st.cache_data(show_spinner=False, max_entries=2)
+def page_inches(file_bytes):
+    """Physical sheet size, so resolution can be set in DPI rather than
+    pixels. A fixed pixel width means a 42" sheet is read at lower DPI than
+    a 24" one -- exactly backwards, since the big sheets carry the fine print."""
+    try:
+        info = pdfinfo_from_bytes(file_bytes)
+        m = re.match(r"\s*([\d.]+)\s*x\s*([\d.]+)", str(info.get("Page size", "")))
+        if m:
+            w, h = float(m.group(1)) / 72.0, float(m.group(2)) / 72.0
+            if w > 1 and h > 1:
+                return w, h
+    except Exception:
+        pass
+    return 36.0, 24.0   # assume ARCH D
+
+
+@st.cache_data(show_spinner=False, max_entries=TITLE_CACHE_ENTRIES)
+def render_title_block(file_bytes, page_num):
+    """Crop of the title block, rendered at legible resolution.
+
+    WHY THIS EXISTS: full sheets go to the model at ANALYSIS_WIDTH, which on
+    a 36x24 sheet is ~44 DPI -- 1/8" title text lands about 5 px tall and is
+    genuinely unreadable, so the indexer was being asked to do the
+    impossible. Title blocks sit in a known place, so this renders the page
+    large, keeps only the bottom-right corner, and throws the rest away. The
+    crop is a fraction of the pixels at several times the DPI.
+
+    The big intermediate exists only inside this call and is released before
+    returning, so peak memory is one page, not the batch.
+    """
+    w_in, h_in = page_inches(file_bytes)
+    target_w = int(max(ANALYSIS_WIDTH, min(w_in * TITLE_BLOCK_DPI, MAX_RENDER_PX)))
+
+    full = convert_from_bytes(
+        file_bytes, first_page=page_num, last_page=page_num, size=(target_w, None)
+    )[0]
+    try:
+        W, H = full.size
+        crop = full.crop((int(W * (1 - TITLE_CROP_W)), int(H * (1 - TITLE_CROP_H)), W, H))
+    finally:
+        full.close()
+        del full
+        gc.collect()
+
+    if crop.width > TITLE_CROP_MAX_PX:
+        ratio = TITLE_CROP_MAX_PX / crop.width
+        crop = crop.resize((TITLE_CROP_MAX_PX, max(1, int(crop.height * ratio))))
+    return crop
+
+
+def title_block_dpi(file_bytes):
+    """Effective DPI of the title-block crop -- for reporting, not logic."""
+    w_in, _ = page_inches(file_bytes)
+    target_w = int(max(ANALYSIS_WIDTH, min(w_in * TITLE_BLOCK_DPI, MAX_RENDER_PX)))
+    crop_px = min(target_w * TITLE_CROP_W, TITLE_CROP_MAX_PX)
+    crop_in = max(0.1, w_in * TITLE_CROP_W)
+    return crop_px / crop_in
 
 
 def page_jpeg(file_bytes, page_num, width=VIEWER_WIDTH, quality=85):
