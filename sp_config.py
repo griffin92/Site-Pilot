@@ -71,7 +71,7 @@ THEME_CSS = """
     --sp-safety: #E8590C;
     --sp-verified: #1F7A4D;
     --sp-alert: #C0392B;
-    --sp-border: rgba(16, 27, 46, 0.14);
+    --sp-border: rgba(130, 145, 165, 0.30);
     --sp-surface: #F3F5F7;
 }
 
@@ -180,7 +180,7 @@ div[data-testid="stTabs"] button[data-baseweb="tab"] {
     letter-spacing: 0.03em; text-transform: uppercase;
     color: var(--sp-steel);
 }
-div[data-testid="stTabs"] button[aria-selected="true"] { color: var(--sp-ink); border-bottom-color: var(--sp-safety) !important; }
+div[data-testid="stTabs"] button[aria-selected="true"] { color: var(--text-color); border-bottom-color: var(--sp-safety) !important; }
 
 /* ---- Cards & panels ---- */
 .tool-card { padding: 18px 20px; border-radius: 4px; border: 1px solid var(--sp-border); border-top: 3px solid var(--sp-steel); background-color: var(--secondary-background-color); margin-bottom: 16px; color: var(--text-color); }
@@ -193,12 +193,12 @@ div[data-testid="stTabs"] button[aria-selected="true"] { color: var(--sp-ink); b
 .ref-header { background-color: var(--sp-navy); color: #ffffff !important; padding: 7px 13px; border-radius: 3px 3px 0 0; font-weight: 600; font-family: 'IBM Plex Mono', monospace; font-size: 0.73em; letter-spacing: 0.06em; text-transform: uppercase; }
 
 /* ---- Project bar: drawing title block ---- */
-.title-block { display: flex; border: 1.5px solid var(--sp-ink); border-radius: 2px; overflow: hidden; margin-bottom: 16px; background-color: var(--secondary-background-color); flex-wrap: wrap; }
+.title-block { display: flex; border: 1.5px solid var(--sp-steel); border-radius: 2px; overflow: hidden; margin-bottom: 16px; background-color: var(--secondary-background-color); flex-wrap: wrap; }
 .tb-field { padding: 8px 16px; border-right: 1px solid var(--sp-border); display: flex; flex-direction: column; justify-content: center; min-width: 120px; }
 .tb-field:last-child { border-right: none; flex: 1; }
-.tb-label { font-family: 'IBM Plex Mono', monospace; font-size: 0.6em; letter-spacing: 0.08em; text-transform: uppercase; color: var(--sp-steel); margin-bottom: 2px; }
-.tb-value { font-family: 'IBM Plex Mono', monospace; font-size: 0.88em; font-weight: 600; color: var(--sp-ink); }
-.tb-brand { background-color: var(--sp-navy); justify-content: center; align-items: center; min-width: 58px; border-right: 1.5px solid var(--sp-ink); }
+.tb-label { font-family: 'IBM Plex Mono', monospace; font-size: 0.6em; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-color); opacity: .62; margin-bottom: 2px; }
+.tb-value { font-family: 'IBM Plex Mono', monospace; font-size: 0.88em; font-weight: 600; color: var(--text-color); }
+.tb-brand { background-color: var(--sp-navy); justify-content: center; align-items: center; min-width: 58px; border-right: 1.5px solid var(--sp-steel); }
 .tb-brand .tb-value { color: #ffffff; font-family: 'Space Grotesk', sans-serif; font-size: 1em; }
 
 /* ---- Status pills ---- */
@@ -206,9 +206,23 @@ div[data-testid="stTabs"] button[aria-selected="true"] { color: var(--sp-ink); b
 .pill-live { background: rgba(31,122,77,0.14); color: var(--sp-verified); border: 1px solid rgba(31,122,77,0.3); }
 .pill-local { background: rgba(232,89,12,0.12); color: var(--sp-safety); border: 1px solid rgba(232,89,12,0.3); }
 
+/* CONTRAST RULE -- learned three times the hard way:
+   never set a text colour on an element whose background you do not also
+   control. Anything sitting on a Streamlit surface must use var(--text-color),
+   because the app follows the viewer's OS dark/light setting. Hardcoded
+   --sp-ink is only valid on backgrounds this stylesheet sets itself (the navy
+   sidebar's white input fields, the navy brand tile).
+   The status pills are brand colours chosen for white; lift them on dark. */
+@media (prefers-color-scheme: dark) {
+    .pill-live { background: rgba(74,222,128,0.16); color: #4ADE80; border-color: rgba(74,222,128,0.42); }
+    .pill-local { background: rgba(255,157,92,0.16); color: #FF9D5C; border-color: rgba(255,157,92,0.45); }
+    .report-box { background-color: rgba(255,255,255,0.045); }
+    .module-tag, .tb-label { opacity: .72; }
+}
+
 /* ---- Hero ---- */
 .hero-eyebrow { font-family: 'IBM Plex Mono', monospace; font-size: 0.76em; letter-spacing: 0.14em; text-transform: uppercase; color: var(--sp-safety); margin-bottom: 12px; }
-.hero-title { font-family: 'Space Grotesk', sans-serif; font-size: 2.9em; font-weight: 700; color: var(--sp-ink); margin-bottom: 6px; letter-spacing: -0.03em; }
+.hero-title { font-family: 'Space Grotesk', sans-serif; font-size: 2.9em; font-weight: 700; color: var(--text-color); margin-bottom: 6px; letter-spacing: -0.03em; }
 .hero-sub { font-size: 1.08em; opacity: 0.75; color: var(--text-color); margin-bottom: 32px; max-width: 520px; margin-left: auto; margin-right: auto; }
 </style>
 """
