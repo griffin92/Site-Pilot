@@ -6,6 +6,9 @@ real sheet is identified.
 """
 import hmac
 import html
+import os
+import sys
+import time
 from datetime import datetime
 
 import streamlit as st
@@ -13,6 +16,38 @@ import streamlit as st
 st.set_page_config(page_title="Site Pilot", layout="wide",
                    page_icon="■", initial_sidebar_state="auto")   # auto: open on a laptop,
 # closed on a phone, where an open sidebar covers the whole drawing
+
+
+def _drop_stale_modules():
+    """Make sure every sp_* module in memory is the one on disk.
+
+    A deploy replaces several files at once. Streamlit re-runs this file
+    straight away but re-imports the other modules only as it notices each
+    one change, and it can miss one -- leaving today's main file calling
+    yesterday's module ("unexpected keyword argument", with no sign of what
+    is really wrong, until someone reboots the app). So each module is
+    stamped with the time it was imported, and if any module's file is newer
+    than its stamp, ALL of them are dropped and imported again together.
+    A module with no stamp was loaded before this check existed, and is
+    treated as stale. Costs a handful of file-stat calls per run.
+    """
+    loaded = {n: m for n, m in sys.modules.items() if n.startswith("sp_")}
+    stale = False
+    for mod in loaded.values():
+        try:
+            if os.path.getmtime(mod.__file__) > getattr(mod, "_sp_loaded", 0):
+                stale = True
+                break
+        except (OSError, TypeError, AttributeError):
+            continue
+    if stale:
+        for name in loaded:
+            sys.modules.pop(name, None)
+        return set()
+    return set(loaded)
+
+
+_kept, _import_started = _drop_stale_modules(), time.time()
 
 from sp_config import THEME_CSS
 import sp_ai as ai
@@ -27,6 +62,10 @@ import sp_punch as punch
 import sp_rfi_panel as rfi_panel
 import sp_viewer as viewer
 import sp_compat as compat
+
+for _name, _mod in list(sys.modules.items()):
+    if _name.startswith("sp_") and _name not in _kept:
+        _mod._sp_loaded = _import_started      # stamped with when its import BEGAN
 
 st.markdown(THEME_CSS, unsafe_allow_html=True)
 
