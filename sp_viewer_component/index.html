@@ -1226,6 +1226,13 @@
       if (pending) { clearTimeout(saveTimer); pending(); }
     }
     A = args;
+    // The pin under the cursor is an object from the PREVIOUS render; point at
+    // its replacement, or the hover label keeps showing the old status.
+    if (hoverPin) {
+      var hid = hoverPin.id;
+      hoverPin = (A.pins || []).filter(function (q) { return q.id === hid; })[0] || null;
+    }
+    hoverLink = null;
     fitHeight();
     if (args.sheet_key !== sheetKey) {
       sheetKey = args.sheet_key;
