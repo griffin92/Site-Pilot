@@ -97,6 +97,27 @@
   .row .hb:hover, .row .hb.set { color: #fff; border-color: var(--orange); }
   #wrap.link { cursor: pointer; }
   @media (max-width: 900px) { button.t kbd, button.t .lbl { display: none; } #sheet { max-width: 46%; } }
+  /* The sheet is already named in the dropdown above; on anything narrower
+     than a wide desktop the toolbar needs the room more than a second label. */
+  @media (max-width: 1180px) { #sheet, #sheet + .sep { display: none; } }
+  /* Side-by-side reference pane */
+  #ref { position: absolute; top: 40px; right: 0; bottom: 0; left: 50%; background: var(--paper);
+         border-left: 3px solid var(--navy); z-index: 3; display: none; flex-direction: column; }
+  #wrap.stack #ref { left: 0; top: 50%; border-left: none; border-top: 3px solid var(--navy); }
+  #refbar { background: var(--navy); color: #fff; display: flex; align-items: center; gap: 4px; padding: 4px 6px 4px 10px;
+            font: 600 10.5px var(--mono); letter-spacing: .06em; text-transform: uppercase; }
+  #reflabel { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #refview { position: relative; flex: 1 1 auto; overflow: hidden; cursor: grab; touch-action: none; }
+  #refstage { position: absolute; top: 0; left: 0; transform-origin: 0 0; will-change: transform; }
+  #refimg { display: block; max-width: none; -webkit-user-drag: none; pointer-events: none; background: #fff; }
+  #refring { position: absolute; width: 46px; height: 46px; margin: -23px 0 0 -23px; border: 3px solid var(--orange);
+             border-radius: 50%; pointer-events: none; display: none; box-shadow: 0 0 0 2px rgba(255,255,255,.85), inset 0 0 0 2px rgba(255,255,255,.85); }
+  #wrap.split #zoom { right: calc(50% + 12px); }
+  #wrap.split #hint { left: 25%; max-width: 44%; }
+  #wrap.split #log { right: calc(50% + 8px); }
+  #wrap.split.stack #zoom { right: 12px; }
+  #wrap.split.stack #hint { left: 50%; max-width: 92%; }
+  #wrap.split.stack #log { right: 8px; max-height: calc(50% - 100px); }
   @media (max-width: 520px) {
     #sheet, #sheet + .sep { display: none; }
     #hint { bottom: 48px; white-space: normal; max-width: 92%; text-align: center; }
@@ -123,8 +144,21 @@
     <button class="t" id="scalebtn" title="Drawing scale for this sheet"></button>
     <button class="t" data-tool="cal" title="Calibrate from a dimension printed on the sheet (K)"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M1 11h14v3H1zM4 11V9M7 11V8M10 11V9M13 11V8"/></svg><span class="lbl">Calibrate</span></button>
     <div class="grow"></div>
+    <button class="t" id="splitbtn" title="Side by side: open section, elevation and detail references next to this sheet (S). Shift-click a reference does the same once."><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M1.5 2.5h13v11h-13zM8 2.5v11"/></svg><span class="lbl">Split</span></button>
     <button class="t" id="undo" title="Undo (Ctrl+Z)">Undo</button>
     <button class="t" id="logbtn" title="Measurements on this sheet"></button>
+  </div>
+
+  <div id="ref">
+    <div id="refbar">
+      <span id="reflabel"></span>
+      <button class="t" id="refout" title="Zoom out">&minus;</button>
+      <button class="t" id="refin" title="Zoom in">+</button>
+      <button class="t" id="reffit" title="Fit sheet">Fit</button>
+      <button class="t" id="refopen" title="Make this the main sheet">Open</button>
+      <button class="t" id="refclose" title="Close the reference pane">&times;</button>
+    </div>
+    <div id="refview"><div id="refstage"><img id="refimg" alt=""></div><div id="refring"></div></div>
   </div>
 
   <div id="menu"></div>
@@ -194,6 +228,9 @@
   var ops = [];                 // undo trail for this visit: "item" or a cutout's area id
   var hoverLink = null;         // sheet reference under the cursor
   var snapKind = "";            // "corner" | "line" | "point" | ""
+  var splitOn = false;          // references open alongside instead of navigating
+  var refOpen = false, refId = null, RV = { s: 1, x: 0, y: 0 }, refNat = [0, 0], refPpi = 150, refFocus = null;
+  var lastFocusId = null, pendingFocus = null, pulse = null;   // pulse: { p: [xin, yin], until }
   var PREFIX = { len: "L", path: "R", area: "A", count: "C" };
   var TYPE_NAME = { len: "Length", path: "Run", area: "Area", count: "Count" };
 
@@ -309,6 +346,19 @@
   function toScreen(p) { return [p[0] * ppi * V.s + V.x, p[1] * ppi * V.s + V.y]; }
   function toPaper(sx, sy) { return [(sx - V.x) / V.s / ppi, (sy - V.y) / V.s / ppi]; }
   function barH() { return $("bar").offsetHeight || 40; }
+  function isStack() { return wrap.clientWidth < 760; }
+  function vw() { return refOpen && !isStack() ? wrap.clientWidth / 2 : wrap.clientWidth; }
+  // Stacked (phone): split what's left UNDER the toolbar evenly, since the
+  // toolbar wraps to several rows there and would otherwise eat the top half.
+  function paneTop() { var b = barH(); return isStack() ? Math.round(b + (wrap.clientHeight - b) / 2) : b; }
+  function vh() { return refOpen && isStack() ? paneTop() : wrap.clientHeight; }
+  // View transform that puts a view's TITLE at the lower left of a viewport,
+  // because the drawing it names sits above and to the right of it.
+  function aim(w, h, top, pp, natw, f) {
+    var span = Math.min(natw / pp * 0.45, 15);           // paper inches across the viewport
+    var sc = Math.min(3, Math.max(0.05, w / (span * pp)));
+    return { s: sc, x: w * 0.2 - f.x * pp * sc, y: top + (h - top) * 0.8 - f.y * pp * sc };
+  }
   function apply() {
     stage.style.transform = "translate(" + V.x + "px," + V.y + "px) scale(" + V.s + ")";
     $("pct").textContent = Math.round(V.s * 100) + "%";
@@ -316,7 +366,7 @@
   }
   function fit() {
     if (!natW) return;
-    var top = barH(), w = wrap.clientWidth, h = wrap.clientHeight - top;
+    var top = barH(), w = vw(), h = vh() - top;
     V.s = Math.min(w / natW, h / natH) * 0.985;
     V.x = (w - natW * V.s) / 2; V.y = top + (h - natH * V.s) / 2;
     apply();
@@ -340,7 +390,7 @@
   }
   function fitHeight() {
     var h = (A && A.height) || 760;
-    try { var ph = window.parent.innerHeight; if (ph > 400) h = Math.max(ph < 760 ? 420 : 540, Math.min(1500, ph - ((A && A.chrome) || 262))); } catch (e) {}
+    try { var ph = window.parent.innerHeight; if (ph > 400) h = Math.max(ph < 760 ? (refOpen ? 560 : 420) : 540, Math.min(1500, ph - ((A && A.chrome) || 262))); } catch (e) {}
     wrap.style.height = h + "px";
     setHeight(h + 4);
     sizeCanvas();
@@ -409,7 +459,89 @@
       tag(it.name + "  " + v.main, (mid[0] + nxt[0]) / 2, (mid[1] + nxt[1]) / 2 - 14, c);
     }
   }
-  function draw() { drawBase(); if (tool !== "pan" && cur && !calPts && !down) marker(); }
+  function draw() {
+    drawBase();
+    if (tool !== "pan" && cur && !calPts && !down) marker();
+    if (pulse) {
+      var left = pulse.until - Date.now();
+      if (left <= 0) { pulse = null; return; }
+      var c = toScreen(pulse.p), t = (2800 - left) / 700, r = 20 + 9 * Math.abs(Math.sin(t * Math.PI));
+      ctx.beginPath(); ctx.arc(c[0], c[1], r, 0, 6.2832);
+      ctx.lineWidth = 6; ctx.strokeStyle = "rgba(255,255,255,.9)"; ctx.stroke();
+      ctx.lineWidth = 3; ctx.strokeStyle = "#E8590C"; ctx.globalAlpha = Math.min(1, left / 500); ctx.stroke(); ctx.globalAlpha = 1;
+      requestAnimationFrame(draw);
+    }
+  }
+  function land(f) {            // arrive at a view on the main sheet
+    if (!f) return;
+    if (f.missing || f.x === undefined) {
+      fit();
+      if (f.missing) hint("Couldn't find view " + f.view + " by its title on this sheet — showing the whole sheet.", true);
+      return;
+    }
+    V = aim(vw(), vh(), barH(), ppi, natW, f); apply();
+    pulse = { p: [f.x, f.y], until: Date.now() + 2800 }; draw();
+  }
+
+  // ---- reference pane ----
+  function refApply() {
+    $("refstage").style.transform = "translate(" + RV.x + "px," + RV.y + "px) scale(" + RV.s + ")";
+    var ring = $("refring");
+    if (refFocus) { ring.style.display = "block"; ring.style.left = (refFocus.x * refPpi * RV.s + RV.x) + "px"; ring.style.top = (refFocus.y * refPpi * RV.s + RV.y) + "px"; }
+    else ring.style.display = "none";
+  }
+  function refFit(whole) {
+    var el = $("refview"), w = el.clientWidth, h = el.clientHeight;
+    if (!refNat[0] || !w) return;
+    if (refFocus && !whole) RV = aim(w, h, 0, refPpi, refNat[0], refFocus);
+    else { RV.s = Math.min(w / refNat[0], h / refNat[1]) * 0.985; RV.x = (w - refNat[0] * RV.s) / 2; RV.y = (h - refNat[1] * RV.s) / 2; }
+    refApply();
+  }
+  function refZoom(sx, sy, f) {
+    var ix = (sx - RV.x) / RV.s, iy = (sy - RV.y) / RV.s;
+    RV.s = Math.min(12, Math.max(0.03, RV.s * f)); RV.x = sx - ix * RV.s; RV.y = sy - iy * RV.s; refApply();
+  }
+  function placeRef() {
+    var stack = isStack(), lift = stack ? (wrap.clientHeight - paneTop() + 10) + "px" : "";
+    wrap.classList.toggle("stack", stack);
+    $("ref").style.top = paneTop() + "px";
+    $("zoom").style.bottom = lift; $("pct").style.bottom = lift;
+    $("hint").style.bottom = stack ? (wrap.clientHeight - paneTop() + 46) + "px" : "";
+  }
+  function openRef(r) {
+    var was = refOpen;
+    refOpen = true; wrap.classList.add("split"); $("ref").style.display = "flex";
+    if (!was) fitHeight();
+    placeRef();
+    $("reflabel").textContent = (r.focus && r.focus.view ? r.focus.view + " / " : "") + (r.label || "");
+    $("reflabel").title = $("reflabel").textContent;
+    if (!was) fit();
+    if (r.id === refId) return;
+    refId = r.id;
+    refFocus = r.focus && r.focus.x !== undefined && !r.focus.missing ? r.focus : null;
+    var ri = $("refimg"); refNat = [0, 0];
+    ri.onload = function () { refNat = [ri.naturalWidth, ri.naturalHeight]; refPpi = refNat[0] / (r.page_w_in || 36); refFit(); };
+    ri.src = r.image;
+    if (r.focus && r.focus.missing) hint("Couldn't find view " + r.focus.view + " by its title — showing the whole sheet alongside.", true);
+  }
+  function closeRef(tellPython) {
+    if (!refOpen) return;
+    refOpen = false; refId = null; refFocus = null;
+    wrap.classList.remove("split"); wrap.classList.remove("stack"); $("ref").style.display = "none";
+    $("zoom").style.bottom = ""; $("pct").style.bottom = ""; $("hint").style.bottom = "";
+    fitHeight(); fit();
+    if (tellPython) { clearTimeout(saveTimer); pending = null;
+      setValue({ seq: Date.now(), type: "ref_close", page: A.page, sheet_key: sheetKey, state: JSON.parse(JSON.stringify(S)) }); }
+  }
+  (function () {
+    var el = $("refview"), d = null;
+    el.addEventListener("pointerdown", function (e) { try { el.setPointerCapture(e.pointerId); } catch (x) {} d = { x: e.clientX, y: e.clientY, vx: RV.x, vy: RV.y }; el.style.cursor = "grabbing"; e.stopPropagation(); });
+    el.addEventListener("pointermove", function (e) { e.stopPropagation(); if (!d) return; RV.x = d.vx + e.clientX - d.x; RV.y = d.vy + e.clientY - d.y; refApply(); });
+    function end(e) { d = null; el.style.cursor = "grab"; e.stopPropagation(); }
+    el.addEventListener("pointerup", end); el.addEventListener("pointercancel", end);
+    el.addEventListener("wheel", function (e) { e.preventDefault(); e.stopPropagation(); var r = el.getBoundingClientRect(); refZoom(e.clientX - r.left, e.clientY - r.top, e.deltaY < 0 ? 1.14 : 0.877); }, { passive: false });
+    el.addEventListener("dblclick", function (e) { e.stopPropagation(); });
+  })();
   function drawBase() {
     ctx.clearRect(0, 0, wrap.clientWidth, wrap.clientHeight);
     if (!natW) return;
@@ -426,7 +558,7 @@
       });
       if (hoverLink) {
         var ha = toScreen([hoverLink.x + hoverLink.w / 2, hoverLink.y]);
-        tag("Go to " + hoverLink.label, ha[0], ha[1] - 18, "#1565C0");
+        tag((splitOn ? "Open beside:  " : "Go to  ") + hoverLink.label, ha[0], ha[1] - 18, "#1565C0");
       }
     }
     if (calPts) {
@@ -881,6 +1013,7 @@
       if (l) {
         clearTimeout(saveTimer); pending = null;
         setValue({ seq: Date.now(), type: "goto", page: A.page, sheet_key: sheetKey, to: l.page,
+                   view: l.view || "", split: !!(splitOn || shift),
                    state: JSON.parse(JSON.stringify(S)) });
       }
       return;
@@ -901,7 +1034,7 @@
     refresh();
   }
   wrap.addEventListener("pointerdown", function (e) {
-    if (e.target.closest("#bar, #menu, #log, #calbox, #zoom")) return;
+    if (e.target.closest("#bar, #menu, #log, #calbox, #zoom, #ref")) return;
     wrap.focus({ preventScroll: true });
     if (menuOpen) toggleMenu(false);
     try { wrap.setPointerCapture(e.pointerId); } catch (err) {}
@@ -941,11 +1074,11 @@
   wrap.addEventListener("pointercancel", up);
   wrap.addEventListener("pointerleave", function () { cur = null; draw(); });
   wrap.addEventListener("dblclick", function (e) {
-    if (e.target.closest("#bar, #menu, #log, #calbox, #zoom")) return;
+    if (e.target.closest("#bar, #menu, #log, #calbox, #zoom, #ref")) return;
     if (draft && (draft.type === "path" || draft.type === "area" || draft.type === "count" || draft.type === "cut")) commit();
   });
   wrap.addEventListener("wheel", function (e) {
-    if (e.target.closest("#menu, #log")) return;
+    if (e.target.closest("#menu, #log, #ref")) return;
     e.preventDefault();
     var l = local(e); zoomAt(l[0], l[1], e.deltaY < 0 ? 1.14 : 0.877);
   }, { passive: false });
@@ -958,10 +1091,10 @@
     else if (k === "enter") { if (draft) commit(); }
     else if (k === "backspace" || k === "delete") { if (draft) { undo(); e.preventDefault(); } }
     else if (k === "v") setTool("pan"); else if (k === "l") setTool("len"); else if (k === "p") setTool("path");
-    else if (k === "a") setTool("area"); else if (k === "c") setTool("count"); else if (k === "k") setTool("cal"); else if (k === "x") setTool("cut");
+    else if (k === "a") setTool("area"); else if (k === "c") setTool("count"); else if (k === "k") setTool("cal"); else if (k === "x") setTool("cut"); else if (k === "s") setSplit(!splitOn);
     else if (k === "f") fit();
-    else if (k === "+" || k === "=") zoomAt(wrap.clientWidth / 2, wrap.clientHeight / 2, 1.25);
-    else if (k === "-") zoomAt(wrap.clientWidth / 2, wrap.clientHeight / 2, 0.8);
+    else if (k === "+" || k === "=") zoomAt(vw() / 2, vh() / 2, 1.25);
+    else if (k === "-") zoomAt(vw() / 2, vh() / 2, 0.8);
   });
 
   Array.prototype.forEach.call(document.querySelectorAll("button[data-tool]"), function (b) {
@@ -970,14 +1103,31 @@
   $("scalebtn").onclick = function () { toggleMenu(); };
   $("logbtn").onclick = function () { toggleLog(); };
   $("undo").onclick = undo;
+  function setSplit(on) {
+    splitOn = on; $("splitbtn").classList.toggle("on", on);
+    if (on) hint("Side by side is on — click a blue sheet reference to open it next to this sheet.", true);
+    else closeRef(true);
+    draw();
+  }
+  $("splitbtn").onclick = function () { setSplit(!splitOn); };
+  $("refclose").onclick = function () { closeRef(true); };
+  $("refin").onclick = function () { var el = $("refview"); refZoom(el.clientWidth / 2, el.clientHeight / 2, 1.3); };
+  $("refout").onclick = function () { var el = $("refview"); refZoom(el.clientWidth / 2, el.clientHeight / 2, 0.77); };
+  $("reffit").onclick = function () { refFit(true); };
+  $("refopen").onclick = function () {
+    if (!A.ref) return;
+    clearTimeout(saveTimer); pending = null;
+    setValue({ seq: Date.now(), type: "goto", page: A.page, sheet_key: sheetKey, to: A.ref.page,
+               view: (A.ref.focus && A.ref.focus.view) || "", split: false, state: JSON.parse(JSON.stringify(S)) });
+  };
   $("calok").onclick = applyCal;
   $("calcancel").onclick = function () { calPts = null; box_hide(); setTool("pan"); };
   $("calin").onkeydown = function (e) { e.stopPropagation(); if (e.key === "Enter") applyCal(); if (e.key === "Escape") $("calcancel").onclick(); };
-  $("zin").onclick = function () { zoomAt(wrap.clientWidth / 2, wrap.clientHeight / 2, 1.25); };
-  $("zout").onclick = function () { zoomAt(wrap.clientWidth / 2, wrap.clientHeight / 2, 0.8); };
+  $("zin").onclick = function () { zoomAt(vw() / 2, vh() / 2, 1.25); };
+  $("zout").onclick = function () { zoomAt(vw() / 2, vh() / 2, 0.8); };
   $("zfit").onclick = fit;
-  $("zfull").onclick = function () { zoomAt(wrap.clientWidth / 2, wrap.clientHeight / 2, 1 / V.s); };
-  window.addEventListener("resize", function () { fitHeight(); draw(); });
+  $("zfull").onclick = function () { zoomAt(vw() / 2, vh() / 2, 1 / V.s); };
+  window.addEventListener("resize", function () { fitHeight(); if (refOpen) { placeRef(); refFit(); } draw(); });
 
   // ---- render from Python ----
   function onRender(args) {
@@ -998,17 +1148,22 @@
       box_hide(); toggleMenu(false); hint("");
       $("sheet").textContent = args.label || ""; $("sheet").title = args.label || "";
       natW = 0;
+      pendingFocus = null; pulse = null;
+      if (args.focus && args.focus.id !== lastFocusId) { lastFocusId = args.focus.id; pendingFocus = args.focus; }
       img.onload = function () {
         natW = img.naturalWidth; natH = img.naturalHeight;
         ppi = natW / (args.page_w_in || 36);
-        fit();
+        if (pendingFocus) { land(pendingFocus); pendingFocus = null; } else fit();
       };
       img.src = args.image;
       if (S.items.length && !logOpen && wrap.clientWidth >= 520) toggleLog(true);
       refresh();
-    } else if (scalesBusy && args.scales_for === sheetKey && args.scales_found) {
-      scalesBusy = false; toggleMenu(true);
+    } else {
+      if (scalesBusy && args.scales_for === sheetKey && args.scales_found) { scalesBusy = false; toggleMenu(true); }
+      // a marker that points at a view on the sheet already open
+      if (args.focus && args.focus.id !== lastFocusId && natW) { lastFocusId = args.focus.id; land(args.focus); }
     }
+    if (args.ref) openRef(args.ref); else if (refOpen) closeRef(false);
     draw();
   }
   window.addEventListener("message", function (e) {

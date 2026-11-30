@@ -190,10 +190,45 @@ def sheet_number(name):
     return norm if ok else ""
 
 
+_VIEW_ID = re.compile(r"[A-Z]?\d{1,2}[A-Z]?|[A-Z]")
+
+
+def _norm(text):
+    return re.sub(r"[^A-Z0-9]", "", str(text).upper())
+
+
+def _stacked(upper, lower, reach=1.3):
+    """True when `upper` sits directly on top of `lower` -- the two halves of
+    a marker bubble. Words are (text, x, y, w, h), y measured downward.
+    `reach` is the largest gap allowed, in text heights."""
+    _, ux, uy, uw, uh = upper
+    _, lx, ly, lw, lh = lower
+    gap = ly - (uy + uh)
+    aligned = abs((ux + uw / 2) - (lx + lw / 2)) <= max(max(lw, uw) * 0.6, 0.14)
+    return aligned and -0.35 * lh <= gap <= reach * lh + 0.07
+
+
+def _beside(a, b):
+    """True when `a` is immediately left of `b` on the same line."""
+    _, ax, ay, aw, ah = a
+    _, bx, by, bw, bh = b
+    gap = bx - (ax + aw)
+    level = abs((ay + ah / 2) - (by + bh / 2)) <= 0.6 * max(ah, bh)
+    return level and -0.2 * bh <= gap <= 2.5 * bh + 0.08 and 0.6 <= ah / max(bh, 1e-6) <= 1.7
+
+
 def sheet_links(file_bytes, page_num, drawing_index):
-    """Places on this sheet where another sheet's number is printed -- detail
-    and section callouts, 'SEE A-501' notes, the drawing list on the cover.
-    Each becomes a click-through in the viewer."""
+    """Every place on this sheet that points at another sheet, as click-throughs.
+
+    A section, elevation or detail marker is two things: WHICH VIEW (the
+    number or letter on top) and WHICH SHEET (the number underneath). Both are
+    read, so a link carries the view as well as the sheet:
+      - "3/A-501" written in a note
+      - a bubble with 3 stacked over A-501
+      - an interior-elevation marker: A-401 in the middle with view numbers
+        left, right and below it -- each number is its own link
+    A bare "SEE A-501" still links to the sheet. Vector PDFs only.
+    """
     numbers = {}
     for k, name in drawing_index.items():
         n = sheet_number(name)
@@ -201,21 +236,101 @@ def sheet_links(file_bytes, page_num, drawing_index):
             numbers.setdefault(n, int(k))
     if len(numbers) < 2:
         return []
+
+    words = ai.page_words(file_bytes, page_num)
+    ids = [w for w in words if _VIEW_ID.fullmatch(w[0].upper().strip(".:"))]
     links, seen = [], set()
-    for text, x, y, w, h in ai.page_words(file_bytes, page_num):
-        # "3/A-501" -> the part after the slash; trailing punctuation dropped
-        for part in reversed(re.split(r"[/\\,;()]", text.upper())):
-            target = numbers.get(re.sub(r"[^A-Z0-9]", "", part))
-            if target and target != int(page_num):
-                spot = (round(x, 1), round(y, 1), target)
-                if spot not in seen:
-                    seen.add(spot)
-                    links.append({"x": x, "y": y, "w": w, "h": h, "page": target,
-                                  "label": str(drawing_index.get(str(target), ""))[:44]})
-                break
-        if len(links) >= 400:
-            break
+
+    def add(x, y, w, h, target, view):
+        spot = (round(x, 1), round(y, 1), target, view)
+        if spot in seen or len(links) >= 500:
+            return
+        seen.add(spot)
+        name = str(drawing_index.get(str(target), ""))[:40]
+        links.append({"x": round(x, 3), "y": round(y, 3), "w": round(w, 3), "h": round(h, 3),
+                      "page": target, "view": view,
+                      "label": f"{view} / {name}" if view else name})
+
+    for word in words:
+        text, x, y, w, h = word
+        parts = re.split(r"[/\\,;()]", text.upper())
+        hit = next((i for i in range(len(parts) - 1, -1, -1) if _norm(parts[i]) in numbers), None)
+        if hit is None:
+            continue
+        target = numbers[_norm(parts[hit])]
+        if target == int(page_num):
+            continue
+
+        view = ""
+        if hit > 0 and _VIEW_ID.fullmatch(parts[hit - 1].strip(" .:")):
+            view = parts[hit - 1].strip(" .:")                    # "3/A-501"
+        box = [x, y, x + w, y + h]
+        used = set()
+        if not view:
+            top = next((v for v in ids if v is not word and _stacked(v, word)), None)
+            if top:                                               # bubble: 3 over A-501
+                view = top[0].upper().strip(".:")
+                used.add(id(top))
+                box = [min(box[0], top[1]), min(box[1], top[2]),
+                       max(box[2], top[1] + top[3]), max(box[3], top[2] + top[4])]
+        add(box[0], box[1], box[2] - box[0], box[3] - box[1], target, view)
+
+        # Interior-elevation marker: more view numbers around the sheet number
+        for v in ids:
+            if v is word or id(v) in used:
+                continue
+            # The numbers of an elevation marker sit in the points around the
+            # circle, a little further out than the halves of a bubble, and
+            # are lettered at about the same size as the sheet number.
+            similar = 0.6 <= v[4] / max(h, 1e-6) <= 1.7
+            if _beside(v, word) or _beside(word, v) or \
+                    (similar and (_stacked(word, v, 2.5) or _stacked(v, word, 2.5))):
+                # padded: a single digit is a very small thing to click
+                add(v[1] - 0.04, v[2] - 0.03, v[3] + 0.08, v[4] + 0.06, target,
+                    v[0].upper().strip(".:"))
     return links
+
+
+def find_view(file_bytes, page_num, view, drawing_index):
+    """Where view `view` is drawn on a sheet: (x, y) of its title, in inches.
+
+    A view's title is the one place its number appears alongside the things a
+    title has -- the sheet's own number under it (the title bubble), a SCALE
+    note beside it, lettering larger than the notes. A bare number with none
+    of those is a dimension or a keynote, and is not accepted: landing
+    confidently on the wrong view is worse than landing on the sheet.
+    """
+    view = str(view or "").upper().strip(" .:")
+    if not view:
+        return None
+    words = ai.page_words(file_bytes, page_num)
+    if not words:
+        return None
+    own = sheet_number(drawing_index.get(str(page_num)))
+    heights = sorted(w[4] for w in words)
+    median = heights[len(heights) // 2] or 0.1
+    scales = [w for w in words if w[0].upper().startswith("SCALE")]
+    owns = [w for w in words if own and _norm(w[0].split("/")[-1]) == own]
+
+    best, best_score = None, 0.0
+    for cand in words:
+        text, x, y, w, h = cand
+        inline = re.split(r"[/\\]", text.upper())
+        is_title_inline = len(inline) == 2 and inline[0].strip(" .:") == view \
+            and own and _norm(inline[1]) == own
+        if text.upper().strip(".:") != view and not is_title_inline:
+            continue
+        score = 3.0 if is_title_inline else 0.0
+        if any(_stacked(cand, o) for o in owns):
+            score += 3.0
+        if any(-0.5 <= s[1] - x <= 9.0 and -0.4 <= s[2] - y <= 1.4 for s in scales):
+            score += 2.0
+        score += min(2.0, max(0.0, h / median - 1.0))
+        if score > best_score:
+            best, best_score = cand, score
+    if not best or best_score < 2.0:
+        return None
+    return round(best[1] + best[3] / 2, 3), round(best[2] + best[4] / 2, 3)
 
 
 def render(proj, file_bytes, page_num, sheet_label, drawing_index=None, height=760):
@@ -228,8 +343,27 @@ def render(proj, file_bytes, page_num, sheet_label, drawing_index=None, height=7
         st.error(f"Couldn't render this sheet: {e}")
         return
 
+    index = drawing_index or {}
     sheet_key = f"{ai.doc_key(file_bytes)}:{page_num}"
     found = st.session_state.get("_scales", {}).get(sheet_key)
+
+    # Where to land on this sheet, if a marker brought us here
+    focus = st.session_state.get("_focus")
+    focus = focus if focus and focus.get("page") == int(page_num) else None
+
+    # The sheet open alongside, if any
+    ref_args, ref = None, st.session_state.get("_ref")
+    if ref and str(ref.get("page")) in index:
+        try:
+            r_jpeg, _, _ = ai.page_jpeg(file_bytes, ref["page"])
+            r_w, r_h = ai.page_inches(file_bytes, ref["page"])
+            ref_args = {"image": "data:image/jpeg;base64," + base64.b64encode(r_jpeg).decode("ascii"),
+                        "label": str(index.get(str(ref["page"]), "")), "page": ref["page"],
+                        "page_w_in": r_w, "page_h_in": r_h, "focus": ref.get("focus"),
+                        "id": ref.get("id")}
+        except Exception:
+            ref_args = None
+
     event = _plan_viewer(
         image="data:image/jpeg;base64," + base64.b64encode(jpeg).decode("ascii"),
         sheet_key=sheet_key, page=int(page_num), label=sheet_label,
@@ -237,7 +371,8 @@ def render(proj, file_bytes, page_num, sheet_label, drawing_index=None, height=7
         state=_markups(pid, sig).get(int(page_num)) or {"scale": None, "items": []},
         scales_found=(found or {}).get("scales"), scales_note=(found or {}).get("note", ""),
         scales_for=sheet_key if found else None,
-        links=sheet_links(file_bytes, page_num, drawing_index or {}),
+        links=sheet_links(file_bytes, page_num, index),
+        focus=focus, ref=ref_args,
         chrome=st.session_state.get("_viewer_chrome", 262),
         key="plan_viewer", default=None,
     )
@@ -252,20 +387,38 @@ def render(proj, file_bytes, page_num, sheet_label, drawing_index=None, height=7
     status = _save_markup(pid, sig, ev_page, event.get("state"))
     st.session_state._markup_save = status
 
+    if event.get("type") == "ref_close":
+        st.session_state.pop("_ref", None)
+        st.rerun()
+
     if event.get("type") == "goto" and event.get("sheet_key") == sheet_key:
         try:
             target = int(event.get("to"))
         except (TypeError, ValueError):
             return
-        if str(target) in (drawing_index or {}):
-            trail = st.session_state.setdefault("sheet_trail", [])
-            trail.append(int(page_num))
-            del trail[:-12]
+        if str(target) not in index:
+            return
+        view = str(event.get("view") or "")[:6]
+        spot = find_view(file_bytes, target, view, index) if view else None
+        landing = {"page": target, "view": view, "id": event.get("seq"),
+                   "missing": bool(view) and spot is None}
+        if spot:
+            landing.update(x=spot[0], y=spot[1])
+        if event.get("split"):
+            st.session_state._ref = {"page": target, "focus": landing, "id": event.get("seq")}
+        else:
+            if target != int(page_num):
+                trail = st.session_state.setdefault("sheet_trail", [])
+                trail.append(int(page_num))
+                del trail[:-12]
             st.session_state.active_sheet = target
+            st.session_state._focus = landing
+            if (st.session_state.get("_ref") or {}).get("page") == target:
+                st.session_state.pop("_ref", None)     # it's the main sheet now
             # The target may be another trade. The filter is a widget, so it
             # can only be changed before it is drawn -- on the next run.
             st.session_state._clear_disc = True
-            st.rerun()
+        st.rerun()
 
     if event.get("type") == "detect_scale" and event.get("sheet_key") == sheet_key:
         with st.spinner("Reading the scales printed on this sheet..."):

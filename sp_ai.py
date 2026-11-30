@@ -170,7 +170,7 @@ def page_inches(file_bytes, page_num=1):
 @st.cache_data(show_spinner=False, max_entries=48)
 def _page_words(key, page_num, _file_bytes):
     """[(text, x, y, w, h)] in inches from the sheet's top-left, for words
-    that could be a sheet number. Vector PDFs only -- a scanned set has no
+    that could be part of a sheet reference or a view title. Vector PDFs only -- a scanned set has no
     text layer and returns nothing, which is a fine outcome."""
     try:
         out = subprocess.run(
@@ -183,11 +183,16 @@ def _page_words(key, page_num, _file_bytes):
     for m in re.finditer(r'<word xMin="([\d.]+)" yMin="([\d.]+)" xMax="([\d.]+)" '
                          r'yMax="([\d.]+)">(.*?)</word>', out):
         text = html.unescape(m.group(5)).strip()
-        if not (2 <= len(text) <= 18) or not re.search(r"\d", text):
+        # Keep what a reference is built from: anything with a digit (sheet
+        # numbers, view numbers), one- and two-character tags (view letters),
+        # and SCALE, which marks a view's title.
+        if not text or len(text) > 18:
+            continue
+        if not (re.search(r"\d", text) or len(text) <= 2 or text.upper().startswith("SCALE")):
             continue
         x0, y0, x1, y1 = (float(m.group(i)) / 72.0 for i in range(1, 5))
         words.append((text, round(x0, 3), round(y0, 3), round(x1 - x0, 3), round(y1 - y0, 3)))
-        if len(words) >= 6000:
+        if len(words) >= 12000:
             break
     return words
 

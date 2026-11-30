@@ -76,8 +76,17 @@ lines get nearest-ink only.
 
 **Sheet references are found in the PDF's text layer** (`pdftotext -bbox`) and
 matched against the sheet index, so callouts and the cover sheet's drawing
-list become click-throughs. A scanned set has no text layer and simply gets
-no links.
+list become click-throughs. A marker is two things — which view, which sheet —
+and both are read: `3/A-501` in a note, a bubble with 3 stacked over A-501, or
+an interior-elevation marker with view numbers around the sheet number
+(`sp_viewer.sheet_links`). A scanned set has no text layer and gets no links.
+
+**A view is found by its title, or not at all.** On the target sheet,
+`sp_viewer.find_view` accepts a view number only where it has what a title
+has: the sheet's own number under it, a SCALE note beside it, or lettering
+larger than the notes. A bare number is a dimension or a keynote. If no title
+qualifies the viewer shows the whole sheet and says so — landing confidently
+on the wrong view would be worse.
 
 **The AI never scales a drawing.** Unlabelled dimensions are reported as not
 shown, with a pointer to the Measure tool. Measuring is a human decision
