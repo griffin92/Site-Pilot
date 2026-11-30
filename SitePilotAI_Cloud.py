@@ -44,7 +44,7 @@ st.set_page_config(page_title="Site Pilot", layout="wide",
 
 _MODULES = ["sp_config", "sp_compat", "sp_firebase", "sp_ai", "sp_projects", "sp_analysis",
             "sp_viewer", "sp_ai_panel", "sp_estimator", "sp_daily", "sp_photos", "sp_punch",
-            "sp_rfi_panel"]
+            "sp_rfi_panel", "sp_notes"]
 _IMPORT_LOCK = sys.__dict__.setdefault("_sitepilot_import_lock", threading.RLock())
 
 
@@ -97,7 +97,7 @@ THEME_CSS = _m["sp_config"].THEME_CSS
 compat, firebase, ai, projects = _m["sp_compat"], _m["sp_firebase"], _m["sp_ai"], _m["sp_projects"]
 analysis, viewer, ai_panel = _m["sp_analysis"], _m["sp_viewer"], _m["sp_ai_panel"]
 estimator, daily, photos = _m["sp_estimator"], _m["sp_daily"], _m["sp_photos"]
-punch, rfi_panel = _m["sp_punch"], _m["sp_rfi_panel"]
+punch, rfi_panel, notes = _m["sp_punch"], _m["sp_rfi_panel"], _m["sp_notes"]
 
 st.markdown(THEME_CSS, unsafe_allow_html=True)
 
@@ -529,7 +529,7 @@ drawing_index = _ensure_index(proj, file_bytes, total_pages)
 with st.sidebar:
     _section("The AI panel", ai_panel.render, proj, file_bytes, drawing_index)
 
-TABS = ["Plan Room", "Daily Report", "Punch List", "Photos", "RFIs", "Estimator"]
+TABS = ["Plan Room", "Daily Report", "Notes", "Punch List", "Photos", "RFIs", "Estimator"]
 
 
 def _main_tabs():
@@ -550,7 +550,7 @@ def _main_tabs():
         return st.tabs(TABS)
 
 
-tab_plans, tab_daily, tab_punch, tab_photos, tab_rfi, tab_est = _main_tabs()
+tab_plans, tab_daily, tab_notes, tab_punch, tab_photos, tab_rfi, tab_est = _main_tabs()
 
 
 def _plan_room():
@@ -569,6 +569,9 @@ with tab_plans:
 
 with tab_daily:
     _section("The daily report", daily.render, proj)
+
+with tab_notes:
+    _section("Notes", notes.render, proj)
 
 with tab_punch:
     _section("The punch list", punch.render, proj, drawing_index)

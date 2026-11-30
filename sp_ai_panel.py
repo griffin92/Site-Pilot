@@ -8,6 +8,7 @@ Every action here follows the same contract:
 Messages go through session state because each action ends in st.rerun(),
 which erases anything written straight to the page.
 """
+import hashlib
 import math
 from datetime import datetime
 
@@ -17,6 +18,7 @@ import streamlit as st
 import sp_ai as ai
 import sp_analysis as analysis
 import sp_compat as compat
+import sp_notes as notes
 import sp_projects as projects
 import sp_qa as qa
 import sp_rfi_panel as rfi_panel
@@ -162,15 +164,41 @@ def render(proj, file_bytes, drawing_index):
                          help="Checks each sheet, then cross-checks sheets against each "
                               "other. Include every trade you want coordinated — a hood "
                               "can only clash with a beam if both sheets are in scope."):
-                findings, warns, report = analysis.clash_audit(file_bytes, scope, label_fn)
+                known, taught = notes.guidance(pid)
+                findings, warns, report = analysis.clash_audit(file_bytes, scope, label_fn, known)
                 if report["ok"] == 0:
                     _set_msgs("scan", [("error", "**Clash audit did not run.** Any earlier "
                                                  "result below is unchanged.")] + _warn(warns))
                 else:
                     payload = {"findings": findings, "sheets": [label_fn(p) for p in scope],
-                               "complete": not report["failed"]}
+                               "complete": not report["failed"], "taught": taught}
                     status = projects.save_artifact(pid, "audit", payload, f"{len(scope)} sheets")
                     st.session_state.last_audit = payload
+                    _set_msgs("scan", _warn(warns) + _saved(status))
+                st.rerun()
+
+            if st.button("Watch List", key="run_watch", type="primary",
+                         help="Reads the same sheets for what gets missed rather than what "
+                              "conflicts: requirements buried in the notes, things to order "
+                              "early, by-owner items, work that has to be in before it is "
+                              "covered, inspections, and anything that isn't standard."):
+                known, taught = notes.guidance(pid)
+                items, warns, report = analysis.watch_list(file_bytes, scope, label_fn, known)
+                if report["ok"] == 0:
+                    _set_msgs("scan", [("error", "**Watch list did not run.** Any earlier "
+                                                 "result below is unchanged.")] + _warn(warns))
+                else:
+                    # Check each quote against the sheet's own text now, once,
+                    # so the list can say which ones it can point at.
+                    for it in items:
+                        ev = viewer.locate_evidence(
+                            file_bytes, [{"sheet": it.get("sheet", ""),
+                                          "quote": it.get("quote", "")}], drawing_index)
+                        it["at"] = ev[0] if ev else None
+                    payload = {"items": items, "sheets": [label_fn(p) for p in scope],
+                               "complete": not report["failed"], "taught": taught}
+                    status = projects.save_artifact(pid, "watch", payload, f"{len(scope)} sheets")
+                    st.session_state.last_watch = payload
                     _set_msgs("scan", _warn(warns) + _saved(status))
                 st.rerun()
 
@@ -192,43 +220,95 @@ def render(proj, file_bytes, drawing_index):
         # ---- Audit results ----
         audit = _payload(pid, "audit", "last_audit", "findings")
         if audit is not None:
-            findings = audit["findings"]
+            findings, gone = notes.split(pid, "clash", audit["findings"], "issue")
             covered = _coverage(audit)
-            if not findings:
+            if not findings and not gone:
                 (st.success if audit.get("complete", True) else st.warning)(
                     f"Audit {'complete' if audit.get('complete', True) else 'partly ran'} — "
                     f"no qualifying issues found{covered}.")
             else:
                 sev_counts = {}
                 for f in findings:
-                    s = str(f.get("severity", "—"))
-                    sev_counts[s] = sev_counts.get(s, 0) + 1
+                    sv = str(f.get("severity", "—"))
+                    sev_counts[sv] = sev_counts.get(sv, 0) + 1
                 summary = " · ".join(f"{v} {k}" for k, v in sev_counts.items())
-                with st.expander(f"Audit — {len(findings)} findings ({summary})", expanded=False):
-                    if covered:
-                        st.caption(f"Run{covered}"
-                                   + ("" if audit.get("complete", True) else " — INCOMPLETE"))
-                    for n, f in enumerate(findings):
+                with _box(f"Audit — {len(findings)} findings" + (f" ({summary})" if summary else ""),
+                          "audit_box"):
+                    _run_caption(audit, covered)
+                    for f in findings:
+                        text = str(f.get("issue", "")).strip()
+                        k = _fid(text)
                         sev = str(f.get("severity", "")).lower()
                         mark = {"critical": "▲", "high": "▲", "medium": "■"}.get(sev, "·")
                         cross = " · between sheets" if f.get("cross_sheet") else ""
                         st.markdown(f"**{mark} {f.get('severity', '')} · "
                                     f"{f.get('category', '')}{cross}**")
-                        st.markdown(str(f.get("issue", "")))
+                        st.markdown(text)
                         st.caption(f"{f.get('sheets', '')} — {f.get('impact', '')}")
-                        # The finding is already an RFI's question, references
-                        # and impact; one click drafts it for review.
-                        done = rfi_panel.rfi_for_issue(pid, str(f.get("issue", "")).strip())
-                        if done:
-                            st.caption(f"✓ RFI #{done.get('number')} issued "
-                                       f"{done.get('date', '')} · {done.get('status') or 'Open'}")
-                        elif st.button("Draft RFI", key=f"clash_rfi_{n}",
-                                       help="Drafts an RFI from this finding and opens it "
-                                            "for review. Nothing is issued until you say so."):
-                            with st.spinner("Drafting RFI..."):
-                                rfi_panel.start_from_finding(proj, f, drawing_index)
-                            st.rerun()
+                        c1, c2, c3 = st.columns(_ACTIONS, gap="small", vertical_alignment="center")
+                        with c1:
+                            # The finding is already an RFI's question, references
+                            # and impact; one click drafts it for review.
+                            done = rfi_panel.rfi_for_issue(pid, text)
+                            if done:
+                                st.caption(f"✓ RFI #{done.get('number')} · "
+                                           f"{done.get('status') or 'Open'}")
+                            elif st.button("Draft RFI", key=f"clash_rfi_{k}", **compat.stretch(),
+                                           help="Drafts an RFI from this finding and opens it "
+                                                "for review. Nothing is issued until you say so."):
+                                with st.spinner("Drafting RFI..."):
+                                    rfi_panel.start_from_finding(proj, f, drawing_index)
+                                st.rerun()
+                        with c2:
+                            _note_button(pid, text, "Clash audit", f.get("sheets", ""), k)
+                        with c3:
+                            _dismiss_button(pid, "clash", f, k)
                         st.divider()
+                    _dismissed(pid, "clash", gone, "issue")
+
+        # ---- Watch list ----
+        watch = _payload(pid, "watch", "last_watch", "items")
+        if watch is not None:
+            items, gone = notes.split(pid, "watch", watch["items"], "item")
+            covered = _coverage(watch)
+            if not items and not gone:
+                (st.success if watch.get("complete", True) else st.warning)(
+                    f"Watch list {'ran' if watch.get('complete', True) else 'partly ran'}"
+                    f"{covered} — nothing stood out as easy to miss.")
+            else:
+                with _box(f"Watch list — {len(items)} items", "watch_box"):
+                    _run_caption(watch, covered)
+                    for it in items:
+                        text = str(it.get("item", "")).strip()
+                        k = _fid("w" + text)
+                        mark = "▲" if it.get("priority") == "High" else "■"
+                        st.markdown(f"**{mark} {it.get('category', '')}**")
+                        st.markdown(text)
+                        when = str(it.get("by_when", "")).strip()
+                        st.caption(f"{it.get('sheet', '')} — {it.get('why', '')}"
+                                   + (f" **Deal with it {when}.**" if when else ""))
+                        at = it.get("at") or {}
+                        if at.get("found"):
+                            c1, c2, c3 = st.columns(_ACTIONS, gap="small", vertical_alignment="center")
+                            if c1.button("◎ Show", key=f"watch_show_{k}", **compat.stretch(),
+                                         help=f"Show “{at.get('quote', '')}” on {at.get('label', '')}"):
+                                viewer.show_evidence(at)
+                                st.rerun()
+                        else:
+                            quote = str(it.get("quote", "")).strip()
+                            if quote:
+                                st.caption(f"⚠ “{quote[:60]}” — not found in the sheet's text, "
+                                           f"so it can't be pointed at. Check it by eye.")
+                            _, c2, c3 = st.columns(_ACTIONS, gap="small", vertical_alignment="center")
+                        with c2:
+                            _note_button(pid, text + (f" — {when}" if when else ""),
+                                         "Watch list", it.get("sheet", ""), k, origin=text)
+                        with c3:
+                            _dismiss_button(pid, "watch", it, k)
+                        st.divider()
+                    _dismissed(pid, "watch", gone, "item")
+
+        _lessons_box(pid)
 
         # ---- Takeoff results ----
         takeoff = _payload(pid, "takeoff", "last_takeoff", "items")
@@ -317,6 +397,119 @@ def _evidence(turn, n):
         else:
             st.caption(f"⚠ “{e['quote'][:40]}” — not found in {number}'s text. "
                        f"Check this part of the answer by eye.")
+
+
+_ACTIONS = [1.3, 0.8, 1.3]     # Draft RFI / Note / Dismiss, three across a 300px panel
+
+
+def _fid(text):
+    """A widget key that follows the finding, not its place in the list --
+    so dismissing one doesn't hand its half-typed reason to the next."""
+    return hashlib.md5(notes.key(text).encode("utf-8")).hexdigest()[:10]
+
+
+def _box(label, key):
+    """An expander that stays open while its label changes (the count in the
+    label drops each time a finding is dismissed)."""
+    try:
+        return st.expander(label, expanded=False, key=key)
+    except TypeError:                       # older Streamlit: no key
+        return st.expander(label, expanded=False)
+
+
+def _run_caption(payload, covered):
+    bits = []
+    if covered:
+        bits.append(f"Run{covered}" + ("" if payload.get("complete", True) else " — INCOMPLETE"))
+    taught = int(payload.get("taught") or 0)
+    if taught:
+        bits.append(f"told {taught} thing{'s' if taught != 1 else ''} you've corrected before")
+    if bits:
+        st.caption(" · ".join(bits))
+
+
+def _note_button(pid, text, source, sheet, k, origin=None):
+    if notes.has_origin(pid, origin or text):
+        st.caption("✓ Noted")
+    elif st.button("Note", key=f"mk_note_{k}", **compat.stretch(),
+                   help="Put this on the job's Notes tab, where you can give it a due date "
+                        "and tick it off."):
+        _, status = notes.add(pid, text, source=source, sheet=sheet, origin=origin or text)
+        _set_msgs("scan", _saved(status))
+        st.rerun()
+
+
+def _dismiss_button(pid, kind, finding, k):
+    with st.popover("Dismiss", **compat.stretch(),
+                    help="Take this off the list. Say why and later audits are told."):
+        with st.form(f"dis_{k}", border=False):
+            reason = st.text_area(
+                "Why isn't this a problem?", height=110, key=f"dis_why_{k}",
+                placeholder="The water heater goes in the basement on the slab, not on top "
+                            "of the walk-in cooler.",
+                help="Later audits of this job are given your words as a fact, so they "
+                     "stop raising this and anything else that rests on the same mistake. "
+                     "Leave it empty and the finding is only hidden.")
+            everywhere = st.checkbox(
+                "True on every job, not just this one", key=f"dis_all_{k}",
+                help="Leave off for anything about this building. Turn on for a rule you "
+                     "always work to, and audits on your other projects are told too.")
+            if st.form_submit_button("Dismiss", type="primary"):
+                status = notes.dismiss(pid, kind, finding, reason, everywhere)
+                _set_msgs("scan", _saved(status))
+                st.rerun()
+
+
+def _dismissed(pid, kind, gone, field):
+    """Dismissed findings stay one click away: a wrong dismissal would
+    otherwise hide a real problem for good."""
+    if not gone:
+        return
+    if not st.toggle(f"Show {len(gone)} dismissed", key=f"show_gone_{kind}"):
+        return
+    for f, lesson in gone:
+        st.markdown(f"~~{str(f.get(field, ''))[:220]}~~")
+        reason = str(lesson.get("reason", "")).strip()
+        st.caption((f"You said: “{reason}”" if reason else "No reason given — hidden only.")
+                   + (" · applies to every job" if lesson.get("everywhere") else ""))
+        if st.button("Restore", key=f"restore_{lesson.get('id') or lesson.get('_id')}",
+                     help="Put this back on the list and stop telling audits the reason."):
+            if not notes.restore(pid, lesson):
+                _set_msgs("scan", [("warning", "Restored here, but it could not be removed "
+                                               "from the cloud and may be dismissed again "
+                                               "next session.")])
+            st.rerun()
+
+
+def _lessons_box(pid):
+    """Everything the audits are being told, in one place.
+
+    A new audit that heeds a correction no longer lists the finding it came
+    from -- so without this the correction would be invisible, and a wrong
+    one could never be found and taken back.
+    """
+    rows = notes.lessons(pid)
+    if not rows:
+        return
+    with _box(f"What you've taught the audits — {len(rows)}", "lessons_box"):
+        st.caption("Each audit of this job is given these before it starts. Forget one "
+                   "and its finding can come back.")
+        for l in rows:
+            reason = str(l.get("reason", "")).strip()
+            st.markdown(f"“{reason}”" if reason else "*Dismissed without a reason — "
+                                                     "audits are only told not to repeat it.*")
+            where = "every job" if l.get("everywhere") else "this job"
+            other = " · taught on another project" if l.get("project_id") != pid else ""
+            st.caption(f"About: {str(l.get('issue', ''))[:150]} · {str(l.get('created', ''))[:10]}"
+                       f" · applies to {where}{other}")
+            if st.button("Forget", key=f"forget_{l.get('id') or l.get('_id')}",
+                         help="Stop telling audits this, and put the finding back on the "
+                              "list if it is in the current results."):
+                if not notes.restore(pid, l):
+                    _set_msgs("scan", [("warning", "Forgotten here, but it could not be removed "
+                                                   "from the cloud and may be back next session.")])
+                st.rerun()
+            st.divider()
 
 
 def _payload(pid, kind, session_key, list_key):

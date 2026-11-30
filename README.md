@@ -36,7 +36,7 @@ The entry point calls into flat `sp_*` modules.
 | `sp_firebase.py` | Firestore/Storage, degrades to session-only if absent |
 | `sp_projects.py` | Project directory, drawing-set identity, artifacts, per-session read cache |
 | `sp_prompts.py` | Every system prompt, in one place |
-| `sp_analysis.py` | Sheet indexer, two-pass clash audit, takeoff, scale reader |
+| `sp_analysis.py` | Sheet indexer, two-pass clash audit, watch list, takeoff, scale reader |
 | `sp_qa.py` | Ask-the-drawings, with smart sheet routing |
 | `sp_schedule.py` | Timeline, holiday calendars, dependency-order date math, Gantt fill |
 | `sp_estimate.py` | Cost math and xlsx export |
@@ -47,6 +47,7 @@ The entry point calls into flat `sp_*` modules.
 | `sp_ai_panel.py` | AI sidebar: Ask / Scan / Plan tabs |
 | `sp_daily.py` | Daily report: weather lookup, manpower, wording tidy, PDF, log |
 | `sp_punch.py` | Punch list: items, pins on sheets, status, PDF by trade |
+| `sp_notes.py` | Job notes with due dates; dismissed audit findings and the reasons, fed back to later audits |
 | `sp_estimator.py`, `sp_photos.py`, `sp_rfi_panel.py` | Their respective screens |
 | `sp_compat.py` | Streamlit version shim (`width="stretch"` vs `use_container_width`) |
 | `gantt_template.xlsx` | Vertex42 Gantt template, extended to 150 task rows |
@@ -126,6 +127,30 @@ something is never decides where the box goes -- the PDF's own text does.
 **A clash finding is already an RFI's question, references and impact,** so
 one click drafts it (`sp_rfi_panel.start_from_finding`). It opens in review;
 nothing is numbered until issued, and the finding then shows its RFI number.
+
+**The audits are told what the superintendent already knows; nothing is
+retrained.** Dismissing a finding with a reason stores the reason
+(`sp_notes.dismiss`), and `sp_notes.guidance` hands every stored reason to
+each later audit as a fact about the job -- to BOTH passes of the clash
+audit, since a wrong assumption can produce a finding on one sheet or a
+"conflict" between two. Three things keep that honest. A dismissed finding is
+hidden by matching its own words, so it stays hidden across reloads without
+trusting the model. Everything being told to the audits is listed in one
+place with a Forget button, because an audit that heeds a correction no
+longer shows the finding it came from, and a wrong correction would
+otherwise be invisible and permanent. And a dismissal with no reason is only
+a "don't repeat this" -- the model learns what to drop, not why.
+
+**The watch list is a different question from the clash audit, so it is a
+different pass.** Clashes are between sheets; an overlooked requirement is
+printed in one place. Every item must quote the printed words it rests on,
+and the quote is checked against the PDF's text exactly as Q&A evidence is:
+found, it jumps to the spot; not found, the item says so.
+
+**A note is a thing with a moment after which it is too late.** Notes carry
+an optional due date, are ticked off rather than deleted, and list soonest
+due first with overdue ones flagged. A finding from either audit can be sent
+to notes and then shows that it has been.
 
 **A spoken daily note is filed, not interpreted.** `sp_daily.from_recording`
 sends the audio with instructions to file only what was said and write

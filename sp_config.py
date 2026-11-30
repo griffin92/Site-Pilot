@@ -85,6 +85,8 @@ COL_PHOTOS = "photos"
 COL_MARKUPS = "markups"       # per-sheet scale + measurements
 COL_DAILY = "daily_reports"   # one per project per day
 COL_PUNCH = "punch"           # punch items, pinned to sheets
+COL_NOTES = "notes"           # job notes, with optional due dates
+COL_LESSONS = "lessons"       # dismissed audit findings and the reasons given
 
 # ---- Design system ----
 # Jobsite/blueprint vernacular rather than generic SaaS: structural navy,
@@ -170,6 +172,17 @@ section[data-testid="stSidebar"] small,
 section[data-testid="stSidebar"] div[data-testid="stMarkdownContainer"],
 section[data-testid="stSidebar"] div[data-testid="stCaptionContainer"] { color: #E8ECF1; }
 section[data-testid="stSidebar"] hr { border-color: rgba(255,255,255,0.1); }
+/* A row of actions under a finding (Draft RFI / Note / Dismiss) has to fit
+   three across a panel that is 300px wide by default. */
+section[data-testid="stSidebar"] [data-testid="stHorizontalBlock"] { gap: 6px; }
+section[data-testid="stSidebar"] [data-testid="stHorizontalBlock"] button {
+    font-size: 0.64em; letter-spacing: 0; padding: 0 5px; min-height: 2.7em; min-width: 0; gap: 2px;
+}
+section[data-testid="stSidebar"] [data-testid="stHorizontalBlock"] button p { font-size: inherit; }
+section[data-testid="stSidebar"] [data-testid="stHorizontalBlock"] button svg { width: 12px; height: 12px; flex: none; }
+section[data-testid="stSidebar"] [data-testid="stHorizontalBlock"] [data-testid="stCaptionContainer"] p {
+    font-size: 0.86em; line-height: 1.3; margin: 0;
+}
 
 /* File uploader: own both surfaces */
 section[data-testid="stSidebar"] [data-testid="stFileUploaderDropzone"] {

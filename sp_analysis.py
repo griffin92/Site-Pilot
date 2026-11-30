@@ -83,7 +83,7 @@ sheets. Do not repeat the issues already listed. If the facts reveal no
 cross-sheet conflict, return []."""
 
 
-def clash_audit(file_bytes, pages, label_fn=None):
+def clash_audit(file_bytes, pages, label_fn=None, known=""):
     """Returns (findings, warnings, report). findings: list of dicts.
 
     TWO PASSES, because the expensive clashes are BETWEEN sheets -- the hood
@@ -93,10 +93,14 @@ def clash_audit(file_bytes, pages, label_fn=None):
       1. Read every sheet at full detail. Report what's wrong on its face,
          and write down the facts another trade would need to check.
       2. One text-only call cross-checks all the facts against each other.
+
+    `known` is what the superintendent has already corrected (sp_notes.guidance).
+    It goes to BOTH passes: a wrong assumption can produce a finding on one
+    sheet or a "conflict" between two.
     """
     user = ("Audit the attached drawing sheets. Apply the Frankenstein Rule and the other "
             "five critical failure points. Report only major, expensive, schedule-killing "
-            "issues.\n\n" + CLASH_SCHEMA)
+            "issues.\n\n" + CLASH_SCHEMA + known)
 
     records, report = ai.scan(
         file_bytes, pages, prompts.CLASH, user, label_fn=label_fn,
@@ -111,11 +115,11 @@ def clash_audit(file_bytes, pages, label_fn=None):
     sheets_with_facts = {str(f.get("sheet", "")) for f in facts}
     if len(sheets_with_facts) > 1:
         fact_text = "\n".join(f"[{f.get('sheet', '?')}] {f['fact']}" for f in facts)[:160000]
-        known = "\n".join(f"- {i['issue']} ({i.get('sheets', '')})" for i in issues) or "- none"
+        found = "\n".join(f"- {i['issue']} ({i.get('sheets', '')})" for i in issues) or "- none"
         cross, err = ai.generate_json(
             [f"COORDINATION FACTS, extracted sheet by sheet from one drawing set:\n\n"
-             f"{fact_text}\n\nISSUES ALREADY FOUND WITHIN SINGLE SHEETS:\n{known}\n\n"
-             + CROSS_SCHEMA],
+             f"{fact_text}\n\nISSUES ALREADY FOUND WITHIN SINGLE SHEETS:\n{found}\n\n"
+             + CROSS_SCHEMA + known],
             prompts.CLASH, temperature=0.1, default=None, with_error=True)
         rows = ai.unwrap_list(cross)
         if err is not None or rows is None:
@@ -135,6 +139,48 @@ def clash_audit(file_bytes, pages, label_fn=None):
     findings.sort(key=lambda r: SEVERITY_RANK.get(str(r.get("severity", "")).lower(), 9))
     report["facts"] = len(facts)
     return findings, warnings, report
+
+
+# --------------------------------------------------------------- watch list
+
+WATCH_CATEGORIES = ["Buried in the notes", "Order early", "By owner / by others",
+                    "Before it gets covered", "Inspection / approval", "Not standard"]
+
+WATCH_SCHEMA = """Return ONLY a JSON array. Each element has exactly:
+- "item": what must not be missed, written as an instruction a foreman could act on (string)
+- "category": one of "Buried in the notes", "Order early", "By owner / by others", "Before it gets covered", "Inspection / approval", "Not standard"
+- "priority": "High" or "Medium"
+- "sheet": the sheet name it is printed on (string)
+- "quote": the exact words printed on the sheet that this rests on, copied character for character, 3 to 12 words (string)
+- "why": what goes wrong, and roughly what it costs, if it is missed (string)
+- "by_when": the point in the job by which it has to be dealt with, e.g. "before the slab pour", "when doors are ordered" (string)
+
+If a sheet has nothing that qualifies, contribute nothing for it."""
+
+
+def watch_list(file_bytes, pages, label_fn=None, known=""):
+    """Returns (items, warnings, report): the things on these sheets that are
+    easy to read past and expensive to find late.
+
+    One pass, sheet by sheet -- unlike a clash, an overlooked requirement is
+    printed in one place. Each item carries the printed words it rests on, so
+    the caller can check them against the PDF's own text and jump to the spot.
+    """
+    user = ("Read the attached drawing sheets and list what is most likely to be "
+            "overlooked.\n\n" + WATCH_SCHEMA + known)
+    records, report = ai.scan(
+        file_bytes, pages, prompts.WATCH, user, label_fn=label_fn,
+        progress_label="Reading for what gets missed",
+    )
+    items = [r for r in records if str(r.get("item", "")).strip()]
+    for r in items:
+        if r.get("category") not in WATCH_CATEGORIES:
+            r["category"] = "Not standard"
+        r["priority"] = "High" if str(r.get("priority", "")).strip().lower() == "high" else "Medium"
+    items = _dedupe(items, ["item"])
+    items.sort(key=lambda r: (r["priority"] != "High",
+                              WATCH_CATEGORIES.index(r["category"])))
+    return items, ai.report_messages(report), report
 
 
 # ------------------------------------------------------------------ takeoff
