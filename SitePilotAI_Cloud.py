@@ -44,7 +44,7 @@ st.set_page_config(page_title="Site Pilot", layout="wide",
 
 _MODULES = ["sp_config", "sp_compat", "sp_firebase", "sp_ai", "sp_projects", "sp_analysis",
             "sp_viewer", "sp_ai_panel", "sp_estimator", "sp_daily", "sp_photos", "sp_punch",
-            "sp_rfi_panel", "sp_notes"]
+            "sp_rfi_panel", "sp_notes", "sp_blocking"]
 _IMPORT_LOCK = sys.__dict__.setdefault("_sitepilot_import_lock", threading.RLock())
 
 
@@ -98,6 +98,7 @@ compat, firebase, ai, projects = _m["sp_compat"], _m["sp_firebase"], _m["sp_ai"]
 analysis, viewer, ai_panel = _m["sp_analysis"], _m["sp_viewer"], _m["sp_ai_panel"]
 estimator, daily, photos = _m["sp_estimator"], _m["sp_daily"], _m["sp_photos"]
 punch, rfi_panel, notes = _m["sp_punch"], _m["sp_rfi_panel"], _m["sp_notes"]
+blocking = _m["sp_blocking"]
 
 st.markdown(THEME_CSS, unsafe_allow_html=True)
 
@@ -529,7 +530,7 @@ drawing_index = _ensure_index(proj, file_bytes, total_pages)
 with st.sidebar:
     _section("The AI panel", ai_panel.render, proj, file_bytes, drawing_index)
 
-TABS = ["Plan Room", "Daily Report", "Notes", "Punch List", "Photos", "RFIs", "Estimator"]
+TABS = ["Plan Room", "Daily Report", "Notes", "Punch List", "Blocking", "Photos", "RFIs", "Estimator"]
 
 
 def _main_tabs():
@@ -550,7 +551,8 @@ def _main_tabs():
         return st.tabs(TABS)
 
 
-tab_plans, tab_daily, tab_notes, tab_punch, tab_photos, tab_rfi, tab_est = _main_tabs()
+(tab_plans, tab_daily, tab_notes, tab_punch, tab_block, tab_photos, tab_rfi,
+ tab_est) = _main_tabs()
 
 
 def _plan_room():
@@ -558,7 +560,8 @@ def _plan_room():
     if active:
         viewer.render(proj, file_bytes, active,
                       drawing_index.get(str(active), f"Page {active}"), drawing_index,
-                      pins=punch.pins_for(proj["id"], proj.get("pdf_sig", ""), active))
+                      pins=punch.pins_for(proj["id"], proj.get("pdf_sig", ""), active),
+                      marks=blocking.marks_for(proj["id"], proj.get("pdf_sig", ""), active))
         viewer.measurement_log(proj, drawing_index, active)
         with st.expander("Sheet thumbnails", expanded=False):
             viewer.thumbnail_rail(file_bytes, drawing_index, active)
@@ -575,6 +578,10 @@ with tab_notes:
 
 with tab_punch:
     _section("The punch list", punch.render, proj, drawing_index)
+
+with tab_block:
+    _section("Blocking", lambda: blocking.render(
+        proj, file_bytes, drawing_index, ai_panel.current_scope(drawing_index)))
 
 with tab_photos:
     _section("Photos", photos.render, proj["id"])

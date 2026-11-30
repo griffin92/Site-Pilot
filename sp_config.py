@@ -87,6 +87,7 @@ COL_DAILY = "daily_reports"   # one per project per day
 COL_PUNCH = "punch"           # punch items, pinned to sheets
 COL_NOTES = "notes"           # job notes, with optional due dates
 COL_LESSONS = "lessons"       # dismissed audit findings and the reasons given
+COL_BLOCKING = "blocking"     # items that need in-wall or overhead backing
 
 # ---- Design system ----
 # Jobsite/blueprint vernacular rather than generic SaaS: structural navy,

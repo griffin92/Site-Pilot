@@ -226,20 +226,14 @@ def _token(text):
     return re.sub(r"^[^\w'\"]+|[^\w'\"]+$", "", t)
 
 
-def find_quote(file_bytes, page_num, quote):
-    """Where a quoted phrase is printed on a sheet: (x, y, w, h, matches) in
-    inches, or None when the sheet's text doesn't contain it.
-
-    This is the check on the AI. An answer that quotes "WIC-1" either has
-    that text on the sheet or it doesn't; when it doesn't, the answer is
-    shown as unverified instead of being trusted.
-    """
+def _quote_hits(file_bytes, page_num, quote, exact_only=False):
+    """(words, [(index, length)]) for a quoted phrase in a sheet's text."""
     want = [t for t in (_token(w) for w in str(quote).split()) if t]
     if not want:
-        return None
+        return [], []
     words = ai.page_text(file_bytes, page_num)
     if not words:
-        return None
+        return [], []
     have = [_token(w[0]) for w in words]
 
     def runs(seq):
@@ -250,21 +244,61 @@ def find_quote(file_bytes, page_num, quote):
         return hits
 
     hits = runs(want)
-    if not hits and len(want) > 4:
+    if not hits and not exact_only and len(want) > 4:
         hits = runs(want[:4])                      # the quote ran on past a line break
-    if not hits:
+    if not hits and not exact_only:
         # Fall back to the single most specific token -- a tag or a dimension
         distinct = sorted((t for t in want if any(c.isdigit() for c in t) and len(t) >= 3),
                           key=len, reverse=True)
         if distinct:
             hits = runs([distinct[0]])
-    if not hits:
-        return None
-    i, n = hits[0]
+    return words, hits
+
+
+def _span_box(words, i, n):
     span = words[i:i + n]
     x0, y0 = min(w[1] for w in span), min(w[2] for w in span)
     x1, y1 = max(w[1] + w[3] for w in span), max(w[2] + w[4] for w in span)
-    return round(x0, 3), round(y0, 3), round(x1 - x0, 3), round(y1 - y0, 3), len(hits)
+    return round(x0, 3), round(y0, 3), round(x1 - x0, 3), round(y1 - y0, 3)
+
+
+def find_quote(file_bytes, page_num, quote):
+    """Where a quoted phrase is printed on a sheet: (x, y, w, h, matches) in
+    inches, or None when the sheet's text doesn't contain it.
+
+    This is the check on the AI. An answer that quotes "WIC-1" either has
+    that text on the sheet or it doesn't; when it doesn't, the answer is
+    shown as unverified instead of being trusted.
+    """
+    words, hits = _quote_hits(file_bytes, page_num, quote)
+    if not hits:
+        return None
+    return _span_box(words, *hits[0]) + (len(hits),)
+
+
+def find_all(file_bytes, page_num, quote, limit=40):
+    """Every place a tag is printed on a sheet: [[x, y, w, h], ...] in inches.
+
+    Exact matches only. A tag like GB-1 is drawn once per grab bar, so each
+    occurrence is a place on the wall -- but a loose match would scatter
+    marks over unrelated text, which is worse than no mark.
+    """
+    words, hits = _quote_hits(file_bytes, page_num, quote, exact_only=True)
+    return [list(_span_box(words, i, n)) for i, n in hits[:limit]]
+
+
+def page_for(sheet_name, drawing_index):
+    """The page a sheet name refers to, by full name or by sheet number."""
+    name = str(sheet_name or "").strip()
+    for k, v in drawing_index.items():
+        if str(v).strip().upper() == name.upper():
+            return int(k)
+    want = sheet_number(name)
+    if want:
+        for k, v in drawing_index.items():
+            if sheet_number(v) == want:
+                return int(k)
+    return None
 
 
 def locate_evidence(file_bytes, evidence, drawing_index):
@@ -295,8 +329,9 @@ def locate_evidence(file_bytes, evidence, drawing_index):
     return out
 
 
-def show_evidence(item):
-    """Open the sheet at the quoted text and box it."""
+def show_evidence(item, label=None):
+    """Open the sheet at the quoted text and box it. `label` is what the box
+    is captioned with (default: "FROM THE ANSWER")."""
     cur = st.session_state.get("active_sheet")
     if cur and cur != item["page"]:
         trail = st.session_state.setdefault("sheet_trail", [])
@@ -307,7 +342,7 @@ def show_evidence(item):
         "page": int(item["page"]), "view": "", "missing": False, "id": int(time.time() * 1000),
         "x": item["x"] + item["w"] / 2, "y": item["y"] + item["h"] / 2,
         "box": [item["x"], item["y"], item["w"], item["h"]], "span": 9.0, "center": True,
-        "note": item["quote"]}
+        "note": item["quote"], "tag": label or ""}
     st.session_state._clear_disc = True
     st.session_state._goto_tab = "Plan Room"
 
@@ -523,7 +558,7 @@ def sheet_links(file_bytes, page_num, drawing_index):
                         file_bytes, drawing_index, numbers)
 
 
-def render(proj, file_bytes, page_num, sheet_label, drawing_index=None, pins=None,
+def render(proj, file_bytes, page_num, sheet_label, drawing_index=None, pins=None, marks=None,
            height=760):
     """Draw the viewer for one sheet and persist whatever it sends back."""
     pid, sig = proj["id"], proj.get("pdf_sig", "")
@@ -565,7 +600,7 @@ def render(proj, file_bytes, page_num, sheet_label, drawing_index=None, pins=Non
         scales_found=(found or {}).get("scales"), scales_note=(found or {}).get("note", ""),
         scales_for=sheet_key if found else None,
         links=links,
-        focus=focus, ref=ref_args, pins=pins or [],
+        focus=focus, ref=ref_args, pins=pins or [], marks=marks or [],
         chrome=st.session_state.get("_viewer_chrome", 262),
         key="plan_viewer", default=None,
     )

@@ -48,6 +48,7 @@ The entry point calls into flat `sp_*` modules.
 | `sp_daily.py` | Daily report: weather lookup, manpower, wording tidy, PDF, log |
 | `sp_punch.py` | Punch list: items, pins on sheets, status, PDF by trade |
 | `sp_notes.py` | Job notes with due dates; dismissed audit findings and the reasons, fed back to later audits |
+| `sp_blocking.py` | Blocking: items that need backing, typical heights table, marks on sheets, install tracking, schedule PDF |
 | `sp_estimator.py`, `sp_photos.py`, `sp_rfi_panel.py` | Their respective screens |
 | `sp_compat.py` | Streamlit version shim (`width="stretch"` vs `use_container_width`) |
 | `gantt_template.xlsx` | Vertex42 Gantt template, extended to 150 task rows |
@@ -146,6 +147,27 @@ different pass.** Clashes are between sheets; an overlooked requirement is
 printed in one place. Every item must quote the printed words it rests on,
 and the quote is checked against the PDF's text exactly as Q&A evidence is:
 found, it jumps to the spot; not found, the item says so.
+
+**Blocking is found by what hangs on the wall, not by the word.** Blocking is
+rarely drawn, so `sp_analysis.blocking_scan` lists every item that fastens to
+a stud wall or hangs from a ceiling; each is a blocking item whether or not
+the drawings say so, and "not called out" is counted separately because those
+are the ones that get missed. Three sources are kept apart. What the drawings
+say (the item, its room, its tag, and a height ONLY if printed) is the AI's
+part. What is typical (usual heights, kind of backing) is a table in
+`sp_blocking.KINDS`, not the AI, so it says the same thing every time and is
+always labeled typical. Where it is comes from the PDF's own text: every
+exact occurrence of the item's tag on its sheet becomes a mark
+(`sp_viewer.find_all`); a tag printed 30+ times is treated as not a tag, and
+an item whose tag isn't found is listed without a mark rather than marked in
+the wrong place. A re-scan adds to the list and never resets a status.
+
+**An editable table's key must change when the rows under it change.**
+`st.data_editor` remembers edits by row position. Keep its key across a
+filter change and the last edit lands on whichever item now sits in that row.
+And when comparing the table to what is stored, tidy both sides the same way
+first, or a stray space reads as an edit on every run and the page saves and
+reloads itself forever.
 
 **A note is a thing with a moment after which it is too late.** Notes carry
 an optional due date, are ticked off rather than deleted, and list soonest

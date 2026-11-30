@@ -183,6 +183,52 @@ def watch_list(file_bytes, pages, label_fn=None, known=""):
     return items, ai.report_messages(report), report
 
 
+# ----------------------------------------------------------------- blocking
+
+BLOCKING_KINDS = ["grab_bar", "toilet_accessory", "mirror", "changing_station", "wall_hung_fixture",
+                  "toilet_partition", "upper_cabinet", "base_cabinet", "shelf", "banquette",
+                  "wall_panel", "display", "kitchen_shelf", "hand_sink", "wall_equipment",
+                  "handrail", "door_hardware", "fire_extinguisher", "ceiling_hung", "other"]
+
+BLOCKING_SCHEMA = """Return ONLY a JSON array. Each element has exactly:
+- "item": what it is, with its tag or mark if it has one, e.g. "Grab bar GB-2, 42 in., side wall" (string)
+- "kind": one of """ + ", ".join(f'"{k}"' for k in BLOCKING_KINDS) + """
+- "room": the room name and number it is in, as printed, or "" if the sheet does not say (string)
+- "sheet": the sheet name it is drawn on (string)
+- "tag": the shortest text printed on the sheet AT the item that identifies it -- its tag, keynote or label -- copied character for character, 1 to 5 words (string)
+- "called_out": true only if the drawings call for blocking, backing or reinforcement for this item (boolean)
+- "height": the mounting height exactly as printed, e.g. "34\" AFF TO TOP OF BAR", or "" if no height is printed (string)
+- "note": one sentence on what the drawing shows that the framer needs to know (string)
+
+If a sheet shows nothing that needs backing, contribute nothing for it."""
+
+
+def blocking_scan(file_bytes, pages, label_fn=None):
+    """Returns (items, warnings, report): everything on these sheets that
+    fastens to a stud wall or hangs from a ceiling.
+
+    The model names the item, its kind, and the tag printed beside it. It is
+    asked for a height only if one is printed. Everything else a framer
+    needs -- typical heights, what kind of backing -- comes from a table in
+    Python (sp_blocking.KINDS), where it can be read and corrected, and
+    where each occurrence of the tag is found in the PDF's own text.
+    """
+    user = ("List every item on the attached sheets that will need in-wall blocking or "
+            "overhead backing.\n\n" + BLOCKING_SCHEMA)
+    records, report = ai.scan(
+        file_bytes, pages, prompts.BLOCKING, user, label_fn=label_fn,
+        progress_label="Finding what needs backing",
+    )
+    items = [r for r in records if str(r.get("item", "")).strip()]
+    for r in items:
+        if r.get("kind") not in BLOCKING_KINDS:
+            r["kind"] = "other"
+        r["called_out"] = r.get("called_out") is True
+        for f in ("room", "sheet", "tag", "height", "note"):
+            r[f] = str(r.get(f) or "").strip()
+    return _dedupe(items, ["item", "room", "sheet"]), ai.report_messages(report), report
+
+
 # ------------------------------------------------------------------ takeoff
 
 TAKEOFF_SCHEMA = """Return ONLY a JSON array. Each element must have exactly these fields:

@@ -297,6 +297,23 @@
   var hoverLink = null;         // sheet reference under the cursor
   var snapKind = "";            // "corner" | "line" | "point" | ""
   var hoverPin = null;          // punch pin under the cursor
+  var hoverMark = null;         // blocking mark under the cursor
+  // Blocking marks: a dashed box wherever an item's tag is printed.
+  var MARK_COLORS = { Needed: "#F08C00", Installed: "#1C7ED6", Checked: "#2F9E44" };
+  function markRect(m) {
+    var a = toScreen([m.x, m.y]), b = toScreen([m.x + m.w, m.y + m.h]), pad = 5;
+    var w = b[0] - a[0] + 2 * pad, h = b[1] - a[1] + 2 * pad, cx = (a[0] + b[0]) / 2, cy = (a[1] + b[1]) / 2;
+    w = Math.max(w, 22); h = Math.max(h, 16);       // still findable with the sheet fitted to the window
+    return [cx - w / 2, cy - h / 2, w, h];
+  }
+  function markAt(sx, sy) {
+    if (!A || !A.marks) return null;
+    for (var i = A.marks.length - 1; i >= 0; i--) {
+      var r = markRect(A.marks[i]);
+      if (sx >= r[0] - 3 && sx <= r[0] + r[2] + 3 && sy >= r[1] - 16 && sy <= r[1] + r[3] + 3) return A.marks[i];
+    }
+    return null;
+  }
   var PIN_COLORS = { "Open": "#C0392B", "Ready for review": "#D68910", "Closed": "#1F7A4D" };
   var splitOn = false;          // references open alongside instead of navigating
   var refOpen = false, refId = null, RV = { s: 1, x: 0, y: 0 }, refNat = [0, 0], refPpi = 150, refFocus = null;
@@ -557,7 +574,7 @@
       ctx.fillStyle = "rgba(232,89,12,.16)"; ctx.fillRect(mx, my, mw, mh);
       ctx.lineWidth = 5; ctx.strokeStyle = "rgba(255,255,255,.9)"; ctx.strokeRect(mx, my, mw, mh);
       ctx.lineWidth = 2.5; ctx.strokeStyle = "#E8590C"; ctx.strokeRect(mx, my, mw, mh);
-      tag("FROM THE ANSWER", mx + mw / 2, my - 14, "#E8590C");
+      tag(mark.tag || "FROM THE ANSWER", mx + mw / 2, my - 14, "#E8590C");
     }
     if (pulse) {
       var left = pulse.until - Date.now();
@@ -578,7 +595,7 @@
       if (f.missing) hint("Couldn't find view " + f.view + " by its title on this sheet — showing the whole sheet.", true);
       return;
     }
-    mark = f.box ? { box: f.box, note: f.note || "" } : null;
+    mark = f.box ? { box: f.box, note: f.note || "", tag: f.tag || "" } : null;
     V = aim(vw(), vh(), barH(), ppi, natW, f); apply();
     appliedW = wrap.clientWidth; appliedH = wrap.clientHeight;
     pulse = { p: [f.x, f.y], until: Date.now() + 2800 }; draw();
@@ -650,6 +667,24 @@
     for (i = 0; i < S.items.length; i++) if (S.items[i].id !== hot) drawItem(S.items[i], false);
     for (i = 0; i < S.items.length; i++) if (S.items[i].id === hot) drawItem(S.items[i], true);
 
+    if (A && A.marks && A.marks.length) {
+      A.marks.forEach(function (m) {
+        var r = markRect(m), col = MARK_COLORS[m.status] || MARK_COLORS.Needed, on = m === hoverMark;
+        ctx.setLineDash([6, 3]);
+        ctx.lineWidth = 4.5; ctx.strokeStyle = "rgba(255,255,255,.9)"; ctx.strokeRect(r[0], r[1], r[2], r[3]);
+        ctx.lineWidth = on ? 3 : 2; ctx.strokeStyle = col; ctx.strokeRect(r[0], r[1], r[2], r[3]);
+        ctx.setLineDash([]);
+        var lab = "B" + m.n; ctx.font = "600 9px ui-monospace, Menlo, monospace";
+        var lw = ctx.measureText(lab).width + 8;
+        ctx.fillStyle = col; ctx.fillRect(r[0] - 1, r[1] - 13, lw, 13);
+        ctx.fillStyle = "#fff"; ctx.textAlign = "left"; ctx.textBaseline = "middle"; ctx.fillText(lab, r[0] + 3, r[1] - 6);
+      });
+      if (hoverMark) {
+        var hr = markRect(hoverMark);
+        tag("BLOCKING B" + hoverMark.n + "  " + hoverMark.status + " — " + String(hoverMark.text || "").slice(0, 48),
+            hr[0] + hr[2] / 2, hr[1] - 28, MARK_COLORS[hoverMark.status] || MARK_COLORS.Needed);
+      }
+    }
     if (A && A.pins) {
       A.pins.forEach(function (pn) {
         var t = toScreen([pn.x, pn.y]), on = pn === hoverPin, r = on ? 13 : 11, cy = t[1] - 20;
@@ -906,7 +941,7 @@
       b.classList.toggle("on", b.getAttribute("data-tool") === tool);
     });
     wrap.classList.toggle("measuring", tool !== "pan");
-    if (tool !== "pan") { hoverLink = null; hoverPin = null; wrap.classList.remove("link"); }
+    if (tool !== "pan") { hoverLink = null; hoverPin = null; hoverMark = null; wrap.classList.remove("link"); }
     var sb = $("scalebtn");
     if (S.scale) {
       sb.textContent = ""; sb.classList.remove("warn");
@@ -1202,8 +1237,9 @@
     if (tool !== "pan" && !calPts) { cur = snap(l[0], l[1], e.shiftKey, e.altKey); draw(); }
     else if (tool === "pan" && !down) {
       var hpn = pinAt(l[0], l[1]), hl = hpn ? null : linkAt(l[0], l[1]);
-      if (hl !== hoverLink || hpn !== hoverPin) {
-        hoverLink = hl; hoverPin = hpn; wrap.classList.toggle("link", !!(hl || hpn)); draw();
+      var hmk = (hpn || hl) ? null : markAt(l[0], l[1]);
+      if (hl !== hoverLink || hpn !== hoverPin || hmk !== hoverMark) {
+        hoverLink = hl; hoverPin = hpn; hoverMark = hmk; wrap.classList.toggle("link", !!(hl || hpn)); draw();
       }
     }
   });
@@ -1307,6 +1343,7 @@
     A = args;
     // The pin under the cursor is an object from the PREVIOUS render; point at
     // its replacement, or the hover label keeps showing the old status.
+    hoverMark = null;            // the marks are new objects on every render
     if (hoverPin) {
       var hid = hoverPin.id;
       hoverPin = (A.pins || []).filter(function (q) { return q.id === hid; })[0] || null;
