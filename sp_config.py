@@ -89,6 +89,28 @@ COL_NOTES = "notes"           # job notes, with optional due dates
 COL_LESSONS = "lessons"       # dismissed audit findings and the reasons given
 COL_BLOCKING = "blocking"     # items that need in-wall or overhead backing
 
+# ---- progress tracking -------------------------------------------------------
+# What can be tracked on the sheets, and the stages each kind of thing goes
+# through. A marker is tapped from one stage to the next. To track something
+# new (a layer for fire alarm devices, say), add an entry: nothing else in
+# the app needs to change. Colours are the same for every layer on purpose --
+# yellow is always "in but not finished", green is always "done".
+_YELLOW, _BLUE, _GREEN = "#FAB005", "#1C7ED6", "#2F9E44"
+TRACK_LAYERS = [
+    {"id": "elec", "name": "Electrical devices", "unit": "device", "shape": "circle",
+     "stages": [{"name": "Roughed in", "color": _YELLOW}, {"name": "Inspected", "color": _BLUE},
+                {"name": "Trimmed out", "color": _GREEN}]},
+    {"id": "plumb", "name": "Plumbing fixtures", "unit": "fixture", "shape": "square",
+     "stages": [{"name": "Roughed in", "color": _YELLOW}, {"name": "Inspected", "color": _BLUE},
+                {"name": "Set and trimmed", "color": _GREEN}]},
+    {"id": "equip", "name": "Equipment (water heater, mechanical units)", "unit": "unit",
+     "shape": "square",
+     "stages": [{"name": "Set in place", "color": _YELLOW}, {"name": "Connected", "color": _BLUE},
+                {"name": "Started up", "color": _GREEN}]},
+]
+MATCH_DPI = 130              # resolution look-alike symbols are searched at (100 confused a
+                             # one-bar symbol with a two-bar one; 130 told them apart)
+
 # ---- Design system ----
 # Jobsite/blueprint vernacular rather than generic SaaS: structural navy,
 # steel gray-blue, safety orange. Drawing surface stays neutral so sheets

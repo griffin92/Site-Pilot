@@ -94,6 +94,15 @@
   #pct { position: absolute; bottom: 12px; left: 12px; background: var(--navy2); color: var(--ink); font: 600 10px var(--mono);
          padding: 6px 10px; border-radius: 3px; pointer-events: none; z-index: 4; }
   #zoom { position: absolute; bottom: 12px; right: 12px; display: flex; gap: 5px; z-index: 4; }
+  /* Progress tracking: a palette that floats over the sheet while the tool is on */
+  #trackbar { position: absolute; top: 10px; left: 10px; z-index: 5; display: none; flex-wrap: wrap; gap: 5px; align-items: center;
+              max-width: calc(100% - 20px); background: var(--navy2); border: 1px solid var(--line); border-radius: 6px; padding: 6px 7px;
+              box-shadow: 0 4px 14px rgba(0,0,0,.35); font: 500 11px ui-sans-serif, system-ui, sans-serif; color: var(--ink); }
+  #trackbar select { background: var(--navy); color: var(--ink); border: 1px solid rgba(255,255,255,.24); border-radius: 4px; padding: 5px 6px; font: inherit; }
+  #trackbar button { background: rgba(255,255,255,.06); color: var(--ink); border: 1px solid rgba(255,255,255,.24); border-radius: 4px; padding: 5px 9px; font: inherit; cursor: pointer; }
+  #trackbar button.on { background: var(--accent, #E8590C); border-color: var(--accent, #E8590C); color: #fff; }
+  #tlegend { display: flex; gap: 8px; flex-wrap: wrap; margin-left: 4px; opacity: .92; }
+  #tlegend i { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 4px; vertical-align: -1px; border: 1px solid rgba(255,255,255,.7); }
   #zoom button { width: 30px; height: 26px; background: var(--navy2); color: #fff; border: none; border-radius: 3px;
                  font: 600 13px var(--mono); cursor: pointer; }
   #zoom button.w { width: auto; padding: 0 11px; font-size: 9px; letter-spacing: .05em; }
@@ -144,6 +153,7 @@
     <button class="t" data-tool="area" title="Area: click the corners (A)"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 3h9l3 5-2 6H3z"/></svg><span class="lbl">Area</span></button>
     <button class="t" data-tool="count" title="Count: click each item (C)"><svg viewBox="0 0 16 16" fill="currentColor"><circle cx="4" cy="4" r="2"/><circle cx="12" cy="5" r="2"/><circle cx="7" cy="12" r="2"/></svg><span class="lbl">Count</span></button>
     <button class="t" data-tool="cut" title="Cutout: draw a shape inside an area to subtract it (X)"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 2h12v12H2z"/><path d="M6 6h4v4H6z" stroke-dasharray="2 1.5"/></svg><span class="lbl lbl2">Cutout</span></button>
+    <button class="t" data-tool="track" title="Track progress: mark items on the sheet as roughed in, inspected, finished (T)"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="6"/><path d="M5 8.2l2.1 2.1L11.2 6"/></svg><span class="lbl">Track</span></button>
     <button class="t" data-tool="pin" title="Punch item: click the spot on the drawing (N)"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M8 14.5s4.5-4.3 4.5-8A4.5 4.5 0 0 0 3.5 6.5c0 3.7 4.5 8 4.5 8z"/><circle cx="8" cy="6.3" r="1.6"/></svg><span class="lbl">Punch</span></button>
     <div class="sep"></div>
     <button class="t" id="scalebtn" title="Drawing scale for this sheet"></button>
@@ -184,6 +194,15 @@
     </div>
   </div>
 
+  <div id="trackbar">
+    <select id="tlayer" title="What you are tracking"></select>
+    <button data-tm="mark" title="Click a marker to move it to its next stage">Mark done</button>
+    <button data-tm="back" title="Click a marker to move it back a stage">Step back</button>
+    <button data-tm="add" title="Click the sheet to place a marker">Add</button>
+    <button data-tm="find" title="Click two opposite corners around ONE symbol; every look-alike on the sheet gets a marker">Find look-alikes</button>
+    <button data-tm="del" title="Click a marker to remove it">Remove</button>
+    <span id="tlegend"></span>
+  </div>
   <div id="hint"></div>
   <div id="pct">100%</div>
   <div id="zoom">
@@ -277,7 +296,122 @@
   var sheetKey = null;
   var natW = 0, natH = 0, ppi = 150;          // image pixels per PAPER inch
   var V = { s: 1, x: 0, y: 0 };               // view: screen = img px * s + (x, y)
-  var S = { scale: null, items: [] };         // persisted markup for this sheet
+  var S = { scale: null, items: [], track: [] };   // persisted markup for this sheet
+  // ---- progress tracking ----
+  // A tracked item is a point on the sheet with a stage: {id, l: layer, x, y
+  // (paper inches), s: stage number (0 = not started), ts: {stage: date}}.
+  // It lives in S with the measurements, so it is saved the same way.
+  var trackLayer = null, trackMode = "mark", findA = null, hoverTrack = null, lastFoundId = null, trackCur = null;
+  function layers() { return (A && A.track_layers) || []; }
+  function layerOf(id) { var L = layers(); for (var i = 0; i < L.length; i++) if (L[i].id === id) return L[i]; return null; }
+  function todayISO() { var d = new Date(); return d.getFullYear() + "-" + ("0" + (d.getMonth() + 1)).slice(-2) + "-" + ("0" + d.getDate()).slice(-2); }
+  function trackAt(sx, sy, mineOnly) {
+    var best = null, bd = 18;                     // generous: these get tapped with a thumb
+    (S.track || []).forEach(function (it) {
+      if (mineOnly && it.l !== trackLayer) return;
+      var p = toScreen([it.x, it.y]), d = Math.hypot(p[0] - sx, p[1] - sy);
+      if (d < bd) { bd = d; best = it; }
+    });
+    return best;
+  }
+  function stageName(it) { var L = layerOf(it.l); return !L ? "" : it.s > 0 ? L.stages[it.s - 1].name : "Not started"; }
+  function trackLegend() {
+    var L = layerOf(trackLayer), box = $("tlegend"); box.textContent = "";
+    if (!L) return;
+    var n = [0]; L.stages.forEach(function () { n.push(0); });
+    (S.track || []).forEach(function (it) { if (it.l === trackLayer && n[it.s] !== undefined) n[it.s]++; });
+    var add = function (color, text) { var sp = document.createElement("span"), i = document.createElement("i"); i.style.background = color; sp.appendChild(i); sp.appendChild(document.createTextNode(text)); box.appendChild(sp); };
+    add("rgba(255,255,255,.25)", "Not started " + n[0]);
+    L.stages.forEach(function (st, k) { add(st.color, st.name + " " + n[k + 1]); });
+  }
+  function trackUI() {
+    var on = tool === "track"; $("trackbar").style.display = on ? "flex" : "none";
+    if (!on) return;
+    $("trackbar").style.top = ($("bar").offsetHeight + 8) + "px";      // under the toolbar, however tall it is
+    var sel = $("tlayer");
+    if (sel.options.length !== layers().length) {
+      sel.textContent = "";
+      layers().forEach(function (L) { var o = document.createElement("option"); o.value = L.id; o.textContent = L.name; sel.appendChild(o); });
+    }
+    if (!layerOf(trackLayer)) trackLayer = layers().length ? layers()[0].id : null;
+    sel.value = trackLayer;
+    Array.prototype.forEach.call(document.querySelectorAll("#trackbar button[data-tm]"), function (b) { b.classList.toggle("on", b.getAttribute("data-tm") === trackMode); });
+    trackLegend();
+  }
+  var TRACK_HINTS = {
+    mark: "Click a marker to move it to its next stage. Drag to pan.",
+    back: "Click a marker to move it back one stage.",
+    add: "Click the sheet wherever one is. It starts as not started.",
+    find: "Click one corner of a symbol, then the opposite corner. Every look-alike on the sheet gets a marker.",
+    del: "Click a marker to remove it."
+  };
+  function drawTrack() {
+    (S.track || []).forEach(function (it) {
+      var L = layerOf(it.l); if (!L) return;
+      var p = toScreen([it.x, it.y]), on = it === hoverTrack, r = (tool === "track" ? 9 : 7) + (on ? 2 : 0);
+      ctx.globalAlpha = (tool === "track" && it.l !== trackLayer) ? 0.3 : 1;
+      ctx.beginPath();
+      if (L.shape === "square") ctx.rect(p[0] - r, p[1] - r, 2 * r, 2 * r); else ctx.arc(p[0], p[1], r, 0, 6.2832);
+      if (it.s > 0 && L.stages[it.s - 1]) {
+        ctx.fillStyle = L.stages[it.s - 1].color; ctx.globalAlpha *= 0.82; ctx.fill(); ctx.globalAlpha /= 0.82;
+        ctx.lineWidth = 2; ctx.strokeStyle = "#fff"; ctx.stroke();
+        ctx.lineWidth = 1; ctx.strokeStyle = "rgba(0,0,0,.55)"; ctx.stroke();
+      } else {
+        ctx.fillStyle = "rgba(255,255,255,.55)"; ctx.fill();
+        ctx.setLineDash([3, 2]); ctx.lineWidth = 2; ctx.strokeStyle = "#495057"; ctx.stroke(); ctx.setLineDash([]);
+      }
+      ctx.globalAlpha = 1;
+    });
+    if (findA && trackCur && tool === "track") {
+      var a = toScreen(findA), c = trackCur;
+      ctx.setLineDash([5, 3]); ctx.lineWidth = 2; ctx.strokeStyle = "#E8590C";
+      ctx.strokeRect(Math.min(a[0], c[0]), Math.min(a[1], c[1]), Math.abs(c[0] - a[0]), Math.abs(c[1] - a[1])); ctx.setLineDash([]);
+    }
+    if (hoverTrack) {
+      var hp = toScreen([hoverTrack.x, hoverTrack.y]), HL = layerOf(hoverTrack.l), when = hoverTrack.ts && hoverTrack.ts[hoverTrack.s];
+      tag((HL ? HL.name : "") + " · " + stageName(hoverTrack) + (when ? " " + when.slice(5) : ""), hp[0], hp[1] - 24, "#1F2A37");
+    }
+  }
+  function trackClick(sx, sy) {
+    var q = toPaper(sx, sy), L = layerOf(trackLayer);
+    if (!L || q[0] < 0 || q[1] < 0 || q[0] > A.page_w_in || q[1] > A.page_h_in) return;
+    var r3 = function (v) { return Math.round(v * 1000) / 1000; };
+    if (trackMode === "find") {
+      if (!findA) { findA = q; hint("Now click the opposite corner of that one symbol."); draw(); return; }
+      var bx = Math.min(findA[0], q[0]), by = Math.min(findA[1], q[1]), bw = Math.abs(q[0] - findA[0]), bh = Math.abs(q[1] - findA[1]);
+      findA = null;
+      if (bw < 0.06 || bh < 0.06) { hint("That box is too small. Click one corner of the symbol, then the opposite corner.", true); draw(); return; }
+      if (bw > 3 || bh > 3) { hint("That box is too big. Box ONE symbol, tightly.", true); draw(); return; }
+      hint("Looking for look-alikes on this sheet…");
+      tell("track_match", { box: [r3(bx), r3(by), r3(bw), r3(bh)], layer: trackLayer }); draw(); return;
+    }
+    var it = trackAt(sx, sy, true);
+    if (trackMode === "add") {
+      if (!it) S.track.push({ id: "t" + Date.now().toString(36) + Math.floor(Math.random() * 1e4).toString(36), l: trackLayer, x: r3(q[0]), y: r3(q[1]), s: 0, ts: {} });
+    } else if (!it) {
+      hint((S.track || []).some(function (o) { return o.l === trackLayer; }) ? "No marker there." : "Nothing is tracked on this sheet yet. Use Add, or Find look-alikes.", true); return;
+    } else if (trackMode === "del") {
+      S.track = S.track.filter(function (o) { return o !== it; }); hoverTrack = null;
+    } else if (trackMode === "back") {
+      if (it.s > 0) { if (it.ts) delete it.ts[it.s]; it.s--; }
+    } else if (it.s < L.stages.length) {
+      it.s++; it.ts = it.ts || {}; it.ts[it.s] = todayISO();
+    } else { hint("Already at the last stage (" + L.stages[L.stages.length - 1].name + ").", true); return; }
+    save(); draw(); trackLegend();
+  }
+  // Python found look-alikes of a boxed symbol: add the ones not already marked.
+  function takeFound(f) {
+    if (!f || f.id === lastFoundId || f.sheet_key !== sheetKey) return;
+    lastFoundId = f.id;
+    var added = 0;
+    (f.points || []).forEach(function (pt) {
+      var dup = (S.track || []).some(function (o) { return o.l === f.layer && Math.hypot(o.x - pt[0], o.y - pt[1]) < 0.12; });
+      if (!dup) { S.track.push({ id: "t" + Date.now().toString(36) + (added++).toString(36), l: f.layer, x: pt[0], y: pt[1], s: 0, ts: {} }); }
+    });
+    if (added) save(true);
+    hint(f.note || (added ? "Added " + added + " marker" + (added === 1 ? "" : "s") + ". Remove any that are wrong." : "No new look-alikes found."), true);
+    trackLegend(); draw();
+  }
   var tool = "pan";
   var draft = null;             // { type, pts: [[xin, yin], ...] }
   var cur = null;               // cursor position in paper inches (snapped)
@@ -685,6 +819,7 @@
             hr[0] + hr[2] / 2, hr[1] - 28, MARK_COLORS[hoverMark.status] || MARK_COLORS.Needed);
       }
     }
+    drawTrack();
     if (A && A.pins) {
       A.pins.forEach(function (pn) {
         var t = toScreen([pn.x, pn.y]), on = pn === hoverPin, r = on ? 13 : 11, cy = t[1] - 20;
@@ -861,7 +996,7 @@
     var h = $("hint"); clearTimeout(hintTimer);
     if (!text) { h.style.display = "none"; return; }
     h.textContent = text; h.className = flash ? "flash" : ""; h.style.display = "block";
-    if (flash) hintTimer = setTimeout(function () { hint(HINTS[tool] || ""); }, 2600);
+    if (flash) hintTimer = setTimeout(function () { hint(tool === "track" ? TRACK_HINTS[trackMode] : (HINTS[tool] || "")); }, 2600);
   }
 
   // ---- persistence ----
@@ -934,9 +1069,11 @@
       hint("Set this sheet's scale first — pick it from the list, or Calibrate against a known dimension.", true);
       return;
     }
-    tool = t; toggleMenu(false); refresh(); hint(HINTS[t] || "");
+    tool = t; findA = null; hoverTrack = null; toggleMenu(false); refresh();
+    hint(t === "track" ? TRACK_HINTS[trackMode] : (HINTS[t] || ""));
   }
   function refresh() {
+    trackUI();
     Array.prototype.forEach.call(document.querySelectorAll("button[data-tool]"), function (b) {
       b.classList.toggle("on", b.getAttribute("data-tool") === tool);
     });
@@ -1177,6 +1314,7 @@
     setValue(msg);
   }
   function click(sx, sy, shift, alt) {
+    if (tool === "track") { trackClick(sx, sy); return; }
     if (tool === "pin") {
       var q = toPaper(sx, sy);
       if (q[0] < 0 || q[1] < 0 || q[0] > A.page_w_in || q[1] > A.page_h_in) return;
@@ -1211,7 +1349,7 @@
     refresh();
   }
   wrap.addEventListener("pointerdown", function (e) {
-    if (e.target.closest("#bar, #menu, #log, #calbox, #zoom, #ref")) return;
+    if (e.target.closest("#bar, #menu, #log, #calbox, #zoom, #ref, #trackbar")) return;
     wrap.focus({ preventScroll: true });
     if (menuOpen) toggleMenu(false);
     try { wrap.setPointerCapture(e.pointerId); } catch (err) {}
@@ -1234,6 +1372,12 @@
       if (down.moved) { userMoved = true; V.x = down.vx + l[0] - down.x; V.y = down.vy + l[1] - down.y; apply(); return; }
     }
     if (tool === "pin") return;
+    if (tool === "track") {
+      var ht = trackMode === "add" || trackMode === "find" ? null : trackAt(l[0], l[1], true);
+      trackCur = l; cur = null;
+      if (ht !== hoverTrack || findA) { hoverTrack = ht; draw(); }
+      return;
+    }
     if (tool !== "pan" && !calPts) { cur = snap(l[0], l[1], e.shiftKey, e.altKey); draw(); }
     else if (tool === "pan" && !down) {
       var hpn = pinAt(l[0], l[1]), hl = hpn ? null : linkAt(l[0], l[1]);
@@ -1273,11 +1417,16 @@
     else if (k === "backspace" || k === "delete") { if (draft) { undo(); e.preventDefault(); } }
     else if (k === "v") setTool("pan"); else if (k === "l") setTool("len"); else if (k === "p") setTool("path");
     else if (k === "a") setTool("area"); else if (k === "c") setTool("count"); else if (k === "k") setTool("cal"); else if (k === "x") setTool("cut"); else if (k === "s") setSplit(!splitOn); else if (k === "n") setTool("pin");
+    else if (k === "t") setTool("track");
     else if (k === "f") fit();
     else if (k === "+" || k === "=") zoomAt(vw() / 2, vh() / 2, 1.25);
     else if (k === "-") zoomAt(vw() / 2, vh() / 2, 0.8);
   });
 
+  $("tlayer").onchange = function () { trackLayer = this.value; findA = null; trackUI(); draw(); };
+  Array.prototype.forEach.call(document.querySelectorAll("#trackbar button[data-tm]"), function (b) {
+    b.onclick = function () { trackMode = b.getAttribute("data-tm"); findA = null; hoverTrack = null; trackUI(); hint(TRACK_HINTS[trackMode]); draw(); wrap.focus({ preventScroll: true }); };
+  });
   Array.prototype.forEach.call(document.querySelectorAll("button[data-tool]"), function (b) {
     b.onclick = function () { setTool(b.getAttribute("data-tool")); wrap.focus({ preventScroll: true }); };
   });
@@ -1353,7 +1502,9 @@
     if (args.sheet_key !== sheetKey) {
       sheetKey = args.sheet_key;
       var st = args.state || {};
-      S = { scale: st.scale || null, items: Array.isArray(st.items) ? st.items : [] };
+      S = { scale: st.scale || null, items: Array.isArray(st.items) ? st.items : [],
+            track: Array.isArray(st.track) ? st.track : [] };
+      findA = null; hoverTrack = null;
       draft = null; calPts = null; cur = null; hot = null; tool = "pan"; scalesBusy = false; ops = []; hoverLink = null; hoverPin = null;
       wrap.classList.remove("link");
       box_hide(); toggleMenu(false); hint("");
@@ -1375,6 +1526,8 @@
       if (args.focus && args.focus.id !== lastFocusId && natW) { lastFocusId = args.focus.id; land(args.focus); }
     }
     if (args.ref) openRef(args.ref); else if (refOpen) closeRef(false);
+    takeFound(args.found);
+    if (tool === "track") trackUI();
     draw();
   }
   window.addEventListener("message", function (e) {

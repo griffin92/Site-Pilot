@@ -18,6 +18,7 @@ import sp_blocking as blocking
 import sp_compat as compat
 import sp_daily as daily
 import sp_notes as notes
+import sp_progress as progress
 import sp_punch as punch
 import sp_rfi_panel as rfi_panel
 
@@ -121,6 +122,19 @@ def gather(proj, today=None):
     out.append({"title": "Blocking", "tab": "Blocking", "tone": "watch" if lines else "info",
                 "count": sum(by_room.values()) + unchecked, "lines": lines,
                 "clear": "Nothing open." if blocking._items(pid) else "No blocking list yet."})
+
+    # ---- progress marked on the drawings ----------------------------------------
+    try:
+        marked = progress.tracked(pid, proj.get("pdf_sig", ""), {})
+    except Exception:
+        marked = []
+    lines = progress.brief_lines(marked)
+    moved = sum(1 for _, _, t in marked if today.isoformat() in (t.get("ts") or {}).values())
+    if moved:
+        lines.append(f"{moved} marked off so far today")
+    out.append({"title": "Progress on the drawings", "tab": "Progress", "tone": "info",
+                "count": len(marked), "lines": lines,
+                "clear": "Nothing is being tracked yet (Plan Room, Track tool)."})
 
     # ---- schedule ------------------------------------------------------------
     try:

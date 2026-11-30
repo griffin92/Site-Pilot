@@ -50,6 +50,8 @@ The entry point calls into flat `sp_*` modules.
 | `sp_notes.py` | Job notes with due dates; dismissed audit findings and the reasons, fed back to later audits |
 | `sp_blocking.py` | Blocking: items that need backing, typical heights table, marks on sheets, install tracking, schedule PDF |
 | `sp_brief.py` | Today: the morning brief, counted from the project's own records (no AI) |
+| `sp_progress.py` | Progress: adds up what has been marked off on the sheets, by layer, sheet and day |
+| `sp_match.py` | Finds every look-alike of one boxed symbol on a sheet (numpy picture matching, no AI) |
 | `sp_revision.py` | Revision compare: pairs two issues of the set, finds every difference in text and linework, AI describes them on request |
 | `sp_estimator.py`, `sp_photos.py`, `sp_rfi_panel.py` | Their respective screens |
 | `sp_compat.py` | Streamlit version shim (`width="stretch"` vs `use_container_width`) |
@@ -199,6 +201,20 @@ is given each time. The entry point knows which tab is showing
 **Several drawing sets can be in play at once.** `sp_ai.doc_key` remembers a
 few fingerprints, not one: with one, the project's set and a re-issue being
 compared with it would each be re-hashed, 60 MB at a time, on every call.
+
+**Progress is marked on the drawing, and a marker is a claim someone made.**
+The Track tool puts a marker on each receptacle, fixture or unit; a tap moves
+it to its next stage and stamps the date (`S.track` in the viewer, saved with
+the sheet's measurements). What can be tracked, and each layer's stages, is
+one list in `sp_config.TRACK_LAYERS` -- adding a layer is adding an entry.
+Markers get onto a sheet by hand or by boxing ONE symbol and letting
+`sp_match.find_like` find the look-alikes. That is picture matching in numpy,
+not AI: the AI is unreliable about exactly where things are, and a marker in
+the wrong place is worse than none. Matching at 100 DPI confused a one-bar
+symbol with a two-bar one; 130 DPI tells them apart. What it finds arrives as
+"not started" markers to be checked and pruned -- never as progress. The
+Progress tab and the Today page only count markers, and the daily report
+gets the day's lines as a draft the user reads and saves.
 
 **A note is a thing with a moment after which it is too late.** Notes carry
 an optional due date, are ticked off rather than deleted, and list soonest

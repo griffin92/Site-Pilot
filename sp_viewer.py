@@ -25,7 +25,8 @@ import sp_ai as ai
 import sp_analysis as analysis
 import sp_compat as compat
 import sp_firebase as firebase
-from sp_config import COL_MARKUPS
+import sp_match as match
+from sp_config import COL_MARKUPS, TRACK_LAYERS
 
 _plan_viewer = components.declare_component(
     "sp_plan_viewer",
@@ -95,7 +96,23 @@ def wall_area(item):
 def _clean_state(state):
     """Never trust what comes back from the browser with the data model."""
     state = state if isinstance(state, dict) else {}
-    out = {"scale": None, "items": []}
+    out = {"scale": None, "items": [], "track": []}
+    # Tracked progress: a point, a layer, a stage, and the date each stage was
+    # reached. A stage beyond the layer's last, or a date for a stage not yet
+    # reached, is dropped rather than believed.
+    stages = {L["id"]: len(L["stages"]) for L in TRACK_LAYERS}
+    for t in (state.get("track") or [])[:2000]:
+        try:
+            if t.get("l") not in stages:
+                continue
+            stage = max(0, min(int(t.get("s") or 0), stages[t["l"]]))
+            dates = {str(int(k)): str(v)[:10] for k, v in (t.get("ts") or {}).items()
+                     if 1 <= int(k) <= stage}
+            out["track"].append({"id": str(t.get("id", ""))[:24], "l": t["l"],
+                                 "x": round(float(t["x"]), 3), "y": round(float(t["y"]), 3),
+                                 "s": stage, "ts": dates})
+        except (TypeError, ValueError, KeyError, AttributeError):
+            continue
     sc = state.get("scale")
     try:
         if isinstance(sc, dict) and 0.5 <= float(sc.get("k", 0)) <= 10000:
@@ -596,7 +613,8 @@ def render(proj, file_bytes, page_num, sheet_label, drawing_index=None, pins=Non
         sheet=sheet,
         sheet_key=sheet_key, page=int(page_num), label=sheet_label,
         page_w_in=w_in, page_h_in=h_in, height=height,
-        state=_markups(pid, sig).get(int(page_num)) or {"scale": None, "items": []},
+        state=_markups(pid, sig).get(int(page_num)) or {"scale": None, "items": [], "track": []},
+        track_layers=TRACK_LAYERS, found=st.session_state.get("_track_found"),
         scales_found=(found or {}).get("scales"), scales_note=(found or {}).get("note", ""),
         scales_for=sheet_key if found else None,
         links=links,
@@ -658,6 +676,20 @@ def render(proj, file_bytes, page_num, sheet_label, drawing_index=None, pins=Non
             # The target may be another trade. The filter is a widget, so it
             # can only be changed before it is drawn -- on the next run.
             st.session_state._clear_disc = True
+        st.rerun()
+
+    if event.get("type") == "track_match" and event.get("sheet_key") == sheet_key:
+        # The user boxed one symbol; find the rest. The result goes back to
+        # the viewer, which adds them as "not started" markers to be checked.
+        try:
+            box = [float(v) for v in event.get("box")][:4]
+            with st.spinner("Looking for look-alikes on this sheet..."):
+                points, note = match.find_like(file_bytes, ev_page, box)
+        except Exception as e:
+            points, note = [], f"Couldn't search this sheet ({type(e).__name__})."
+        st.session_state._track_found = {"id": event.get("seq"), "sheet_key": sheet_key,
+                                         "layer": str(event.get("layer"))[:12],
+                                         "points": points, "note": note}
         st.rerun()
 
     if event.get("type") == "detect_scale" and event.get("sheet_key") == sheet_key:

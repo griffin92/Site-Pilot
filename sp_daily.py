@@ -249,6 +249,21 @@ def from_recording(audio_bytes, mime="audio/wav"):
     return out, None
 
 
+def add_to_work(pid, iso, lines):
+    """Put lines into a day's "work performed", as a draft to be read and
+    saved by the user. Lines already there are not added twice. -> how many
+    were added."""
+    base = dict(st.session_state.get("_daily_draft", {}).get(iso) or _reports(pid).get(iso) or {})
+    have = str(base.get("work", ""))
+    new = [l for l in lines if l not in have]
+    if not new:
+        return 0
+    base["work"] = (have.rstrip() + "\n" if have.strip() else "") + "\n".join(new)
+    st.session_state.setdefault("_daily_draft", {})[iso] = base
+    st.session_state.daily_ver = st.session_state.get("daily_ver", 0) + 1
+    return len(new)
+
+
 def _merge_spoken(base, spoken):
     """Add what was said to what's already in the report; never replace it."""
     merged = dict(base)
