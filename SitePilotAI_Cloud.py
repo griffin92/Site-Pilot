@@ -21,7 +21,9 @@ import sp_projects as projects
 import sp_analysis as analysis
 import sp_ai_panel as ai_panel
 import sp_estimator as estimator
+import sp_daily as daily
 import sp_photos as photos
+import sp_punch as punch
 import sp_rfi_panel as rfi_panel
 import sp_viewer as viewer
 import sp_compat as compat
@@ -411,24 +413,54 @@ drawing_index = _ensure_index(proj, file_bytes, total_pages)
 with st.sidebar:
     ai_panel.render(proj, file_bytes, drawing_index)
 
-tab_plans, tab_est, tab_photos, tab_rfi = st.tabs(
-    ["Plan Room", "Estimator", "Photos", "RFIs"])
+TABS = ["Plan Room", "Daily Report", "Punch List", "Photos", "RFIs", "Estimator"]
+
+
+def _main_tabs():
+    """The main tabs, with a way to switch from code ("Show on drawing" in the
+    punch list). Streamlit only lets code move the selection when the tabs
+    track their state, which is what on_change="rerun" turns on. Every tab's
+    content is still drawn on every run, so the viewer stays loaded while you
+    are on another tab. Older Streamlit has none of this; there the tabs
+    still work and the user clicks across themselves."""
+    want = st.session_state.pop("_goto_tab", None)
+    try:
+        if want in TABS:
+            st.session_state["main_tab"] = want
+        return st.tabs(TABS, key="main_tab", on_change="rerun")
+    except TypeError:
+        if want:
+            _flash("info", f"Open the **{want}** tab — it's ready for you there.")
+        return st.tabs(TABS)
+
+
+tab_plans, tab_daily, tab_punch, tab_photos, tab_rfi, tab_est = _main_tabs()
 
 with tab_plans:
     active = viewer.sheet_picker(drawing_index)
     if active:
         viewer.render(proj, file_bytes, active,
-                      drawing_index.get(str(active), f"Page {active}"), drawing_index)
+                      drawing_index.get(str(active), f"Page {active}"), drawing_index,
+                      pins=punch.pins_for(proj["id"], proj.get("pdf_sig", ""), active))
         viewer.measurement_log(proj, drawing_index, active)
         with st.expander("Sheet thumbnails", expanded=False):
             viewer.thumbnail_rail(file_bytes, drawing_index, active)
 
-with tab_est:
-    estimator.render(proj, file_bytes, drawing_index,
-                     ai_panel.current_scope(drawing_index))
+with tab_daily:
+    daily.render(proj)
+
+with tab_punch:
+    punch.render(proj, drawing_index)
 
 with tab_photos:
     photos.render(proj["id"])
 
 with tab_rfi:
     rfi_panel.render(proj, drawing_index)
+
+with tab_est:
+    estimator.render(proj, file_bytes, drawing_index,
+                     ai_panel.current_scope(drawing_index))
+
+# Last, so it can react to a pin dropped or clicked in the viewer this run
+punch.maybe_dialog(proj, drawing_index)

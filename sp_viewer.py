@@ -428,7 +428,8 @@ def sheet_links(file_bytes, page_num, drawing_index):
                         file_bytes, drawing_index, numbers)
 
 
-def render(proj, file_bytes, page_num, sheet_label, drawing_index=None, height=760):
+def render(proj, file_bytes, page_num, sheet_label, drawing_index=None, pins=None,
+           height=760):
     """Draw the viewer for one sheet and persist whatever it sends back."""
     pid, sig = proj["id"], proj.get("pdf_sig", "")
     try:
@@ -470,7 +471,7 @@ def render(proj, file_bytes, page_num, sheet_label, drawing_index=None, height=7
         scales_found=(found or {}).get("scales"), scales_note=(found or {}).get("note", ""),
         scales_for=sheet_key if found else None,
         links=links,
-        focus=focus, ref=ref_args,
+        focus=focus, ref=ref_args, pins=pins or [],
         chrome=st.session_state.get("_viewer_chrome", 262),
         key="plan_viewer", default=None,
     )
@@ -484,6 +485,18 @@ def render(proj, file_bytes, page_num, sheet_label, drawing_index=None, height=7
         return
     status = _save_markup(pid, sig, ev_page, event.get("state"))
     st.session_state._markup_save = status
+
+    # Punch pins: hand off to the punch list's dialog, opened later this run
+    if event.get("type") == "punch_new" and event.get("sheet_key") == sheet_key:
+        try:
+            st.session_state._punch_req = {"new": True, "page": ev_page,
+                                           "x": float(event["x"]), "y": float(event["y"])}
+        except (KeyError, TypeError, ValueError):
+            pass
+        return
+    if event.get("type") == "punch_open":
+        st.session_state._punch_req = {"id": str(event.get("id"))}
+        return
 
     if event.get("type") == "ref_close":
         st.session_state.pop("_ref", None)

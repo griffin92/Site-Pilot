@@ -45,6 +45,8 @@ The entry point calls into flat `sp_*` modules.
 | `sp_viewer.py` | Plan viewer host, measurement maths and log, sheet navigation |
 | `sp_viewer_component/index.html` | The viewer itself: pan, zoom, scale, calibrate, measure (browser-side) |
 | `sp_ai_panel.py` | AI sidebar: Ask / Scan / Plan tabs |
+| `sp_daily.py` | Daily report: weather lookup, manpower, wording tidy, PDF, log |
+| `sp_punch.py` | Punch list: items, pins on sheets, status, PDF by trade |
 | `sp_estimator.py`, `sp_photos.py`, `sp_rfi_panel.py` | Their respective screens |
 | `sp_compat.py` | Streamlit version shim (`width="stretch"` vs `use_container_width`) |
 | `gantt_template.xlsx` | Vertex42 Gantt template, extended to 150 task rows |
@@ -113,6 +115,21 @@ instead of firing more doomed calls.
 
 **Results are structured JSON merged in Python.** Never a model "merge pass"
 for records — it drops and rewords them.
+
+**A daily report is a record, so the AI only touches wording.** Weather is
+looked up, then shown in editable fields; the source is credited only if the
+figures were left as fetched. Headcounts and man-hours are summed in Python.
+"Tidy wording" may rephrase and nothing else, and its output comes back into
+the form to be read before anything is saved.
+
+**Punch pins are paper inches on a sheet of a drawing set,** like
+measurements, so they hold their place across resolutions and don't appear
+on the wrong sheet after a re-issue.
+
+**The viewer may be asked to fit or zoom while its tab is hidden.** A hidden
+tab is laid out at some other width, so the viewer remembers what it was last
+asked to show and re-applies it when its size settles, unless the person has
+panned or zoomed since.
 
 **Messages go through session state.** Every action ends in `st.rerun()`, which
 erases anything written to the page just before it.
