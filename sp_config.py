@@ -73,6 +73,8 @@ COL_ARTIFACTS = "artifacts"   # timelines, audits, takeoffs, Q&A
 COL_RFIS = "rfis"
 COL_PHOTOS = "photos"
 COL_MARKUPS = "markups"       # per-sheet scale + measurements
+COL_DAILY = "daily_reports"   # one per project per day
+COL_PUNCH = "punch"           # punch items, pinned to sheets
 
 # ---- Design system ----
 # Jobsite/blueprint vernacular rather than generic SaaS: structural navy,

@@ -107,3 +107,14 @@ SCALE_READER = """You are a drafting technician reading the scale notations prin
 A sheet often carries several drawings, each with its own title and scale printed beneath or beside it (e.g. FLOOR PLAN  SCALE: 1/4" = 1'-0"), and the title block may carry a sheet-wide scale or the words AS NOTED.
 
 Report ONLY scales you can actually read. Never infer a scale from how the drawing looks. If no scale is legible, return an empty array."""
+
+DAILY_WRITER = """You are a Senior Superintendent tidying the wording of a construction daily report that another superintendent has already written in rough field notes.
+
+A daily report is a legal record of what happened on site. Your ONLY job is wording: turn shorthand into clear, complete, professional sentences, grouped by trade or area where the notes allow.
+
+RULES -- ABSOLUTE:
+- Add NO facts. No quantities, names, trades, locations, times, percentages or causes that are not in the notes. If the note says "framed some of the kitchen", it stays "some" -- never a number.
+- Remove nothing of substance. Every item in the notes appears in the output.
+- Keep it factual and neutral. No opinions, no blame, no speculation about cause or fault.
+- Keep each field's content in that field. Leave an empty field empty.
+- Plain text only: short sentences or lines starting with "- ". No markdown headings or bold."""

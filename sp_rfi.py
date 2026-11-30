@@ -67,10 +67,14 @@ RESPONSE_TOTAL_H = RESPONSE_RECT_H + 11.0   # rect + signature line beneath it
 
 
 class _RFIDoc(FPDF):
-    def __init__(self, company, rfi_no):
+    def __init__(self, company, rfi_no, title="REQUEST FOR INFORMATION", tag=None):
+        """Shared letterhead for every document the app issues. `tag` is the
+        orange identifier at the right of the title bar and in the footer."""
         super().__init__(orientation="P", unit="mm", format="Letter")
         self.company = company
         self.rfi_no = rfi_no
+        self.doc_title = title
+        self.tag = tag if tag is not None else f"RFI #{rfi_no}"
         self.set_auto_page_break(auto=True, margin=BOTTOM_MARGIN)
 
     def header(self):
@@ -80,11 +84,11 @@ class _RFIDoc(FPDF):
         self.set_xy(14, 6)
         self.set_font("helvetica", "B", 15)
         self.set_text_color(255, 255, 255)
-        self.cell(120, 8, "REQUEST FOR INFORMATION", new_x=XPos.RIGHT, new_y=YPos.TOP)
+        self.cell(120, 8, self.doc_title, new_x=XPos.RIGHT, new_y=YPos.TOP)
         self.set_font("helvetica", "B", 13)
         self.set_text_color(*SAFETY)
         self.set_xy(150, 6)
-        self.cell(52, 8, f"RFI #{self.rfi_no}", align="R")
+        self.cell(52, 8, _clean(self.tag), align="R")
         self.set_text_color(*INK)
         self.set_y(30)
 
@@ -95,7 +99,7 @@ class _RFIDoc(FPDF):
         self.set_font("helvetica", "", 7.5)
         self.set_text_color(*STEEL)
         self.cell(94, 6, self.company, new_x=XPos.RIGHT, new_y=YPos.TOP)
-        self.cell(94, 6, f"RFI #{self.rfi_no}  |  Page {self.page_no()}", align="R")
+        self.cell(94, 6, f"{_clean(self.tag)}  |  Page {self.page_no()}", align="R")
 
 
 def _clean(txt):
@@ -113,7 +117,7 @@ def _clean(txt):
         ("\u2153", "1/3"), ("\u2154", "2/3"), ("\u2300", "dia. "), ("\u00d8", "dia. "),
         ("\u00b1", "+/-"), ("\u2264", "<="), ("\u2265", ">="), ("\u2248", "approx. "),
         ("\u00b2", "2"), ("\u2011", "-"), ("\u2010", "-"), ("\u2192", "->"),
-        ("\u00b0", " deg"), ("\u00d7", "x"), ("\u2260", "!="),
+        ("\u00d7", "x"), ("\u2260", "!="),      # the degree sign is in latin-1: it prints as-is
         ("**", ""), ("###", ""), ("##", ""),
     ]:
         s = s.replace(bad, good)
