@@ -68,6 +68,17 @@ recomputes everything for the log and exports independently of the browser.
 Preset scales are only right when the PDF is at full sheet size; half-size and
 fit-to-page sets must be calibrated against a printed dimension.
 
+**Snapping reads the drawing, not a guess.** A point snaps to the centre of
+the nearest drawn stroke, or to the centre of a junction where a horizontal
+and a vertical stroke meet, by reading pixels around the cursor from the sheet
+image. Alt places a point freely. It works on orthogonal linework; diagonal
+lines get nearest-ink only.
+
+**Sheet references are found in the PDF's text layer** (`pdftotext -bbox`) and
+matched against the sheet index, so callouts and the cover sheet's drawing
+list become click-throughs. A scanned set has no text layer and simply gets
+no links.
+
 **The AI never scales a drawing.** Unlabelled dimensions are reported as not
 shown, with a pointer to the Measure tool. Measuring is a human decision
 against a calibrated scale.

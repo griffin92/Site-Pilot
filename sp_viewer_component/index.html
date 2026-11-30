@@ -93,7 +93,16 @@
                  font: 600 13px var(--mono); cursor: pointer; }
   #zoom button.w { width: auto; padding: 0 11px; font-size: 9px; letter-spacing: .05em; }
   #zoom button:hover { background: #1B2A42; }
-  @media (max-width: 720px) { button.t kbd, button.t .lbl { display: none; } #sheet { max-width: 46%; } }
+  .row .hb { background: none; border: 1px solid rgba(255,255,255,.2); color: var(--dim); cursor: pointer; font: 600 9px var(--mono); border-radius: 2px; padding: 2px 4px; }
+  .row .hb:hover, .row .hb.set { color: #fff; border-color: var(--orange); }
+  #wrap.link { cursor: pointer; }
+  @media (max-width: 900px) { button.t kbd, button.t .lbl { display: none; } #sheet { max-width: 46%; } }
+  @media (max-width: 520px) {
+    #sheet, #sheet + .sep { display: none; }
+    #hint { bottom: 48px; white-space: normal; max-width: 92%; text-align: center; }
+    #log { width: auto; left: 8px; }
+  }
+  @media (pointer: coarse) { button.t { height: 36px; padding: 0 12px; } #zoom button { width: 40px; height: 36px; } .row { padding-top: 10px; padding-bottom: 10px; } }
 </style>
 </head>
 <body>
@@ -109,6 +118,7 @@
     <button class="t" data-tool="path" title="Run: multi-point length for pipe, conduit, wall (P)"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M1.5 13l4-8 4 5 5-8"/></svg><span class="lbl">Run</span></button>
     <button class="t" data-tool="area" title="Area: click the corners (A)"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 3h9l3 5-2 6H3z"/></svg><span class="lbl">Area</span></button>
     <button class="t" data-tool="count" title="Count: click each item (C)"><svg viewBox="0 0 16 16" fill="currentColor"><circle cx="4" cy="4" r="2"/><circle cx="12" cy="5" r="2"/><circle cx="7" cy="12" r="2"/></svg><span class="lbl">Count</span></button>
+    <button class="t" data-tool="cut" title="Cutout: draw a shape inside an area to subtract it (X)"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 2h12v12H2z"/><path d="M6 6h4v4H6z" stroke-dasharray="2 1.5"/></svg><span class="lbl">Cutout</span></button>
     <div class="sep"></div>
     <button class="t" id="scalebtn" title="Drawing scale for this sheet"></button>
     <button class="t" data-tool="cal" title="Calibrate from a dimension printed on the sheet (K)"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M1 11h14v3H1zM4 11V9M7 11V8M10 11V9M13 11V8"/></svg><span class="lbl">Calibrate</span></button>
@@ -180,7 +190,10 @@
               ["1/8\" = 1'-0\"", 96], ["3/32\" = 1'-0\"", 128], ["1/16\" = 1'-0\"", 192]];
   var ENG = [["1\" = 10'", 120], ["1\" = 20'", 240], ["1\" = 30'", 360], ["1\" = 40'", 480],
              ["1\" = 50'", 600], ["1\" = 60'", 720], ["1\" = 100'", 1200]];
-  var COLORS = { len: "#E8590C", path: "#E8590C", area: "#1565C0", count: "#8E24AA", cal: "#B8860B" };
+  var COLORS = { len: "#E8590C", path: "#E8590C", area: "#1565C0", count: "#8E24AA", cal: "#B8860B", cut: "#C0392B" };
+  var ops = [];                 // undo trail for this visit: "item" or a cutout's area id
+  var hoverLink = null;         // sheet reference under the cursor
+  var snapKind = "";            // "corner" | "line" | "point" | ""
   var PREFIX = { len: "L", path: "R", area: "A", count: "C" };
   var TYPE_NAME = { len: "Length", path: "Run", area: "Area", count: "Count" };
 
@@ -266,14 +279,30 @@
     for (var i = 0; i < pts.length; i++) { x += pts[i][0]; y += pts[i][1]; }
     return [x / pts.length, y / pts.length];
   }
+  function netArea(it) {      // square feet, cutouts removed
+    var a = polyArea(it.pts);
+    (it.holes || []).forEach(function (h) { a -= polyArea(h); });
+    return Math.max(0, a) * it.k * it.k / 144;
+  }
+  function inside(p, poly) {
+    var c = false;
+    for (var i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+      if ((poly[i][1] > p[1]) !== (poly[j][1] > p[1]) &&
+          p[0] < (poly[j][0] - poly[i][0]) * (p[1] - poly[i][1]) / (poly[j][1] - poly[i][1]) + poly[i][0]) c = !c;
+    }
+    return c;
+  }
   function valueOf(it) {      // { main, sub } display strings
     if (it.type === "count") return { main: it.pts.length + " EA", sub: "" };
     if (it.type === "area") {
-      return { main: fmtNum(polyArea(it.pts) * it.k * it.k / 144, 1) + " SF",
-               sub: "perim " + fmtLen(pathLen(it.pts, true) * it.k, it.k) };
+      var n = (it.holes || []).length;
+      return { main: fmtNum(netArea(it), 1) + " SF",
+               sub: "perim " + fmtLen(pathLen(it.pts, true) * it.k, it.k) +
+                    (n ? "  ·  less " + n + " cutout" + (n > 1 ? "s" : "") : "") };
     }
-    var inches = pathLen(it.pts, false) * it.k;
-    return { main: fmtLen(inches, it.k), sub: it.type === "path" ? fmtNum(inches / 12, 1) + " LF" : "" };
+    var inches = pathLen(it.pts, false) * it.k, sub = it.type === "path" ? fmtNum(inches / 12, 1) + " LF" : "";
+    if (it.h) sub = "× " + fmtLen(it.h, 48) + " high = " + fmtNum(inches * it.h / 144, 1) + " SF";
+    return { main: fmtLen(inches, it.k), sub: sub };
   }
 
   // ---- view ----
@@ -311,7 +340,7 @@
   }
   function fitHeight() {
     var h = (A && A.height) || 760;
-    try { var ph = window.parent.innerHeight; if (ph > 400) h = Math.max(540, Math.min(1500, ph - 262)); } catch (e) {}
+    try { var ph = window.parent.innerHeight; if (ph > 400) h = Math.max(ph < 760 ? 420 : 540, Math.min(1500, ph - ((A && A.chrome) || 262))); } catch (e) {}
     wrap.style.height = h + "px";
     setHeight(h + 4);
     sizeCanvas();
@@ -355,10 +384,18 @@
       return;
     }
     if (it.type === "area") {
+      var holes = (it.holes || []).map(function (h) { return h.map(toScreen); });
       ctx.beginPath(); ctx.moveTo(sp[0][0], sp[0][1]);
       for (i = 1; i < sp.length; i++) ctx.lineTo(sp[i][0], sp[i][1]);
-      ctx.closePath(); ctx.fillStyle = emphasised ? "rgba(21,101,192,.30)" : "rgba(21,101,192,.17)"; ctx.fill();
+      ctx.closePath();
+      holes.forEach(function (h) {
+        ctx.moveTo(h[0][0], h[0][1]);
+        for (var q = 1; q < h.length; q++) ctx.lineTo(h[q][0], h[q][1]);
+        ctx.closePath();
+      });
+      ctx.fillStyle = emphasised ? "rgba(21,101,192,.30)" : "rgba(21,101,192,.17)"; ctx.fill("evenodd");
       stroke(sp, c, w, true);
+      holes.forEach(function (h) { stroke(h, COLORS.cut, 1.8, true, [5, 4]); });
       for (i = 0; i < sp.length; i++) node(sp[i], c);
       var m = centroid(sp); tag(it.name + "  " + v.main, m[0], m[1], c);
       return;
@@ -372,13 +409,26 @@
       tag(it.name + "  " + v.main, (mid[0] + nxt[0]) / 2, (mid[1] + nxt[1]) / 2 - 14, c);
     }
   }
-  function draw() {
+  function draw() { drawBase(); if (tool !== "pan" && cur && !calPts && !down) marker(); }
+  function drawBase() {
     ctx.clearRect(0, 0, wrap.clientWidth, wrap.clientHeight);
     if (!natW) return;
     var i;
     for (i = 0; i < S.items.length; i++) if (S.items[i].id !== hot) drawItem(S.items[i], false);
     for (i = 0; i < S.items.length; i++) if (S.items[i].id === hot) drawItem(S.items[i], true);
 
+    if (tool === "pan" && A && A.links && A.links.length) {
+      A.links.forEach(function (l) {
+        var a = toScreen([l.x, l.y]), b = toScreen([l.x + l.w, l.y + l.h]), on = l === hoverLink;
+        ctx.fillStyle = on ? "rgba(21,101,192,.30)" : "rgba(21,101,192,.13)";
+        ctx.fillRect(a[0] - 2, a[1] - 2, b[0] - a[0] + 4, b[1] - a[1] + 4);
+        ctx.fillStyle = "#1565C0"; ctx.fillRect(a[0] - 2, b[1] + 1, b[0] - a[0] + 4, on ? 2 : 1);
+      });
+      if (hoverLink) {
+        var ha = toScreen([hoverLink.x + hoverLink.w / 2, hoverLink.y]);
+        tag("Go to " + hoverLink.label, ha[0], ha[1] - 18, "#1565C0");
+      }
+    }
     if (calPts) {
       var cp = calPts.map(toScreen);
       stroke(cp, COLORS.cal, 2.5, false, [7, 5]); node(cp[0], COLORS.cal, 4.5); node(cp[1], COLORS.cal, 4.5);
@@ -395,30 +445,130 @@
       }
       return;
     }
-    if (draft.type === "area" && live.length > 2) {
+    if ((draft.type === "area" || draft.type === "cut") && live.length > 2) {
       ctx.beginPath(); ctx.moveTo(live[0][0], live[0][1]);
       for (i = 1; i < live.length; i++) ctx.lineTo(live[i][0], live[i][1]);
       ctx.closePath(); ctx.fillStyle = "rgba(21,101,192,.14)"; ctx.fill();
     }
-    stroke(live, c, 2.2, false, draft.type === "cal" ? [7, 5] : null);
-    for (i = 0; i < sp.length; i++) node(sp[i], c, i === 0 && draft.type === "area" ? 5.5 : 3.5);
+    stroke(live, c, 2.2, false, (draft.type === "cal" || draft.type === "cut") ? [7, 5] : null);
+    for (i = 0; i < sp.length; i++) node(sp[i], c, i === 0 && (draft.type === "area" || draft.type === "cut") ? 5.5 : 3.5);
     if (cur && sp.length) {
       var all = draft.pts.concat([cur]), last = toScreen(cur), text = "";
       if (draft.type === "cal") text = fmtNum(dist(draft.pts[0], cur), 2) + '" on paper';
-      else if (draft.type === "area" && all.length > 2) text = fmtNum(polyArea(all) * k * k / 144, 1) + " SF";
+      else if ((draft.type === "area" || draft.type === "cut") && all.length > 2)
+        text = (draft.type === "cut" ? "− " : "") + fmtNum(polyArea(all) * k * k / 144, 1) + " SF";
       else text = fmtLen(pathLen(all, false) * k, k) +
         (all.length > 2 ? "  (+" + fmtLen(dist(draft.pts[draft.pts.length - 1], cur) * k, k) + ")" : "");
       tag(text, last[0] + 14 + ctx.measureText(text).width / 2, last[1] - 18, c);
     }
   }
 
+  // Where the next click will land, and a magnified look at it. On a
+  // drawing, "about there" is the difference between a wall face and its
+  // centreline, so the loupe shows the actual pixels under the point.
+  function marker() {
+    var p = toScreen(cur), col = snapKind ? "#1F7A4D" : "#10151C";
+    ctx.lineWidth = 1.5; ctx.strokeStyle = "#fff";
+    if (snapKind === "corner") { ctx.strokeRect(p[0] - 6.5, p[1] - 6.5, 13, 13); ctx.strokeStyle = col; ctx.strokeRect(p[0] - 5.5, p[1] - 5.5, 11, 11); }
+    else if (snapKind) { ctx.beginPath(); ctx.arc(p[0], p[1], 6.5, 0, 6.2832); ctx.stroke(); ctx.strokeStyle = col; ctx.beginPath(); ctx.arc(p[0], p[1], 5.5, 0, 6.2832); ctx.stroke(); }
+    if (!natW || V.s >= 3) return;                         // already magnified enough
+    var size = 132, mag = Math.max(3, V.s * 3.2), src = size / mag;
+    var ix = cur[0] * ppi, iy = cur[1] * ppi;
+    var lx = p[0] + 26, ly = p[1] - size - 26;
+    if (lx + size > wrap.clientWidth - 6) lx = p[0] - size - 26;
+    if (ly < barH() + 6) ly = p[1] + 26;
+    ctx.save();
+    ctx.beginPath(); ctx.rect(lx, ly, size, size); ctx.clip();
+    ctx.fillStyle = "#fff"; ctx.fillRect(lx, ly, size, size);
+    ctx.imageSmoothingEnabled = mag < 4;
+    try { ctx.drawImage(img, ix - src / 2, iy - src / 2, src, src, lx, ly, size, size); } catch (e) {}
+    ctx.strokeStyle = col; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(lx + size / 2, ly); ctx.lineTo(lx + size / 2, ly + size);
+    ctx.moveTo(lx, ly + size / 2); ctx.lineTo(lx + size, ly + size / 2); ctx.stroke();
+    ctx.restore();
+    ctx.lineWidth = 2; ctx.strokeStyle = "#0E1B2E"; ctx.strokeRect(lx, ly, size, size);
+    if (snapKind) {
+      ctx.fillStyle = "#1F7A4D"; ctx.fillRect(lx, ly + size - 16, size, 16);
+      ctx.fillStyle = "#fff"; ctx.font = "600 9.5px ui-monospace, Menlo, monospace"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+      ctx.fillText(snapKind === "corner" ? "SNAP · CORNER" : snapKind === "line" ? "SNAP · LINE" : "SNAP · POINT", lx + size / 2, ly + size - 8);
+    }
+  }
+
+  // Snap to what is DRAWN. Reads the pixels around the cursor straight from
+  // the sheet image: a spot where a horizontal and a vertical stroke meet is
+  // a corner; otherwise the nearest stroke's centre. Hold Alt to place a
+  // point freely.
+  var sc = document.createElement("canvas"), sctx = sc.getContext("2d", { willReadFrequently: true });
+  function inkSnap(sx, sy) {
+    if (!natW) return null;
+    // R: how far from the cursor a snap may land (10 screen px).
+    // W: how much of the sheet is examined -- wide enough to tell a long
+    //    stroke from the thickness of a stroke, however far in you've zoomed.
+    var R = Math.max(4, Math.min(36, Math.round(10 / V.s))), W = Math.max(R, 18), n = 2 * W + 1;
+    var cx = Math.round((sx - V.x) / V.s), cy = Math.round((sy - V.y) / V.s), d;
+    if (cx < 0 || cy < 0 || cx >= natW || cy >= natH) return null;
+    sc.width = n; sc.height = n; sctx.fillStyle = "#fff"; sctx.fillRect(0, 0, n, n);
+    try { sctx.drawImage(img, cx - W, cy - W, n, n, 0, 0, n, n); d = sctx.getImageData(0, 0, n, n).data; }
+    catch (e) { return null; }
+    var dark = new Uint8Array(n * n), x, y, i;
+    for (i = 0; i < n * n; i++) {
+      if (d[i * 4] * 0.3 + d[i * 4 + 1] * 0.59 + d[i * 4 + 2] * 0.11 < 150) dark[i] = 1;
+    }
+    function run(x, y, dx, dy) {
+      var c = 0; x += dx; y += dy;
+      while (x >= 0 && y >= 0 && x < n && y < n && dark[y * n + x]) { c++; x += dx; y += dy; }
+      return c;
+    }
+    function spans(x, y) {       // [across-run, down-run, left, right, up, down] through this pixel
+      var l = run(x, y, -1, 0), r = run(x, y, 1, 0), u = run(x, y, 0, -1), dn = run(x, y, 0, 1);
+      return [l + r + 1, u + dn + 1, l, r, u, dn];
+    }
+    // 1. nearest ink to the cursor
+    var near = null, nd = R * R + 1;
+    for (y = W - R; y <= W + R; y++) for (x = W - R; x <= W + R; x++) {
+      if (!dark[y * n + x]) continue;
+      var q = (x - W) * (x - W) + (y - W) * (y - W);
+      if (q < nd) { nd = q; near = [x, y]; }
+    }
+    if (!near) return null;
+    var ns = spans(near[0], near[1]), thick = Math.min(ns[0], ns[1]);
+    var need = Math.min(W, Math.max(7, Math.round(thick * 1.8)));
+
+    // 2. a junction is where a long horizontal stroke and a long vertical
+    //    stroke overlap. Its pixels form a small block; the centre of that
+    //    block is the true corner, wherever in it the cursor happened to be.
+    var reach = (R + thick) * (R + thick), jn = null, jd = 1e9, junction = [];
+    for (y = 0; y < n; y++) for (x = 0; x < n; x++) {
+      if (!dark[y * n + x]) continue;
+      var q2 = (x - W) * (x - W) + (y - W) * (y - W);
+      if (q2 > reach) continue;
+      var sp = spans(x, y);
+      if (sp[0] >= need && sp[1] >= need) { junction.push([x, y]); if (q2 < jd) { jd = q2; jn = [x, y]; } }
+    }
+    var pt, kind;
+    if (jn) {
+      var lim = (thick * 1.5 + 1) * (thick * 1.5 + 1), sx2 = 0, sy2 = 0, c = 0;
+      junction.forEach(function (j) {
+        if ((j[0] - jn[0]) * (j[0] - jn[0]) + (j[1] - jn[1]) * (j[1] - jn[1]) <= lim) { sx2 += j[0]; sy2 += j[1]; c++; }
+      });
+      pt = [sx2 / c, sy2 / c]; kind = "corner";
+    } else {
+      kind = "line";
+      if (ns[0] >= need && ns[1] < need) pt = [W, near[1] + (ns[5] - ns[4]) / 2];        // horizontal stroke
+      else if (ns[1] >= need && ns[0] < need) pt = [near[0] + (ns[3] - ns[2]) / 2, W];   // vertical stroke
+      else pt = near;                                                                     // diagonal or a dot
+    }
+    return { p: [(cx - W + pt[0] + 0.5) / ppi, (cy - W + pt[1] + 0.5) / ppi], kind: kind };
+  }
+
   // ---- hints ----
   var HINTS = {
-    len: "Click the start, then the end.  Shift = straight line.  Esc cancels.",
+    len: "Click the start, then the end.  Snaps to drawn lines (Alt = free).  Shift = straight line.",
     path: "Click each bend.  Double-click or Enter to finish.  Backspace removes the last point.",
     area: "Click each corner.  Double-click, Enter, or click the first corner to close.",
     count: "Click each item.  Enter or Esc when the count is done.",
-    cal: "Click both ends of a dimension printed on the sheet — the longer, the more accurate."
+    cal: "Click both ends of a dimension printed on the sheet — the longer, the more accurate.",
+    cut: "Draw the opening inside an area — a column, a shaft, an island. Double-click or Enter to subtract it."
   };
   function hint(text, flash) {
     var h = $("hint"); clearTimeout(hintTimer);
@@ -448,13 +598,27 @@
   }
   function commit() {
     if (!draft) return;
-    var d = draft, need = { len: 2, path: 2, area: 3, count: 1 }[d.type];
+    var d = draft, need = { len: 2, path: 2, area: 3, count: 1, cut: 3 }[d.type];
     draft = null;
+    if (d.type === "cut") {
+      if (d.pts.length >= need) {
+        var mid = centroid(d.pts), host = null;
+        for (var i = S.items.length - 1; i >= 0; i--) {
+          if (S.items[i].type === "area" && inside(mid, S.items[i].pts)) { host = S.items[i]; break; }
+        }
+        if (!host) { refresh(); hint("A cutout has to sit inside an area you've already measured.", true); return; }
+        (host.holes = host.holes || []).push(d.pts); ops.push(host.id);
+        if (!logOpen && wrap.clientWidth >= 520) toggleLog(true);
+        save();
+      }
+      refresh(); return;
+    }
     if (d.pts.length >= need) {
+      ops.push("item");
       S.items.push({ id: "m" + Date.now().toString(36) + Math.floor(Math.random() * 1e3),
                      type: d.type, name: nextName(d.type), pts: d.pts,
                      k: d.type === "count" ? 0 : S.scale.k });
-      if (!logOpen) toggleLog(true);
+      if (!logOpen && wrap.clientWidth >= 520) toggleLog(true);
       save();
     }
     refresh();
@@ -462,7 +626,12 @@
   function undo() {
     if (calPts) { calPts = null; $("calbox").style.display = "none"; }
     else if (draft && draft.pts.length) { draft.pts.pop(); if (!draft.pts.length) draft = null; }
-    else if (S.items.length) { S.items.pop(); save(); }
+    else if (S.items.length) {
+      var op = ops.pop(), host = null;
+      if (op && op !== "item") host = S.items.filter(function (o) { return o.id === op; })[0];
+      if (host && host.holes && host.holes.length) host.holes.pop(); else S.items.pop();
+      save();
+    }
     refresh();
   }
 
@@ -470,6 +639,9 @@
   function setTool(t) {
     if (draft && draft.type === "count") commit(); else draft = null;
     calPts = null; $("calbox").style.display = "none";
+    if (t === "cut" && !S.items.some(function (o) { return o.type === "area"; })) {
+      tool = "pan"; refresh(); hint("Measure an area first, then cut openings out of it.", true); return;
+    }
     if ((t === "len" || t === "path" || t === "area") && !S.scale) {
       tool = "pan"; refresh(); toggleMenu(true);
       hint("Set this sheet's scale first — pick it from the list, or Calibrate against a known dimension.", true);
@@ -482,6 +654,7 @@
       b.classList.toggle("on", b.getAttribute("data-tool") === tool);
     });
     wrap.classList.toggle("measuring", tool !== "pan");
+    if (tool !== "pan") { hoverLink = null; wrap.classList.remove("link"); }
     var sb = $("scalebtn");
     if (S.scale) {
       sb.textContent = ""; sb.classList.remove("warn");
@@ -495,6 +668,7 @@
   }
   function toggleLog(open) {
     logOpen = open === undefined ? !logOpen : open;
+    $("log").style.top = (barH() + 4) + "px";      // the bar wraps to two rows on a phone
     $("log").style.display = logOpen ? "flex" : "none"; refresh();
   }
   function renderLog() {
@@ -504,7 +678,7 @@
       e.textContent = "Nothing measured on this sheet yet. Set the scale, pick Length, Run, Area or Count, and click on the drawing.";
       rows.appendChild(e);
     }
-    var totL = 0, totA = 0, totC = 0;
+    var totL = 0, totA = 0, totC = 0, totW = 0;
     S.items.forEach(function (it) {
       var v = valueOf(it), row = document.createElement("div");
       row.className = "row" + (it.id === hot ? " hot" : "");
@@ -522,20 +696,40 @@
       };
       var val = document.createElement("span"); val.className = "val"; val.textContent = v.main;
       if (v.sub) { var sm = document.createElement("small"); sm.textContent = v.sub; val.appendChild(sm); }
+      var hb = null;
+      if (it.type === "len" || it.type === "path") {
+        hb = document.createElement("button"); hb.className = "hb" + (it.h ? " set" : ""); hb.textContent = "H";
+        hb.title = it.h ? "Wall height " + fmtLen(it.h, 48) + " — click to change" : "Add a height to get wall area";
+        hb.onclick = function () {
+          var inp = document.createElement("input"); inp.placeholder = "height, e.g. 10'-0\""; inp.value = it.h ? fmtLen(it.h, 48) : "";
+          row.replaceChild(inp, nm); inp.focus(); inp.select();
+          var done = function (keep) {
+            if (keep) {
+              var v = inp.value.trim() ? parseLen(inp.value) : 0;
+              if (v === null) { hint("Couldn't read that height. Try 10'-0\" or 9.5.", true); }
+              else { if (v) it.h = v; else delete it.h; save(); }
+            }
+            refresh();
+          };
+          inp.onblur = function () { done(true); };
+          inp.onkeydown = function (ev) { ev.stopPropagation(); if (ev.key === "Enter") inp.blur(); if (ev.key === "Escape") { inp.onblur = null; done(false); } };
+        };
+      }
       var x = document.createElement("button"); x.className = "x"; x.textContent = "×"; x.title = "Delete " + TYPE_NAME[it.type].toLowerCase();
       x.onclick = function () { S.items = S.items.filter(function (o) { return o.id !== it.id; }); hot = null; save(); refresh(); };
       row.onmouseenter = function () { hot = it.id; draw(); };
       row.onmouseleave = function () { hot = null; draw(); };
-      row.appendChild(dot); row.appendChild(nm); row.appendChild(val); row.appendChild(x);
+      row.appendChild(dot); row.appendChild(nm); row.appendChild(val); if (hb) row.appendChild(hb); row.appendChild(x);
       rows.appendChild(row);
-      if (it.type === "area") totA += polyArea(it.pts) * it.k * it.k / 144;
+      if (it.type === "area") totA += netArea(it);
       else if (it.type === "count") totC += it.pts.length;
-      else totL += pathLen(it.pts, false) * it.k / 12;
+      else { totL += pathLen(it.pts, false) * it.k / 12; if (it.h) totW += pathLen(it.pts, false) * it.k * it.h / 144; }
     });
     var foot = $("logfoot"); foot.textContent = "";
     var bits = [];
     if (totL) bits.push(fmtNum(totL, 1) + " LF");
     if (totA) bits.push(fmtNum(totA, 1) + " SF");
+    if (totW) bits.push(fmtNum(totW, 1) + " SF wall");
     if (totC) bits.push(totC + " EA");
     var sum = document.createElement("span");
     sum.appendChild(document.createTextNode("Total "));
@@ -547,7 +741,7 @@
       var armed = false;
       clr.onclick = function () {
         if (!armed) { armed = true; clr.textContent = "Sure?"; clr.classList.add("warn"); return; }
-        S.items = []; save(); refresh();
+        S.items = []; ops = []; save(); refresh();
       };
       foot.appendChild(clr);
     }
@@ -601,6 +795,15 @@
     }
     m.appendChild(opt("Calibrate from a known dimension", "K", function () { setTool("cal"); }, "act"));
 
+    var used = [];
+    S.items.forEach(function (it) {
+      if (it.k && used.indexOf(it.k) < 0 && !(k && Math.abs(it.k - k) < 1e-6)) used.push(it.k);
+    });
+    if (used.length) {
+      h = document.createElement("h4"); h.textContent = "Already used on this sheet"; m.appendChild(h);
+      used.forEach(function (u) { m.appendChild(opt(scaleLabel(u), "switch back", function () { setScale(u, scaleLabel(u), "preset"); })); });
+    }
+
     h = document.createElement("h4"); h.textContent = "Architectural"; m.appendChild(h);
     ARCH.forEach(function (s) { m.appendChild(opt(s[0], "", function () { setScale(s[1], s[0], "preset"); }, k === s[1] ? "cur" : "")); });
     h = document.createElement("h4"); h.textContent = "Engineering / site"; m.appendChild(h);
@@ -641,29 +844,52 @@
   // ---- pointer input: a click places a point, a drag pans, in every tool ----
   var ptrs = {}, down = null, pinch = 0;
   function local(e) { var r = wrap.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; }
-  function snap(sx, sy, shift) {
+  function snap(sx, sy, shift, alt) {
+    snapKind = "";
+    if (alt) return toPaper(sx, sy);
     var best = null, bd = 10, all = [], i, j;
     for (i = 0; i < S.items.length; i++) for (j = 0; j < S.items[i].pts.length; j++) all.push(S.items[i].pts[j]);
-    if (draft) for (j = 0; j < draft.pts.length - (draft.type === "area" ? 0 : 1); j++) all.push(draft.pts[j]);
+    for (i = 0; i < S.items.length; i++) (S.items[i].holes || []).forEach(function (h) { h.forEach(function (q) { all.push(q); }); });
+    if (draft) for (j = 0; j < draft.pts.length - ((draft.type === "area" || draft.type === "cut") ? 0 : 1); j++) all.push(draft.pts[j]);
     for (i = 0; i < all.length; i++) {
       var s = toScreen(all[i]), d = Math.hypot(s[0] - sx, s[1] - sy);
       if (d < bd) { bd = d; best = all[i]; }
     }
-    if (best) return [best[0], best[1]];
+    if (best) { snapKind = "point"; return [best[0], best[1]]; }
     var p = toPaper(sx, sy);
     if (shift && draft && draft.pts.length) {
       var a = draft.pts[draft.pts.length - 1], dx = p[0] - a[0], dy = p[1] - a[1];
       var ang = Math.round(Math.atan2(dy, dx) / (Math.PI / 4)) * (Math.PI / 4), len = Math.hypot(dx, dy);
-      p = [a[0] + Math.cos(ang) * len, a[1] + Math.sin(ang) * len];
+      return [a[0] + Math.cos(ang) * len, a[1] + Math.sin(ang) * len];
     }
+    var ink = (tool === "count") ? null : inkSnap(sx, sy);
+    if (ink) { snapKind = ink.kind; return ink.p; }
     return p;
   }
-  function click(sx, sy, shift) {
-    if (tool === "pan" || calPts) return;
-    var p = snap(sx, sy, shift);
+  function linkAt(sx, sy) {
+    if (!A || !A.links) return null;
+    var p = toPaper(sx, sy), pad = 5 / (ppi * V.s);
+    for (var i = 0; i < A.links.length; i++) {
+      var l = A.links[i];
+      if (p[0] >= l.x - pad && p[0] <= l.x + l.w + pad && p[1] >= l.y - pad && p[1] <= l.y + l.h + pad) return l;
+    }
+    return null;
+  }
+  function click(sx, sy, shift, alt) {
+    if (tool === "pan") {
+      var l = linkAt(sx, sy);
+      if (l) {
+        clearTimeout(saveTimer); pending = null;
+        setValue({ seq: Date.now(), type: "goto", page: A.page, sheet_key: sheetKey, to: l.page,
+                   state: JSON.parse(JSON.stringify(S)) });
+      }
+      return;
+    }
+    if (calPts) return;
+    var p = snap(sx, sy, shift, alt);
     if (p[0] < 0 || p[1] < 0 || p[0] > A.page_w_in || p[1] > A.page_h_in) return;   // off the sheet
     if (!draft) draft = { type: tool, pts: [] };
-    if (draft.type === "area" && draft.pts.length >= 3) {
+    if ((draft.type === "area" || draft.type === "cut") && draft.pts.length >= 3) {
       var f = toScreen(draft.pts[0]);
       if (Math.hypot(f[0] - sx, f[1] - sy) < 11) { commit(); return; }
     }
@@ -682,7 +908,7 @@
     var l = local(e); ptrs[e.pointerId] = l;
     var ids = Object.keys(ptrs);
     if (ids.length === 2) { down = null; pinch = Math.hypot(ptrs[ids[0]][0] - ptrs[ids[1]][0], ptrs[ids[0]][1] - ptrs[ids[1]][1]); return; }
-    down = { x: l[0], y: l[1], vx: V.x, vy: V.y, moved: false, shift: e.shiftKey };
+    down = { x: l[0], y: l[1], vx: V.x, vy: V.y, moved: false, shift: e.shiftKey, alt: e.altKey };
   });
   wrap.addEventListener("pointermove", function (e) {
     var l = local(e), ids;
@@ -697,14 +923,18 @@
       if (!down.moved && Math.hypot(l[0] - down.x, l[1] - down.y) > 4) { down.moved = true; wrap.classList.add("dragging"); }
       if (down.moved) { V.x = down.vx + l[0] - down.x; V.y = down.vy + l[1] - down.y; apply(); return; }
     }
-    if (tool !== "pan" && !calPts) { cur = snap(l[0], l[1], e.shiftKey); draw(); }
+    if (tool !== "pan" && !calPts) { cur = snap(l[0], l[1], e.shiftKey, e.altKey); draw(); }
+    else if (tool === "pan" && !down) {
+      var hl = linkAt(l[0], l[1]);
+      if (hl !== hoverLink) { hoverLink = hl; wrap.classList.toggle("link", !!hl); draw(); }
+    }
   });
   function up(e) {
     var l = ptrs[e.pointerId] || local(e);
     delete ptrs[e.pointerId];
     if (Object.keys(ptrs).length < 2) pinch = 0;
     wrap.classList.remove("dragging");
-    if (down && !down.moved && e.type === "pointerup") click(l[0], l[1], e.shiftKey || down.shift);
+    if (down && !down.moved && e.type === "pointerup") click(l[0], l[1], e.shiftKey || down.shift, e.altKey || down.alt);
     down = null;
   }
   wrap.addEventListener("pointerup", up);
@@ -712,7 +942,7 @@
   wrap.addEventListener("pointerleave", function () { cur = null; draw(); });
   wrap.addEventListener("dblclick", function (e) {
     if (e.target.closest("#bar, #menu, #log, #calbox, #zoom")) return;
-    if (draft && (draft.type === "path" || draft.type === "area" || draft.type === "count")) commit();
+    if (draft && (draft.type === "path" || draft.type === "area" || draft.type === "count" || draft.type === "cut")) commit();
   });
   wrap.addEventListener("wheel", function (e) {
     if (e.target.closest("#menu, #log")) return;
@@ -728,7 +958,7 @@
     else if (k === "enter") { if (draft) commit(); }
     else if (k === "backspace" || k === "delete") { if (draft) { undo(); e.preventDefault(); } }
     else if (k === "v") setTool("pan"); else if (k === "l") setTool("len"); else if (k === "p") setTool("path");
-    else if (k === "a") setTool("area"); else if (k === "c") setTool("count"); else if (k === "k") setTool("cal");
+    else if (k === "a") setTool("area"); else if (k === "c") setTool("count"); else if (k === "k") setTool("cal"); else if (k === "x") setTool("cut");
     else if (k === "f") fit();
     else if (k === "+" || k === "=") zoomAt(wrap.clientWidth / 2, wrap.clientHeight / 2, 1.25);
     else if (k === "-") zoomAt(wrap.clientWidth / 2, wrap.clientHeight / 2, 0.8);
@@ -763,7 +993,8 @@
       sheetKey = args.sheet_key;
       var st = args.state || {};
       S = { scale: st.scale || null, items: Array.isArray(st.items) ? st.items : [] };
-      draft = null; calPts = null; cur = null; hot = null; tool = "pan"; scalesBusy = false;
+      draft = null; calPts = null; cur = null; hot = null; tool = "pan"; scalesBusy = false; ops = []; hoverLink = null;
+      wrap.classList.remove("link");
       box_hide(); toggleMenu(false); hint("");
       $("sheet").textContent = args.label || ""; $("sheet").title = args.label || "";
       natW = 0;
@@ -773,7 +1004,7 @@
         fit();
       };
       img.src = args.image;
-      if (S.items.length && !logOpen) toggleLog(true);
+      if (S.items.length && !logOpen && wrap.clientWidth >= 520) toggleLog(true);
       refresh();
     } else if (scalesBusy && args.scales_for === sheetKey && args.scales_found) {
       scalesBusy = false; toggleMenu(true);

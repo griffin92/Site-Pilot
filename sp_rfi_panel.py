@@ -247,27 +247,76 @@ def _issued_card(record, proj):
 
 # --------------------------------------------------------------------- log
 
+STATUSES = ["Open", "Answered", "Closed"]
+
+
+def _date(text):
+    """RFI dates are stored the way they print ('December 06, 2026')."""
+    for fmt in ("%B %d, %Y", "%Y-%m-%d", "%m/%d/%Y"):
+        try:
+            return datetime.strptime(str(text).strip()[:20], fmt).date()
+        except (TypeError, ValueError):
+            continue
+    return None
+
+
+def _standing(r, today):
+    """Status plus the two numbers a log is read for: how long it has been
+    out, and whether the answer is late. The clock stops when it's answered."""
+    status = r.get("status") if r.get("status") in STATUSES else "Open"
+    issued = _date(r.get("date")) or _date(str(r.get("created", ""))[:10])
+    due = _date(r.get("due"))
+    end = (_date(r.get("answered")) or today) if status != "Open" else today
+    days = max(0, (end - issued).days) if issued else None
+    late = 0
+    if status == "Open" and due and today > due:
+        late = (today - due).days
+    return status, days, late
+
+
 def _log(pid, proj):
     past = _rfis(pid)
     if not past:
         return
+    today = datetime.now().date()
     st.divider()
     st.markdown('<div class="module-tag">RFI Log</div>', unsafe_allow_html=True)
-    st.dataframe(pd.DataFrame([{
-        "#": r.get("number"), "Issued": r.get("date", ""), "Subject": r.get("subject", ""),
-        "To": r.get("to_name", ""), "Priority": r.get("priority", ""),
-        "Response by": r.get("due", ""), "Sheets": r.get("sheets", ""),
-    } for r in past]), hide_index=True, **compat.stretch())
 
-    c1, c2, _ = st.columns([1.6, 1, 2])
+    table, n_open, n_late, turnaround = [], 0, 0, []
+    for r in past:
+        status, days, late = _standing(r, today)
+        n_open += status == "Open"
+        n_late += bool(late)
+        if status != "Open" and days is not None:
+            turnaround.append(days)
+        table.append({
+            "#": r.get("number"), "Status": f"OVERDUE {late}d" if late else status,
+            "Subject": r.get("subject", ""), "To": r.get("to_name", ""),
+            "Issued": r.get("date", ""), "Response by": r.get("due", ""),
+            "Days out": days, "Priority": r.get("priority", ""),
+            "Sheets": r.get("sheets", ""),
+            "Response": str(r.get("response") or "")[:300],
+        })
+    bits = [f"**{n_open} open**"]
+    if n_late:
+        bits.append(f"**{n_late} overdue**")
+    bits.append(f"{len(past) - n_open} answered or closed")
+    if turnaround:
+        bits.append(f"average {sum(turnaround) / len(turnaround):.0f} days to answer")
+    (st.warning if n_late else st.caption)(" · ".join(bits))
+
+    df = pd.DataFrame(table)
+    st.dataframe(df, hide_index=True, **compat.stretch(),
+                 column_config={"Response": st.column_config.TextColumn(width="medium")})
+
+    labels = {f"RFI #{r.get('number')} — {str(r.get('subject', ''))[:48]}": r for r in past}
+    c1, c2, c3 = st.columns([2, 1, 1], vertical_alignment="bottom")
     with c1:
-        labels = {f"RFI #{r.get('number')} — {str(r.get('subject', ''))[:48]}": r for r in past}
-        pick = st.selectbox("Re-download", list(labels), label_visibility="collapsed",
-                            key="rfi_pick")
+        pick = st.selectbox("RFI", list(labels), label_visibility="collapsed", key="rfi_pick")
+    chosen = labels[pick]
     with c2:
-        chosen = labels[pick]
         if chosen.get("question") is None or "recipient" not in chosen:
-            st.caption("Issued before full copies were kept — not re-downloadable.")
+            st.caption("Issued before full copies were kept — no PDF.")
         else:
             try:
                 st.download_button("Download PDF", _pdf_for(chosen, proj),
@@ -275,3 +324,41 @@ def _log(pid, proj):
                                    key="rfi_dl_old", **compat.stretch())
             except Exception as e:
                 st.caption(f"Couldn't rebuild this PDF: {e}")
+    with c3:
+        st.download_button(
+            "Download log (.csv)", df.to_csv(index=False).encode("utf-8"),
+            f"RFI_Log_{proj.get('number') or proj.get('name', 'project')}.csv", "text/csv",
+            key="rfi_log_csv", **compat.stretch())
+
+    status, days, late = _standing(chosen, today)
+    num = chosen.get("number")
+    with st.expander(f"Update RFI #{num} — {status}"
+                     + (f", {late} days overdue" if late else ""), expanded=False):
+        with st.form(f"rfi_update_{num}", border=False):
+            u1, u2, u3 = st.columns(3)
+            new_status = u1.selectbox("Status", STATUSES, index=STATUSES.index(status))
+            answered = u2.date_input("Date answered", format="MM/DD/YYYY",
+                                     value=_date(chosen.get("answered")) or today)
+            by = u3.text_input("Responded by", value=chosen.get("responded_by", "")
+                               or chosen.get("to_name", ""))
+            response = st.text_area("Response received", height=110,
+                                    value=chosen.get("response", ""),
+                                    placeholder="Paste or summarise the design team's answer. "
+                                                "It prints on the RFI's PDF.")
+            if st.form_submit_button("Save", type="primary"):
+                if new_status != "Open" and not response.strip():
+                    st.warning("Record the response before marking it answered — an RFI "
+                               "closed with no answer on file is no use at closeout.")
+                else:
+                    fields = {"status": new_status, "response": response.strip(),
+                              "responded_by": by.strip() if new_status != "Open" else "",
+                              "answered": answered.strftime("%B %d, %Y")
+                              if new_status != "Open" else ""}
+                    chosen.update(fields)             # the session's copy
+                    ok = firebase.doc_set(COL_RFIS, f"{pid}_{num}", fields)
+                    if not ok and firebase.is_live():
+                        st.session_state.rfi_msg = ("warning", projects.save_note("lost"))
+                    else:
+                        st.session_state.rfi_msg = ("success", f"RFI #{num} updated — "
+                                                               f"{new_status}.")
+                    st.rerun()

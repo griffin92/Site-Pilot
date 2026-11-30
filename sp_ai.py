@@ -14,12 +14,14 @@ keys on the short fingerprint.
 """
 import gc
 import hashlib
+import html
 import io
 import json
 import math
 import os
 import re
 import random
+import subprocess
 import tempfile
 import threading
 import time
@@ -163,6 +165,35 @@ def page_inches(file_bytes, page_num=1):
         return sizes.get(int(page_num)) or sizes.get(1) or (36.0, 24.0)
     except Exception:
         return 36.0, 24.0
+
+
+@st.cache_data(show_spinner=False, max_entries=48)
+def _page_words(key, page_num, _file_bytes):
+    """[(text, x, y, w, h)] in inches from the sheet's top-left, for words
+    that could be a sheet number. Vector PDFs only -- a scanned set has no
+    text layer and returns nothing, which is a fine outcome."""
+    try:
+        out = subprocess.run(
+            ["pdftotext", "-bbox", "-f", str(page_num), "-l", str(page_num),
+             _pdf_path(key, _file_bytes), "-"],
+            capture_output=True, timeout=25).stdout.decode("utf-8", "replace")
+    except Exception:
+        return []
+    words = []
+    for m in re.finditer(r'<word xMin="([\d.]+)" yMin="([\d.]+)" xMax="([\d.]+)" '
+                         r'yMax="([\d.]+)">(.*?)</word>', out):
+        text = html.unescape(m.group(5)).strip()
+        if not (2 <= len(text) <= 18) or not re.search(r"\d", text):
+            continue
+        x0, y0, x1, y1 = (float(m.group(i)) / 72.0 for i in range(1, 5))
+        words.append((text, round(x0, 3), round(y0, 3), round(x1 - x0, 3), round(y1 - y0, 3)))
+        if len(words) >= 6000:
+            break
+    return words
+
+
+def page_words(file_bytes, page_num):
+    return _page_words(doc_key(file_bytes), page_num, file_bytes)
 
 
 # ---------------------------------------------------------------- rendering

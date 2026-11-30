@@ -186,6 +186,20 @@ def build_pdf(rfi, project, recipient, company="SCK Contractors"):
     if rfi.get("suggested_resolution"):
         _section(pdf, "Suggested Resolution (for design team review)", rfi["suggested_resolution"])
 
+    if str(rfi.get("response") or "").strip():
+        # Answered: the response is part of the record, so it prints.
+        _section(pdf, "Response", rfi["response"])
+        pdf.ln(2)
+        pdf.set_x(14)
+        pdf.set_font("helvetica", "", 8.5)
+        pdf.set_text_color(*STEEL)
+        by = " | ".join(x for x in (
+            f"Responded by: {rfi['responded_by']}" if rfi.get("responded_by") else "",
+            f"Date: {rfi['answered']}" if rfi.get("answered") else "",
+            f"Status: {rfi.get('status', 'Answered')}") if x)
+        pdf.cell(188, 5, _clean(by))
+        return bytes(pdf.output())
+
     # Response block -- left blank for the recipient.
     # Break to a new page ONLY if the whole block genuinely won't fit; the
     # earlier fixed threshold orphaned it onto page 2 with 7cm of page 1 free.

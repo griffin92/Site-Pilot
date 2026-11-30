@@ -239,6 +239,13 @@ div[data-testid="stTabs"] button[aria-selected="true"] { color: var(--text-color
    <div> in one markdown call and closed it in another, which Streamlit
    renders as an empty box ABOVE the content it was meant to hold. */
 [class*="st-key-spcard_"] { border-radius: 4px !important; border: 1px solid var(--sp-border) !important; border-top: 3px solid var(--sp-steel) !important; background-color: var(--secondary-background-color); padding: 16px 18px 18px !important; }
+/* Phones: Streamlit stacks columns, which would turn the sheet bar into four
+   full-width rows. Keep the dropdown (and Back), drop the arrows and counter. */
+@media (max-width: 640px) {
+    .st-key-active_sheet_prev, .st-key-active_sheet_next, .sheet-count { display: none !important; }
+    .block-container { padding-left: 0.8rem; padding-right: 0.8rem; }
+    .tb-field { min-width: 0; padding: 6px 10px; }
+}
 .sheet-count { font-family: 'IBM Plex Mono', monospace; font-size: 0.74em; font-weight: 600; letter-spacing: 0.04em; color: var(--text-color); opacity: .62; text-align: right; white-space: nowrap; }
 .kv { font-family: 'IBM Plex Mono', monospace; font-size: 0.74em; line-height: 1.7; color: inherit; opacity: .86; }
 .kv b { font-weight: 600; opacity: 1; }

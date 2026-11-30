@@ -11,7 +11,8 @@ from datetime import datetime
 import streamlit as st
 
 st.set_page_config(page_title="Site Pilot", layout="wide",
-                   page_icon="■", initial_sidebar_state="expanded")
+                   page_icon="■", initial_sidebar_state="auto")   # auto: open on a laptop,
+# closed on a phone, where an open sidebar covers the whole drawing
 
 from sp_config import THEME_CSS
 import sp_ai as ai
@@ -417,7 +418,7 @@ with tab_plans:
     active = viewer.sheet_picker(drawing_index)
     if active:
         viewer.render(proj, file_bytes, active,
-                      drawing_index.get(str(active), f"Page {active}"))
+                      drawing_index.get(str(active), f"Page {active}"), drawing_index)
         viewer.measurement_log(proj, drawing_index, active)
         with st.expander("Sheet thumbnails", expanded=False):
             viewer.thumbnail_rail(file_bytes, drawing_index, active)

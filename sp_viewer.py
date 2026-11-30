@@ -15,6 +15,7 @@ import html
 import json
 import math
 import os
+import re
 from datetime import datetime
 
 import streamlit as st
@@ -57,6 +58,12 @@ def fmt_feet_inches(inches, k=48):
     return f"{ft}'-{whole}{f}\""
 
 
+def _poly_area(pts):
+    return abs(sum(pts[i][0] * pts[(i + 1) % len(pts)][1]
+                   - pts[(i + 1) % len(pts)][0] * pts[i][1]
+                   for i in range(len(pts)))) / 2
+
+
 def quantity(item):
     """(quantity, unit, detail) for one measurement, from its stored points."""
     pts, k, kind = item.get("pts") or [], float(item.get("k") or 0), item.get("type")
@@ -66,11 +73,23 @@ def quantity(item):
     run = sum(seg(pts[i - 1], pts[i]) for i in range(1, len(pts)))
     if kind == "area":
         closed = run + (seg(pts[-1], pts[0]) if len(pts) > 2 else 0)
-        area = abs(sum(pts[i][0] * pts[(i + 1) % len(pts)][1]
-                       - pts[(i + 1) % len(pts)][0] * pts[i][1]
-                       for i in range(len(pts)))) / 2
-        return area * k * k / 144.0, "SF", f"perimeter {fmt_feet_inches(closed * k, k)}"
+        holes = item.get("holes") or []
+        net = max(0.0, _poly_area(pts) - sum(_poly_area(h) for h in holes))
+        detail = f"perimeter {fmt_feet_inches(closed * k, k)}"
+        if holes:
+            detail += (f"; gross {_poly_area(pts) * k * k / 144.0:,.1f} SF less "
+                       f"{len(holes)} cutout{'s' if len(holes) != 1 else ''}")
+        return net * k * k / 144.0, "SF", detail
     return run * k / 12.0, "LF", fmt_feet_inches(run * k, k)
+
+
+def wall_area(item):
+    """(square feet, detail) for a length or run that has a height, else None."""
+    h = float(item.get("h") or 0)
+    if item.get("type") not in ("len", "path") or h <= 0:
+        return None
+    lf, _, _ = quantity(item)
+    return lf * h / 12.0, f"{lf:,.1f} LF x {fmt_feet_inches(h, 48)} high"
 
 
 def _clean_state(state):
@@ -92,8 +111,16 @@ def _clean_state(state):
             k = float(it.get("k") or 0)
             if not pts or (it["type"] != "count" and k <= 0):
                 continue
-            out["items"].append({"id": str(it.get("id", ""))[:24], "type": it["type"],
-                                 "name": str(it.get("name", ""))[:40], "pts": pts, "k": k})
+            clean = {"id": str(it.get("id", ""))[:24], "type": it["type"],
+                     "name": str(it.get("name", ""))[:40], "pts": pts, "k": k}
+            if it["type"] == "area" and it.get("holes"):
+                holes = [[[round(float(p[0]), 4), round(float(p[1]), 4)] for p in h[:200]]
+                         for h in it["holes"][:40] if len(h) >= 3]
+                if holes:
+                    clean["holes"] = holes
+            if it["type"] in ("len", "path") and 0 < float(it.get("h") or 0) < 2400:
+                clean["h"] = float(it["h"])
+            out["items"].append(clean)
         except (TypeError, ValueError, KeyError, IndexError, AttributeError):
             continue
     return out
@@ -144,12 +171,54 @@ def measurement_rows(pid, sig, drawing_index):
             rows.append({"page": page, "id": it["id"], "Sheet": sheet, "Name": it["name"],
                          "Type": TYPES[it["type"]][0], "Qty": round(qty, 2), "Unit": unit,
                          "Detail": detail, "Scale": scale})
+            wall = wall_area(it)
+            if wall:
+                rows.append({"page": page, "id": it["id"] + ":wall", "Sheet": sheet,
+                             "Name": f"{it['name']} wall", "Type": "Wall area",
+                             "Qty": round(wall[0], 2), "Unit": "SF", "Detail": wall[1],
+                             "Scale": scale})
     return rows
 
 
 # ------------------------------------------------------------------ viewer
 
-def render(proj, file_bytes, page_num, sheet_label, height=760):
+def sheet_number(name):
+    """'A-101 - FLOOR PLAN' -> 'A101'. '' when there's no number to speak of."""
+    m = re.match(r"\s*([A-Za-z]{1,3}[\s\-.]?\d[0-9A-Za-z.\-]*)", str(name or ""))
+    norm = re.sub(r"[^A-Z0-9]", "", m.group(1).upper()) if m else ""
+    ok = 2 <= len(norm) <= 9
+    return norm if ok else ""
+
+
+def sheet_links(file_bytes, page_num, drawing_index):
+    """Places on this sheet where another sheet's number is printed -- detail
+    and section callouts, 'SEE A-501' notes, the drawing list on the cover.
+    Each becomes a click-through in the viewer."""
+    numbers = {}
+    for k, name in drawing_index.items():
+        n = sheet_number(name)
+        if n:
+            numbers.setdefault(n, int(k))
+    if len(numbers) < 2:
+        return []
+    links, seen = [], set()
+    for text, x, y, w, h in ai.page_words(file_bytes, page_num):
+        # "3/A-501" -> the part after the slash; trailing punctuation dropped
+        for part in reversed(re.split(r"[/\\,;()]", text.upper())):
+            target = numbers.get(re.sub(r"[^A-Z0-9]", "", part))
+            if target and target != int(page_num):
+                spot = (round(x, 1), round(y, 1), target)
+                if spot not in seen:
+                    seen.add(spot)
+                    links.append({"x": x, "y": y, "w": w, "h": h, "page": target,
+                                  "label": str(drawing_index.get(str(target), ""))[:44]})
+                break
+        if len(links) >= 400:
+            break
+    return links
+
+
+def render(proj, file_bytes, page_num, sheet_label, drawing_index=None, height=760):
     """Draw the viewer for one sheet and persist whatever it sends back."""
     pid, sig = proj["id"], proj.get("pdf_sig", "")
     try:
@@ -168,6 +237,8 @@ def render(proj, file_bytes, page_num, sheet_label, height=760):
         state=_markups(pid, sig).get(int(page_num)) or {"scale": None, "items": []},
         scales_found=(found or {}).get("scales"), scales_note=(found or {}).get("note", ""),
         scales_for=sheet_key if found else None,
+        links=sheet_links(file_bytes, page_num, drawing_index or {}),
+        chrome=st.session_state.get("_viewer_chrome", 262),
         key="plan_viewer", default=None,
     )
 
@@ -180,6 +251,21 @@ def render(proj, file_bytes, page_num, sheet_label, height=760):
         return
     status = _save_markup(pid, sig, ev_page, event.get("state"))
     st.session_state._markup_save = status
+
+    if event.get("type") == "goto" and event.get("sheet_key") == sheet_key:
+        try:
+            target = int(event.get("to"))
+        except (TypeError, ValueError):
+            return
+        if str(target) in (drawing_index or {}):
+            trail = st.session_state.setdefault("sheet_trail", [])
+            trail.append(int(page_num))
+            del trail[:-12]
+            st.session_state.active_sheet = target
+            # The target may be another trade. The filter is a widget, so it
+            # can only be changed before it is drawn -- on the next run.
+            st.session_state._clear_disc = True
+            st.rerun()
 
     if event.get("type") == "detect_scale" and event.get("sheet_key") == sheet_key:
         with st.spinner("Reading the scales printed on this sheet..."):
@@ -246,7 +332,9 @@ def _send_to_estimate(rows):
                 "quantity": r["Qty"], "unit": r["Unit"], "unit_cost": 0.0,
                 "confidence": "Medium", "sheet": r["Sheet"],
                 "basis": "Measured in Plan Room"
-                         + (f" at {r['Scale']}" if r["Scale"] else ""), "_mid": mid}
+                         + (f" at {r['Scale']}" if r["Scale"] else "")
+                         + (f" — {r['Detail']}" if r["Type"] == "Wall area" else ""),
+                "_mid": mid}
         if mid in by_mid:
             if by_mid[mid].get("quantity") != line["quantity"]:
                 by_mid[mid]["quantity"] = line["quantity"]
@@ -285,6 +373,22 @@ def sheet_labels(drawing_index):
     return pages, labels, mapping
 
 
+DISCIPLINES = {
+    "G": "General", "T": "Title", "C": "Civil", "L": "Landscape", "D": "Demolition",
+    "A": "Architectural", "AD": "Demolition", "I": "Interiors", "ID": "Interiors",
+    "S": "Structural", "M": "Mechanical", "H": "HVAC", "E": "Electrical", "P": "Plumbing",
+    "FP": "Fire Protection", "FA": "Fire Alarm", "F": "Fire Protection",
+    "K": "Kitchen", "FS": "Food Service", "QF": "Food Service", "Q": "Equipment",
+    "LV": "Low Voltage", "TC": "Telecom", "SE": "Security",
+}
+
+
+def discipline(name):
+    """'M-201 - HVAC PLAN' -> 'M'. '' for unnamed sheets."""
+    m = re.match(r"\s*([A-Za-z]{1,3})[\s\-.]?\d", str(name or ""))
+    return m.group(1).upper() if m else ""
+
+
 def _goto(key, page):
     st.session_state[key] = page
 
@@ -295,36 +399,79 @@ def _picked(key, mapping):
         st.session_state[key] = page
 
 
+def _back(key):
+    trail = st.session_state.get("sheet_trail") or []
+    if trail:
+        st.session_state[key] = trail.pop()
+        st.session_state.sheet_disc = None
+
+
 def sheet_picker(drawing_index, key="active_sheet"):
-    """Sheet selector + prev/next. Returns the selected page number.
+    """Discipline filter, sheet selector, prev/next, back. Returns the page.
 
     ONE source of truth: st.session_state[key]. The dropdown is re-pointed at
     it before it is drawn on every run. The earlier version let the dropdown
     keep its own state, so pressing Next moved the sheet and the dropdown
     immediately moved it back.
     """
-    pages, labels, label_to_page = sheet_labels(drawing_index)
-    if not pages:
+    all_pages, all_labels, label_to_page = sheet_labels(drawing_index)
+    if not all_pages:
         return None
-    if st.session_state.get(key) not in pages:
-        st.session_state[key] = pages[0]
+    if st.session_state.get(key) not in all_pages:
+        st.session_state[key] = all_pages[0]
+
+    # Disciplines, in the order they appear in the set
+    groups = {}
+    for p in all_pages:
+        d = discipline(drawing_index.get(str(p)))
+        if d:
+            groups.setdefault(d, []).append(p)
+    pages, labels = all_pages, all_labels
+    # Page height taken up above the drawing, so the viewer can size itself
+    # to end exactly at the bottom of the window.
+    st.session_state._viewer_chrome = 262
+    if len(groups) >= 2 and len(all_pages) >= 8 and hasattr(st, "pills"):
+        st.session_state._viewer_chrome = 316
+        if st.session_state.pop("_clear_disc", False) or \
+                st.session_state.get("sheet_disc") not in groups:
+            st.session_state.sheet_disc = None
+        pick = st.pills(
+            "Discipline", list(groups), key="sheet_disc", label_visibility="collapsed",
+            format_func=lambda d: f"{d} · {len(groups[d])}",
+            help="Show one trade's sheets. Click it again to show the whole set. "
+                 + ", ".join(f"{d} = {DISCIPLINES[d]}" for d in groups if d in DISCIPLINES))
+        if pick:
+            pages = groups[pick]
+            labels = [l for l in all_labels if label_to_page[l] in pages]
+            if st.session_state[key] not in pages:
+                st.session_state[key] = pages[0]
+
     pos = pages.index(st.session_state[key])
     st.session_state[f"{key}_sel"] = labels[pos]
+    trail = st.session_state.get("sheet_trail") or []
 
-    c_prev, c_sel, c_next, c_n = st.columns([0.6, 7, 0.6, 1.1], vertical_alignment="center")
-    with c_prev:
+    widths = [0.6, 7, 0.6, 1.1] + ([1.6] if trail else [])
+    cols = st.columns(widths, vertical_alignment="center")
+    with cols[0]:
         st.button("◀", key=f"{key}_prev", disabled=(pos == 0), help="Previous sheet",
                   on_click=_goto, args=(key, pages[max(0, pos - 1)]), **compat.stretch())
-    with c_sel:
+    with cols[1]:
         st.selectbox("Sheet", labels, label_visibility="collapsed", key=f"{key}_sel",
-                     on_change=_picked, args=(key, label_to_page))
-    with c_next:
+                     on_change=_picked, args=(key, label_to_page),
+                     help="Type any part of a sheet number or title to search.")
+    with cols[2]:
         st.button("▶", key=f"{key}_next", disabled=(pos == len(pages) - 1), help="Next sheet",
                   on_click=_goto, args=(key, pages[min(len(pages) - 1, pos + 1)]),
                   **compat.stretch())
-    with c_n:
+    with cols[3]:
         st.markdown(f'<div class="sheet-count">{pos + 1} / {len(pages)}</div>',
                     unsafe_allow_html=True)
+    if trail:
+        with cols[4]:
+            back_to = str(drawing_index.get(str(trail[-1]), f"Page {trail[-1]}"))
+            st.button(f"↩ {back_to.split(' - ')[0][:10]}", key=f"{key}_back",
+                      help=f"Back to {back_to}", on_click=_back, args=(key,),
+                      **compat.stretch())
     return st.session_state[key]
 
 
