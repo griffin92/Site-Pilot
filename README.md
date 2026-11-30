@@ -116,6 +116,22 @@ instead of firing more doomed calls.
 **Results are structured JSON merged in Python.** Never a model "merge pass"
 for records — it drops and rewords them.
 
+**An answer has to quote the drawing, and the quote is checked.** Q&A returns
+the printed text each answer rests on. `sp_viewer.find_quote` looks for that
+exact text in the sheet's text layer: found, it becomes a jump that boxes the
+spot; not found, it is shown as unconfirmed. The model's claim about where
+something is never decides where the box goes -- the PDF's own text does.
+(Scanned sets have no text layer, so every quote shows as unconfirmed there.)
+
+**A clash finding is already an RFI's question, references and impact,** so
+one click drafts it (`sp_rfi_panel.start_from_finding`). It opens in review;
+nothing is numbered until issued, and the finding then shows its RFI number.
+
+**A spoken daily note is filed, not interpreted.** `sp_daily.from_recording`
+sends the audio with instructions to file only what was said and write
+[unclear] rather than guess. The word-for-word transcript is shown beside the
+fields, which are added to (never replaced) and saved only by the user.
+
 **A daily report is a record, so the AI only touches wording.** Weather is
 looked up, then shown in editable fields; the source is credited only if the
 figures were left as fetched. Headcounts and man-hours are summed in Python.

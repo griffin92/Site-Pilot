@@ -11,6 +11,7 @@ abandoned draft left a hole in the log, and a gap in RFI numbers is exactly
 what gets questioned at closeout.
 """
 import json
+import re
 from datetime import datetime, timedelta
 
 import pandas as pd
@@ -20,6 +21,7 @@ import sp_compat as compat
 import sp_firebase as firebase
 import sp_projects as projects
 import sp_rfi as rfi_engine
+import sp_viewer as viewer
 from sp_config import COL_RFIS
 
 DRAFT_FIELDS = ("subject", "background", "question", "impact", "suggested_resolution")
@@ -64,6 +66,52 @@ def _pdf_for(record, proj):
 
 def _filename(record, proj):
     return f"RFI_{int(record['number']):03d}_{proj.get('number') or proj.get('name', 'project')}.pdf"
+
+
+PRIORITY_FOR = {"critical": ("Urgent", 3), "high": ("High", 5)}     # severity -> (priority, days)
+
+
+def rfi_for_issue(pid, issue):
+    """The RFI already issued for an audit finding, if there is one."""
+    for r in _rfis(pid):
+        if (r.get("source") or {}).get("issue") == issue:
+            return r
+    return None
+
+
+def start_from_finding(proj, finding, drawing_index):
+    """Turn one clash-audit finding into an RFI draft, ready for review.
+
+    The audit already says what is wrong, where, and what it costs if nobody
+    asks -- that is an RFI's question, references and impact. This drafts it
+    and opens the review step; nothing is issued or numbered until you say so.
+    """
+    pid = proj["id"]
+    issue, impact = str(finding.get("issue", "")).strip(), str(finding.get("impact", "")).strip()
+    cited = {viewer._norm(t) for t in
+             re.findall(r"[A-Za-z]{1,3}[-.]?\d[0-9A-Za-z.\-]*", str(finding.get("sheets", "")))}
+    sheets = [str(name) for _, name in sorted(drawing_index.items(), key=lambda kv: int(kv[0]))
+              if viewer.sheet_number(name) and viewer.sheet_number(name) in cited]
+    sheet_text = ", ".join(dict.fromkeys(sheets)) or str(finding.get("sheets", ""))
+    recipient = dict((_rfis(pid) or [{}])[0].get("recipient", {}))      # same architect as last time
+    priority, days = PRIORITY_FOR.get(str(finding.get("severity", "")).lower(), ("Normal", 7))
+
+    drafted = rfi_engine.draft(
+        proj, recipient, "", f"Found on a coordination review of the drawings: {issue}",
+        sheets=sheet_text, impact_notes=impact)
+    fallback = drafted.pop("_fallback", None)
+    drafted.update({"due": (datetime.now() + timedelta(days=days)).strftime("%B %d, %Y"),
+                    "priority": priority, "sheets": sheet_text, "spec_section": "",
+                    "recipient": recipient,
+                    "source": {"kind": "clash", "issue": issue,
+                               "category": finding.get("category", "")}})
+    st.session_state.rfi_draft = drafted
+    st.session_state.pop("rfi_issued", None)
+    st.session_state._goto_tab = "RFIs"
+    st.session_state.rfi_msg = ("warning", f"**AI drafting failed** — the finding itself is "
+                                           f"loaded below to edit. {fallback}") if fallback else (
+        "info", "Drafted from the clash audit. **Read it, add who it goes to, then issue it.** "
+                "Nothing has been numbered or logged yet.")
 
 
 def render(proj, drawing_index):
@@ -173,14 +221,18 @@ def _review(pid, proj, draft):
     st.markdown(f'<div class="ref-header">Review draft — will be issued as RFI #{number}</div>',
                 unsafe_allow_html=True)
     recip = draft.get("recipient", {})
-    st.caption(f"To {recip.get('name') or '—'}"
-               + (f", {recip['company']}" if recip.get("company") else "")
-               + f" · {draft.get('priority', 'Normal')} · response by {draft.get('due', '')}"
-               + (f" · {draft['sheets']}" if draft.get("sheets") else ""))
+    st.caption(f"{draft.get('priority', 'Normal')} priority · response by {draft.get('due', '')}"
+               + (f" · {draft['sheets']}" if draft.get("sheets") else "")
+               + (" · from the clash audit" if draft.get("source") else ""))
 
     # A form, so the text you issue is exactly the text on screen. Without it
     # a last edit could still be in flight when the button was pressed.
     with st.form("rfi_review"):
+        r1, r2, r3, r4 = st.columns(4)
+        to_name = r1.text_input("To (name)", value=recip.get("name", ""), placeholder="Jane Doe, AIA")
+        to_company = r2.text_input("Company", value=recip.get("company", ""))
+        to_email = r3.text_input("Email", value=recip.get("email", ""))
+        from_name = r4.text_input("From (you)", value=recip.get("from_name", ""))
         subject = st.text_input("Subject", value=draft.get("subject", ""))
         background = st.text_area("Background", value=draft.get("background", ""), height=70)
         question = st.text_area("Information requested", value=draft.get("question", ""),
@@ -189,7 +241,7 @@ def _review(pid, proj, draft):
         resolution = st.text_area("Suggested resolution",
                                   value=draft.get("suggested_resolution", ""), height=70)
         company = st.text_input("Your company (on the letterhead)",
-                                value=st.session_state.get("rfi_company", "SCK Contractors"))
+                                value=projects.company(proj))
         c_a, c_b, _ = st.columns([1.3, 1, 2.2])
         go = c_a.form_submit_button(f"Issue RFI #{number}", type="primary")
         drop = c_b.form_submit_button("Discard draft")
@@ -201,6 +253,11 @@ def _review(pid, proj, draft):
         if not question.strip():
             st.warning("The RFI needs a question before it can be issued.")
             return
+        if not to_name.strip():
+            st.warning("Add who the RFI goes to before issuing it.")
+            return
+        recip = {"name": to_name.strip(), "company": to_company.strip(),
+                 "email": to_email.strip(), "from_name": from_name.strip()}
         record = {
             "project_id": pid, "number": number,
             "subject": subject.strip(), "background": background.strip(),
@@ -209,7 +266,7 @@ def _review(pid, proj, draft):
             "date": datetime.now().strftime("%B %d, %Y"),
             "due": draft.get("due", ""), "priority": draft.get("priority", "Normal"),
             "sheets": draft.get("sheets", ""), "spec_section": draft.get("spec_section", ""),
-            "recipient": recip, "company": company.strip(),
+            "recipient": recip, "company": company.strip(), "source": draft.get("source"),
             "to_name": recip.get("name", ""), "to_company": recip.get("company", ""),
             "created": datetime.now().isoformat(),
         }
@@ -220,6 +277,8 @@ def _review(pid, proj, draft):
             return
         status = _issue(pid, record)
         st.session_state.rfi_company = company.strip()
+        if company.strip() and company.strip() != proj.get("company"):
+            projects.update_project(pid, company=company.strip())
         st.session_state.rfi_issued = record
         st.session_state.pop("rfi_draft", None)
         note = projects.save_note(status)

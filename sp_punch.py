@@ -397,7 +397,7 @@ def render(proj, drawing_index):
                 "List by trade (PDF)",
                 _pdf_cached(json.dumps(shown, sort_keys=True, default=str),
                             json.dumps(slim, sort_keys=True), json.dumps(drawing_index),
-                            st.session_state.get("rfi_company", "SCK Contractors"),
+                            projects.company(proj),
                             with_photos, blobs),
                 f"Punch_{proj.get('number') or proj.get('name', 'project')}_"
                 f"{today.strftime('%Y%m%d')}.pdf", "application/pdf", key="punch_pdf",

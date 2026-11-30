@@ -119,6 +119,13 @@ def update_project(pid, **fields):
     return status
 
 
+def company(proj):
+    """Whose name goes on the PDFs this project issues. Set per project, so
+    a demo project can carry a different name from a live job."""
+    return (proj or {}).get("company") or st.session_state.get("rfi_company") \
+        or "SCK Contractors"
+
+
 def delete_project(pid):
     firebase.doc_delete(COL_PROJECTS, pid)
     _local_store().pop(pid, None)

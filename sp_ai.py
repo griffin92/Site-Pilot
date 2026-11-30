@@ -205,6 +205,35 @@ def page_words(file_bytes, page_num):
     return _page_words(doc_key(file_bytes), page_num, file_bytes)
 
 
+@st.cache_resource(show_spinner=False, max_entries=40)
+def _page_text(key, page_num, _file_bytes):
+    """EVERY word on the sheet with its position, in reading order. Used to
+    find a quoted phrase on the drawing, so nothing is filtered out. Only
+    fetched for sheets an answer actually cites."""
+    try:
+        out = subprocess.run(
+            ["pdftotext", "-bbox", "-f", str(page_num), "-l", str(page_num),
+             _pdf_path(key, _file_bytes), "-"],
+            capture_output=True, timeout=12).stdout.decode("utf-8", "replace")
+    except Exception:
+        return []
+    words = []
+    for m in re.finditer(r'<word xMin="([\d.]+)" yMin="([\d.]+)" xMax="([\d.]+)" '
+                         r'yMax="([\d.]+)">(.*?)</word>', out):
+        text = html.unescape(m.group(5)).strip()
+        if not text:
+            continue
+        x0, y0, x1, y1 = (float(m.group(i)) / 72.0 for i in range(1, 5))
+        words.append((text, round(x0, 3), round(y0, 3), round(x1 - x0, 3), round(y1 - y0, 3)))
+        if len(words) >= 60000:
+            break
+    return words
+
+
+def page_text(file_bytes, page_num):
+    return _page_text(doc_key(file_bytes), page_num, file_bytes)
+
+
 # ---------------------------------------------------------------- rendering
 
 @st.cache_data(show_spinner=False, max_entries=12)
@@ -628,7 +657,7 @@ def _part_bytes(parts):
 
 def scan(file_bytes, pages, system_prompt, user_prompt, label_fn=None,
          detail=True, as_json=True, batch_size=None, temperature=0.15,
-         progress_label="Analyzing sheets"):
+         progress_label="Analyzing sheets", json_text=False):
     """Run one prompt across many sheets, in bounded groups, in parallel.
 
     Returns (outputs, report). With as_json=True, outputs is a flat list of
@@ -658,7 +687,9 @@ def scan(file_bytes, pages, system_prompt, user_prompt, label_fn=None,
             return generate_json(payload, system_prompt, temperature, default=None,
                                  with_error=True)
         try:
-            return generate(payload, system_prompt, temperature), None
+            # json_text: one JSON OBJECT per group, returned as text for the
+            # caller to parse (as_json flattens arrays of records instead)
+            return generate(payload, system_prompt, temperature, json_mode=json_text), None
         except Exception as e:
             return None, e
 

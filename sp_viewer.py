@@ -16,6 +16,7 @@ import json
 import math
 import os
 import re
+import time
 from datetime import datetime
 
 import streamlit as st
@@ -215,6 +216,101 @@ def _beside(a, b):
     gap = bx - (ax + aw)
     level = abs((ay + ah / 2) - (by + bh / 2)) <= 0.6 * max(ah, bh)
     return level and -0.2 * bh <= gap <= 2.5 * bh + 0.08 and 0.6 <= ah / max(bh, 1e-6) <= 1.7
+
+
+def _token(text):
+    """A word as it is compared: upper case, typographic quotes straightened,
+    punctuation trimmed from the ends (but not the feet and inch marks)."""
+    t = str(text).upper().translate(str.maketrans({"\u2019": "'", "\u2032": "'", "\u2018": "'",
+                                                   "\u201d": '"', "\u2033": '"', "\u201c": '"',
+                                                   "\u2013": "-", "\u2014": "-", "\u00d7": "X"}))
+    return re.sub(r"^[^\w'\"]+|[^\w'\"]+$", "", t)
+
+
+def find_quote(file_bytes, page_num, quote):
+    """Where a quoted phrase is printed on a sheet: (x, y, w, h, matches) in
+    inches, or None when the sheet's text doesn't contain it.
+
+    This is the check on the AI. An answer that quotes "WIC-1" either has
+    that text on the sheet or it doesn't; when it doesn't, the answer is
+    shown as unverified instead of being trusted.
+    """
+    want = [t for t in (_token(w) for w in str(quote).split()) if t]
+    if not want:
+        return None
+    words = ai.page_text(file_bytes, page_num)
+    if not words:
+        return None
+    have = [_token(w[0]) for w in words]
+
+    def runs(seq):
+        n, first, hits = len(seq), seq[0], []
+        for i in range(len(have) - n + 1):
+            if have[i] == first and have[i:i + n] == seq:
+                hits.append((i, n))
+        return hits
+
+    hits = runs(want)
+    if not hits and len(want) > 4:
+        hits = runs(want[:4])                      # the quote ran on past a line break
+    if not hits:
+        # Fall back to the single most specific token -- a tag or a dimension
+        distinct = sorted((t for t in want if any(c.isdigit() for c in t) and len(t) >= 3),
+                          key=len, reverse=True)
+        if distinct:
+            hits = runs([distinct[0]])
+    if not hits:
+        return None
+    i, n = hits[0]
+    span = words[i:i + n]
+    x0, y0 = min(w[1] for w in span), min(w[2] for w in span)
+    x1, y1 = max(w[1] + w[3] for w in span), max(w[2] + w[4] for w in span)
+    return round(x0, 3), round(y0, 3), round(x1 - x0, 3), round(y1 - y0, 3), len(hits)
+
+
+def locate_evidence(file_bytes, evidence, drawing_index):
+    """[{sheet, quote}] -> [{page, label, quote, found, x, y, w, h, matches}].
+    An item whose sheet can't be identified is dropped; one whose quote
+    isn't on its sheet is kept with found=False so it can be flagged."""
+    by_name = {str(v).strip().upper(): int(k) for k, v in drawing_index.items()}
+    by_number = {}
+    for k, v in drawing_index.items():
+        n = sheet_number(v)
+        if n:
+            by_number.setdefault(n, int(k))
+    out = []
+    for e in evidence or []:
+        name = str(e.get("sheet", "")).strip()
+        page = by_name.get(name.upper()) or by_number.get(sheet_number(name))
+        if not page:
+            continue
+        item = {"page": page, "label": str(drawing_index.get(str(page), name)),
+                "quote": str(e.get("quote", ""))[:90], "found": False}
+        try:
+            hit = find_quote(file_bytes, page, item["quote"])
+        except Exception:
+            hit = None
+        if hit:
+            item.update(found=True, x=hit[0], y=hit[1], w=hit[2], h=hit[3], matches=hit[4])
+        out.append(item)
+    return out
+
+
+def show_evidence(item):
+    """Open the sheet at the quoted text and box it."""
+    cur = st.session_state.get("active_sheet")
+    if cur and cur != item["page"]:
+        trail = st.session_state.setdefault("sheet_trail", [])
+        trail.append(int(cur))
+        del trail[:-12]
+    st.session_state.active_sheet = int(item["page"])
+    st.session_state._focus = {
+        "page": int(item["page"]), "view": "", "missing": False, "id": int(time.time() * 1000),
+        "x": item["x"] + item["w"] / 2, "y": item["y"] + item["h"] / 2,
+        "box": [item["x"], item["y"], item["w"], item["h"]], "span": 9.0, "center": True,
+        "note": item["quote"]}
+    st.session_state._clear_disc = True
+    st.session_state._goto_tab = "Plan Room"
 
 
 _CELL = 0.6     # inches; a marker's parts are always closer together than this

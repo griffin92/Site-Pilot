@@ -235,6 +235,7 @@
   var splitOn = false;          // references open alongside instead of navigating
   var refOpen = false, refId = null, RV = { s: 1, x: 0, y: 0 }, refNat = [0, 0], refPpi = 150, refFocus = null;
   var lastFocusId = null, pendingFocus = null, pulse = null;   // pulse: { p: [xin, yin], until }
+  var mark = null;              // { box: [x, y, w, h], note } -- quoted text an answer pointed at
   var PREFIX = { len: "L", path: "R", area: "A", count: "C" };
   var TYPE_NAME = { len: "Length", path: "Run", area: "Area", count: "Count" };
 
@@ -358,10 +359,12 @@
   function vh() { return refOpen && isStack() ? paneTop() : wrap.clientHeight; }
   // View transform that puts a view's TITLE at the lower left of a viewport,
   // because the drawing it names sits above and to the right of it.
+  // A quoted piece of text (f.center) goes in the middle instead, closer in.
   function aim(w, h, top, pp, natw, f) {
-    var span = Math.min(natw / pp * 0.45, 15);           // paper inches across the viewport
+    var span = f.span || Math.min(natw / pp * 0.45, 15);   // paper inches across the viewport
     var sc = Math.min(3, Math.max(0.05, w / (span * pp)));
-    return { s: sc, x: w * 0.2 - f.x * pp * sc, y: top + (h - top) * 0.8 - f.y * pp * sc };
+    var fx = f.center ? 0.5 : 0.2, fy = f.center ? 0.5 : 0.8;
+    return { s: sc, x: w * fx - f.x * pp * sc, y: top + (h - top) * fy - f.y * pp * sc };
   }
   function apply() {
     stage.style.transform = "translate(" + V.x + "px," + V.y + "px) scale(" + V.s + ")";
@@ -481,6 +484,14 @@
   function draw() {
     drawBase();
     if (tool !== "pan" && tool !== "pin" && cur && !calPts && !down) marker();
+    if (mark) {                // stays until the next jump or sheet change
+      var m0 = toScreen([mark.box[0], mark.box[1]]), m1 = toScreen([mark.box[0] + mark.box[2], mark.box[1] + mark.box[3]]);
+      var pad = 7, mx = m0[0] - pad, my = m0[1] - pad, mw = m1[0] - m0[0] + 2 * pad, mh = m1[1] - m0[1] + 2 * pad;
+      ctx.fillStyle = "rgba(232,89,12,.16)"; ctx.fillRect(mx, my, mw, mh);
+      ctx.lineWidth = 5; ctx.strokeStyle = "rgba(255,255,255,.9)"; ctx.strokeRect(mx, my, mw, mh);
+      ctx.lineWidth = 2.5; ctx.strokeStyle = "#E8590C"; ctx.strokeRect(mx, my, mw, mh);
+      tag("FROM THE ANSWER", mx + mw / 2, my - 14, "#E8590C");
+    }
     if (pulse) {
       var left = pulse.until - Date.now();
       if (left <= 0) { pulse = null; return; }
@@ -500,6 +511,7 @@
       if (f.missing) hint("Couldn't find view " + f.view + " by its title on this sheet — showing the whole sheet.", true);
       return;
     }
+    mark = f.box ? { box: f.box, note: f.note || "" } : null;
     V = aim(vw(), vh(), barH(), ppi, natW, f); apply();
     appliedW = wrap.clientWidth; appliedH = wrap.clientHeight;
     pulse = { p: [f.x, f.y], until: Date.now() + 2800 }; draw();
@@ -1243,7 +1255,7 @@
       box_hide(); toggleMenu(false); hint("");
       $("sheet").textContent = args.label || ""; $("sheet").title = args.label || "";
       natW = 0;
-      pendingFocus = null; pulse = null;
+      pendingFocus = null; pulse = null; mark = null;
       if (args.focus && args.focus.id !== lastFocusId) { lastFocusId = args.focus.id; pendingFocus = args.focus; }
       img.onload = function () {
         natW = img.naturalWidth; natH = img.naturalHeight;

@@ -424,9 +424,29 @@ if not proj:
 file_bytes = st.session_state.get("file_bytes")
 
 # Top bar
-c_tb, c_sw = st.columns([7.4, 1.4], vertical_alignment="center")
+c_tb, c_set, c_sw = st.columns([7.2, 1.15, 1.15], vertical_alignment="center")
 with c_tb:
     _title_block(proj, proj.get("sheet_count", 0), firebase.is_live(), protected)
+with c_set:
+    with st.popover("Settings", **compat.stretch()):
+        with st.form("proj_settings", border=False):
+            s_name = st.text_input("Project name", value=proj.get("name", ""))
+            s_num = st.text_input("Project number", value=proj.get("number", ""))
+            s_client = st.text_input("Client", value=proj.get("client", ""))
+            s_loc = st.text_input("Location", value=proj.get("location", ""))
+            s_co = st.text_input("Your company", value=projects.company(proj),
+                                 help="Printed on the letterhead of every RFI, daily report "
+                                      "and punch list this project issues.")
+            if st.form_submit_button("Save", type="primary"):
+                if s_name.strip():
+                    status = projects.update_project(
+                        proj["id"], name=s_name.strip(), number=s_num.strip(),
+                        client=s_client.strip(), location=s_loc.strip(), company=s_co.strip())
+                    note = projects.save_note(status)
+                    _flash("warning" if note else "success", note or "Project settings saved.")
+                    st.rerun()
+                else:
+                    st.warning("The project needs a name.")
 with c_sw:
     if st.button("Projects", key="switch", help="Close this project and open another",
                  **compat.stretch()):

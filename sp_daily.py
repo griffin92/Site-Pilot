@@ -203,6 +203,62 @@ def polish(fields):
     return out, None
 
 
+VOICE_SCHEMA = """Return ONLY a JSON object with exactly these keys:
+- "transcript": what was said, word for word
+- "work": work performed today, by trade or area
+- "deliveries": deliveries and material received
+- "equipment": equipment on site
+- "visitors": inspections and visitors, with results if stated
+- "delays": delays, problems, things being waited on
+- "safety": safety items -- toolbox talk, incidents, near misses
+- "notes": anything else said that belongs in the record
+- "manpower": an array of {"company": "", "trade": "", "workers": 0, "hours": 0} -- one per crew the speaker gave a headcount for. hours is hours each; 0 if not stated."""
+
+MAX_AUDIO_BYTES = 18_000_000        # inline requests cap at 20 MB
+
+
+def from_recording(audio_bytes, mime="audio/wav"):
+    """A spoken note -> report fields. Returns (fields, error). Nothing is
+    saved here: the result goes into the form for the superintendent to read."""
+    if len(audio_bytes) > MAX_AUDIO_BYTES:
+        return None, ValueError("That recording is too long to send in one piece. "
+                                "Keep it under about eight minutes.")
+    payload = ["File this end-of-day recording into the daily report.\n\n" + VOICE_SCHEMA,
+               ai.types.Part.from_bytes(data=audio_bytes, mime_type=mime or "audio/wav")]
+    got, err = ai.generate_json(payload, prompts.DAILY_LISTENER, temperature=0.0,
+                                default=None, with_error=True)
+    if err is not None:
+        return None, err
+    if not isinstance(got, dict):
+        return None, ValueError("The recording came back in a form that couldn't be read.")
+    out = {k: str(got.get(k) or "").strip() for k, _, _ in TEXT_FIELDS}
+    out["transcript"] = str(got.get("transcript") or "").strip()
+    crews = []
+    for r in got.get("manpower") or []:
+        if not isinstance(r, dict):
+            continue
+        try:
+            workers, hours = float(r.get("workers") or 0), float(r.get("hours") or 0)
+        except (TypeError, ValueError):
+            workers, hours = 0.0, 0.0
+        company, trade = str(r.get("company") or "").strip(), str(r.get("trade") or "").strip()
+        if company or trade or workers:
+            crews.append({"company": company[:60], "trade": trade[:40],
+                          "workers": int(round(workers)), "hours": hours or 8.0})
+    out["manpower"] = crews
+    return out, None
+
+
+def _merge_spoken(base, spoken):
+    """Add what was said to what's already in the report; never replace it."""
+    merged = dict(base)
+    for k, _, _ in TEXT_FIELDS:
+        old, new = str(base.get(k) or "").strip(), spoken.get(k, "")
+        merged[k] = f"{old}\n{new}".strip() if old and new else (new or old)
+    merged["manpower"] = list(base.get("manpower") or []) + spoken.get("manpower", [])
+    return merged
+
+
 # --------------------------------------------------------------------- PDF
 
 def build_pdf(report, proj, photo_items=()):
@@ -426,6 +482,42 @@ def render(proj):
     ver = f"{iso}_{st.session_state.get('daily_ver', 0)}"
     day_photos = [p for p in photos.list_photos(pid) if str(p.get("taken", ""))[:10] == iso]
 
+    # ---- Talk it: a spoken note is filed into the fields below for review
+    if hasattr(st, "audio_input"):
+        with st.expander("Talk it instead of typing", expanded=False):
+            st.caption("Record the day the way you'd tell it — who was on site, what got "
+                       "done, deliveries, problems. It's filed into the fields below for you "
+                       "to read and correct. Record before you type: filing a recording "
+                       "refreshes the form.")
+            clip = st.audio_input("Record", key=f"daily_voice_{ver}", label_visibility="collapsed")
+            if clip is not None and st.button("File this recording into the report",
+                                              key=f"daily_voice_go_{ver}", type="primary"):
+                with st.spinner("Listening..."):
+                    spoken, err = from_recording(clip.getvalue(),
+                                                 getattr(clip, "type", None) or "audio/wav")
+                if err is not None:
+                    why = str(err) if isinstance(err, ValueError) else \
+                        ai.explain_error(ai.classify_error(err), err)
+                    st.session_state.daily_msg = ("error", f"**The recording was not filed.** {why}")
+                else:
+                    merged = _merge_spoken(base, spoken)
+                    merged.setdefault("weather", base.get("weather") or {})
+                    st.session_state.setdefault("_daily_draft", {})[iso] = merged
+                    st.session_state.setdefault("_daily_heard", {})[iso] = spoken["transcript"]
+                    crews = len(spoken.get("manpower", []))
+                    st.session_state.daily_msg = (
+                        "info", f"Recording filed{f' — {crews} crew(s) added to manpower' if crews else ''}. "
+                                f"**Read it over, then press Save report.** Nothing has been "
+                                f"saved yet.")
+                st.session_state.daily_ver = st.session_state.get("daily_ver", 0) + 1
+                st.rerun()
+        # Outside the expander, so it is in front of you while you check the
+        # fields against it -- including anything marked [unclear].
+        heard = st.session_state.get("_daily_heard", {}).get(iso)
+        if heard and draft:
+            st.caption("What was heard, word for word — check the fields below against it:")
+            st.markdown(f"> {heard}")
+
     with st.form(f"daily_form_{ver}"):
         impact = st.selectbox("Weather impact on work", IMPACTS,
                               index=IMPACTS.index(base.get("weather_impact", "None"))
@@ -470,8 +562,7 @@ def render(proj):
         prepared = f1.text_input("Prepared by", value=base.get("prepared_by")
                                  or st.session_state.get("daily_by", ""))
         company = f2.text_input("Company (on the letterhead)",
-                                value=base.get("company")
-                                or st.session_state.get("rfi_company", "SCK Contractors"))
+                                value=base.get("company") or projects.company(proj))
 
         b1, b2, _ = st.columns([1.2, 1.6, 2])
         save = b1.form_submit_button("Save report", type="primary")

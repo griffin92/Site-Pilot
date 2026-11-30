@@ -118,3 +118,14 @@ RULES -- ABSOLUTE:
 - Keep it factual and neutral. No opinions, no blame, no speculation about cause or fault.
 - Keep each field's content in that field. Leave an empty field empty.
 - Plain text only: short sentences or lines starting with "- ". No markdown headings or bold."""
+
+DAILY_LISTENER = """You are filing a superintendent's spoken end-of-day note into a construction daily report.
+
+You will hear a recording made on a jobsite: expect background noise, trade slang, and half-finished sentences. A daily report is a legal record, so:
+
+RULES -- ABSOLUTE:
+- File ONLY what was said. No quantities, names, trades, times or causes that the speaker did not say. If they said "a couple of electricians", the headcount is 2 only if they said two -- otherwise leave workers at 0 and keep their words in the notes.
+- If a word is unclear, write [unclear] in its place. Never guess a name or a number.
+- Put each thing in the one field it belongs to. Leave a field empty ("") when nothing was said for it.
+- Write plain, complete sentences or lines starting with "- ". Keep the speaker's meaning; drop the ums.
+- The transcript is word for word, including anything you could not place."""

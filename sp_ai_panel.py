@@ -19,6 +19,7 @@ import sp_analysis as analysis
 import sp_compat as compat
 import sp_projects as projects
 import sp_qa as qa
+import sp_rfi_panel as rfi_panel
 import sp_schedule as schedule
 import sp_suggestions as suggestions
 import sp_viewer as viewer
@@ -129,8 +130,10 @@ def render(proj, file_bytes, drawing_index):
                           + _warn(res["warnings"]))
             else:
                 sheets = ", ".join(label_fn(p) for p in search)
+                evidence = viewer.locate_evidence(file_bytes, res.get("evidence"), drawing_index)
                 turn = {"time": datetime.now().strftime("%b %d, %I:%M %p"), "q": q,
-                        "a": res["answer"], "sheets": sheets, "routed": routed}
+                        "a": res["answer"], "sheets": sheets, "routed": routed,
+                        "evidence": evidence}
                 _history(pid).append(turn)
                 status = projects.save_artifact(pid, "qa", turn)
                 _set_msgs("ask", _warn(res["warnings"]) + _saved(status))
@@ -141,6 +144,7 @@ def render(proj, file_bytes, drawing_index):
         for n, turn in enumerate(reversed(history[-8:])):
             with st.expander(turn["q"][:60], expanded=(n == 0)):
                 st.markdown(turn["a"])
+                _evidence(turn, n)
                 st.caption(f"{'Routed to' if turn.get('routed') else 'Searched'}: "
                            f"{turn.get('sheets', '')[:110]}"
                            + (f"  ·  {turn['time']}" if turn.get("time") else ""))
@@ -204,7 +208,7 @@ def render(proj, file_bytes, drawing_index):
                     if covered:
                         st.caption(f"Run{covered}"
                                    + ("" if audit.get("complete", True) else " — INCOMPLETE"))
-                    for f in findings:
+                    for n, f in enumerate(findings):
                         sev = str(f.get("severity", "")).lower()
                         mark = {"critical": "▲", "high": "▲", "medium": "■"}.get(sev, "·")
                         cross = " · between sheets" if f.get("cross_sheet") else ""
@@ -212,6 +216,18 @@ def render(proj, file_bytes, drawing_index):
                                     f"{f.get('category', '')}{cross}**")
                         st.markdown(str(f.get("issue", "")))
                         st.caption(f"{f.get('sheets', '')} — {f.get('impact', '')}")
+                        # The finding is already an RFI's question, references
+                        # and impact; one click drafts it for review.
+                        done = rfi_panel.rfi_for_issue(pid, str(f.get("issue", "")).strip())
+                        if done:
+                            st.caption(f"✓ RFI #{done.get('number')} issued "
+                                       f"{done.get('date', '')} · {done.get('status') or 'Open'}")
+                        elif st.button("Draft RFI", key=f"clash_rfi_{n}",
+                                       help="Drafts an RFI from this finding and opens it "
+                                            "for review. Nothing is issued until you say so."):
+                            with st.spinner("Drafting RFI..."):
+                                rfi_panel.start_from_finding(proj, f, drawing_index)
+                            st.rerun()
                         st.divider()
 
         # ---- Takeoff results ----
@@ -275,9 +291,32 @@ def _history(pid):
         saved = [a.get("payload") for a in projects.list_artifacts(pid, "qa")[:8]]
         st.session_state.qa_history = [
             {"q": p.get("q", ""), "a": p.get("a", ""), "sheets": p.get("sheets", ""),
-             "time": p.get("time", ""), "routed": p.get("routed", False)}
+             "time": p.get("time", ""), "routed": p.get("routed", False),
+             "evidence": p.get("evidence") or []}
             for p in reversed(saved) if isinstance(p, dict) and p.get("q")]
     return st.session_state.qa_history
+
+
+def _evidence(turn, n):
+    """The printed text an answer rests on, each a jump to that spot on the
+    sheet. A quote that isn't actually on the sheet is the most useful thing
+    this can show, so it is listed too -- marked as unconfirmed."""
+    items = turn.get("evidence") or []
+    if not items:
+        return
+    for i, e in enumerate(items):
+        number = e["label"].split(" - ")[0][:10]
+        if e.get("found"):
+            if st.button(f"◎ {number} · {e['quote'][:26]}", key=f"ev_{n}_{i}",
+                         help=f"Show “{e['quote']}” on {e['label']}"
+                              + (f" (printed {e['matches']} times; this is the first)"
+                                 if e.get("matches", 1) > 1 else ""),
+                         **compat.stretch()):
+                viewer.show_evidence(e)
+                st.rerun()
+        else:
+            st.caption(f"⚠ “{e['quote'][:40]}” — not found in {number}'s text. "
+                       f"Check this part of the answer by eye.")
 
 
 def _payload(pid, kind, session_key, list_key):
