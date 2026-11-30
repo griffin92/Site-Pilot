@@ -150,9 +150,32 @@ panned or zoomed since.
 **Messages go through session state.** Every action ends in `st.rerun()`, which
 erases anything written to the page just before it.
 
-**One fingerprint, one temp file.** The PDF is hashed once and written to disk
-once per session. Cache keys use the short fingerprint — keying on the bytes
-re-hashed the whole set for every thumbnail.
+**One fingerprint, one file on disk.** The PDF is hashed once, and written to
+the temp folder under a name taken from that hash (`sp_ai._pdf_path`). The
+name must not depend on anything a module holds in memory: an earlier version
+kept the path in a module-level dict, so every re-import of the module wrote
+the whole set out again and left the old copy behind. Cache keys use the
+short fingerprint -- keying on the bytes re-hashed the set for every thumbnail.
+
+**An update landing on a running app must be a non-event.** A push rewrites
+several files; for EACH one Streamlit discards every module of the app and
+re-runs the script, in every open session. Three devices and a ten-file push
+is thirty re-runs in about two seconds, and a run that is half-way through
+its imports when the next file lands has a module pulled out from under it
+(`KeyError` inside importlib, or Streamlit's "module is None"). That run used
+to die before drawing anything -- no side panel, the page flickering -- and a
+push could also end with today's main file calling yesterday's module. So the
+entry point loads the modules itself (`_load_app`): one run at a time behind
+a lock that outlives re-runs, any failed import retried, and every module
+stamped so a stale copy is detected and the whole set re-imported together.
+Don't replace it with plain `import` lines. The same reason is why pushes are
+batched: each one interrupts whoever has the app open.
+
+**A failure in one section stays in that section.** Every tab's code runs on
+every click and Streamlit stops the page at the first error, so a fault in
+the daily report used to blank everything drawn after it. Each section is
+drawn through `_section()`, which shows the problem (with the traceback) in
+place and lets the rest of the screen draw.
 
 **Anything in the viewer's path runs on every click, so it must cost nothing
 after the first time.** Streamlit reruns the whole script on each interaction.
@@ -189,6 +212,14 @@ There is no API key in the test loop. A fake Gemini client and a file-backed
 fake Firestore are swapped in, the real app is run with `streamlit run`, and
 Playwright drives it in headless Chromium — indexing, measuring, every engine,
 recall in a fresh session, AI failures, a cloud outage, and a re-issued set.
+
+Two things only show up when the app is run the way the Cloud runs it --
+`streamlit run SitePilotAI_Cloud.py` from this folder with
+`--server.runOnSave true` -- because Streamlit only watches modules that sit
+beside the main script: what happens when files change under a live session
+(simulate a push by touching several files, with several browser sessions
+open), and whether the app goes quiet after each action (count script runs
+while idle; anything above zero is a refresh loop).
 
 ---
 

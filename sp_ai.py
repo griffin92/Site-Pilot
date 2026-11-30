@@ -63,7 +63,6 @@ def client():
 # ------------------------------------------------------- the drawing on disk
 
 _PDF_LOCK = threading.Lock()
-_PDF_PATHS = {}       # fingerprint -> temp file path
 _PDF_KEEP = 3
 
 
@@ -78,21 +77,54 @@ def doc_key(file_bytes):
 
 
 def _pdf_path(key, file_bytes):
-    with _PDF_LOCK:
-        path = _PDF_PATHS.get(key)
-        if path and os.path.exists(path):
+    """The drawing set as a file on disk, written once.
+
+    The name comes from the set's fingerprint, not from anything held in this
+    module -- so when the module is re-imported (which happens several times
+    over while an update is landing) the file is found again instead of a
+    60 MB set being written out afresh for every re-run.
+    """
+    path = os.path.join(tempfile.gettempdir(), f"sitepilot_{key}.pdf")
+    try:
+        if os.path.getsize(path) == len(file_bytes):
             return path
-        while len(_PDF_PATHS) >= _PDF_KEEP:
-            old = _PDF_PATHS.pop(next(iter(_PDF_PATHS)))
-            try:
-                os.remove(old)
-            except OSError:
-                pass
-        fd, path = tempfile.mkstemp(prefix=f"sitepilot_{key}_", suffix=".pdf")
-        with os.fdopen(fd, "wb") as f:
+    except OSError:
+        pass
+    with _PDF_LOCK:
+        try:
+            if os.path.getsize(path) == len(file_bytes):
+                return path
+        except OSError:
+            pass
+        part = f"{path}.{os.getpid()}.{threading.get_ident()}.part"
+        with open(part, "wb") as f:
             f.write(file_bytes)
-        _PDF_PATHS[key] = path
-        return path
+        os.replace(part, path)
+        # Keep only the newest few sets on disk. This also clears out what
+        # earlier versions left behind: they wrote a fresh copy of the set
+        # (sitepilot_<fingerprint>_<random>.pdf) every time this module was
+        # re-imported and never removed it, so each update that landed on a
+        # running app cost a set's worth of disk per open session.
+        try:
+            folder = tempfile.gettempdir()
+            mine = sorted((os.path.join(folder, n) for n in os.listdir(folder)
+                           if n.startswith("sitepilot_") and n.endswith(".pdf")),
+                          key=os.path.getmtime, reverse=True)
+            kept = 0
+            for old in mine:
+                leftover = "_" in os.path.basename(old)[len("sitepilot_"):]   # the old naming
+                if old != path and (leftover or kept >= _PDF_KEEP - 1):
+                    os.remove(old)
+                elif old != path:
+                    kept += 1
+            for n in os.listdir(folder):               # a write that never finished
+                if n.startswith("sitepilot_") and n.endswith(".part"):
+                    full = os.path.join(folder, n)
+                    if time.time() - os.path.getmtime(full) > 600:
+                        os.remove(full)
+        except OSError:
+            pass
+    return path
 
 
 def _raster(key, file_bytes, page_num, width_px):

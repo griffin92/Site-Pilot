@@ -6,9 +6,12 @@ real sheet is identified.
 """
 import hmac
 import html
+import importlib
 import os
 import sys
+import threading
 import time
+import traceback
 from datetime import datetime
 
 import streamlit as st
@@ -18,54 +21,83 @@ st.set_page_config(page_title="Site Pilot", layout="wide",
 # closed on a phone, where an open sidebar covers the whole drawing
 
 
-def _drop_stale_modules():
-    """Make sure every sp_* module in memory is the one on disk.
+# ---------------------------------------------------------------- loading
+#
+# WHAT HAPPENS WHEN AN UPDATE LANDS ON A RUNNING APP. A deploy rewrites
+# several files. For EACH file, Streamlit throws away every module of this
+# app it has in memory and re-runs this script -- so one deploy is a burst of
+# re-runs, and a re-run that is part-way through importing when the next file
+# lands has a module pulled out from under it (KeyError deep inside Python's
+# import machinery). That run dies before it has drawn the sidebar, which is
+# the "half the screen vanished and everything is flickering" a user sees for
+# the length of the burst. Three things make it calm instead:
+#
+#   1. One run imports at a time (a lock that outlives re-runs of this file).
+#   2. An import that loses that race is simply tried again a moment later.
+#   3. Every module is stamped with when it was imported. If a module's file
+#      is newer than its stamp, the copy in memory is stale and all of them
+#      are re-imported together -- the leftover case where the burst ends
+#      with today's main file calling yesterday's module.
+#
+# A real mistake in a module (a typo, a missing name) still surfaces: it
+# fails every attempt and is raised as itself, a few seconds late.
 
-    A deploy replaces several files at once. Streamlit re-runs this file
-    straight away but re-imports the other modules only as it notices each
-    one change, and it can miss one -- leaving today's main file calling
-    yesterday's module ("unexpected keyword argument", with no sign of what
-    is really wrong, until someone reboots the app). So each module is
-    stamped with the time it was imported, and if any module's file is newer
-    than its stamp, ALL of them are dropped and imported again together.
-    A module with no stamp was loaded before this check existed, and is
-    treated as stale. Costs a handful of file-stat calls per run.
-    """
-    loaded = {n: m for n, m in sys.modules.items() if n.startswith("sp_")}
-    stale = False
-    for mod in loaded.values():
+_MODULES = ["sp_config", "sp_compat", "sp_firebase", "sp_ai", "sp_projects", "sp_analysis",
+            "sp_viewer", "sp_ai_panel", "sp_estimator", "sp_daily", "sp_photos", "sp_punch",
+            "sp_rfi_panel"]
+_IMPORT_LOCK = sys.__dict__.setdefault("_sitepilot_import_lock", threading.RLock())
+
+
+def _ours():
+    return [n for n in list(sys.modules) if n.startswith("sp_")]
+
+
+def _stale():
+    for name in _ours():
+        mod = sys.modules.get(name)
         try:
             if os.path.getmtime(mod.__file__) > getattr(mod, "_sp_loaded", 0):
-                stale = True
-                break
+                return True
         except (OSError, TypeError, AttributeError):
             continue
-    if stale:
-        for name in loaded:
-            sys.modules.pop(name, None)
-        return set()
-    return set(loaded)
+    return False
 
 
-_kept, _import_started = _drop_stale_modules(), time.time()
+def _load_app():
+    attempts, last = 6, None
+    with _IMPORT_LOCK:
+        for attempt in range(attempts):
+            try:
+                if _stale():
+                    for name in _ours():
+                        sys.modules.pop(name, None)
+                before, started = set(_ours()), time.time()
+                mods = {name: importlib.import_module(name) for name in _MODULES}
+                for name in _ours():
+                    if name not in before:
+                        sys.modules[name]._sp_loaded = started   # when its import BEGAN
+                return mods
+            except Exception as e:
+                # Most likely a module was removed mid-import by an update
+                # landing. It shows up in several disguises -- KeyError from
+                # the import machinery, ImportError, and "module is None"
+                # from Streamlit when a component or cache is declared in a
+                # module that has just vanished -- so every kind is retried.
+                # Clear out the half-loaded set and go again.
+                last = e
+                for name in _ours():
+                    sys.modules.pop(name, None)
+                if attempt < attempts - 1:
+                    time.sleep(0.25 * (attempt + 1))
+    raise last
 
-from sp_config import THEME_CSS
-import sp_ai as ai
-import sp_firebase as firebase
-import sp_projects as projects
-import sp_analysis as analysis
-import sp_ai_panel as ai_panel
-import sp_estimator as estimator
-import sp_daily as daily
-import sp_photos as photos
-import sp_punch as punch
-import sp_rfi_panel as rfi_panel
-import sp_viewer as viewer
-import sp_compat as compat
 
-for _name, _mod in list(sys.modules.items()):
-    if _name.startswith("sp_") and _name not in _kept:
-        _mod._sp_loaded = _import_started      # stamped with when its import BEGAN
+_m = _load_app()
+THEME_CSS = _m["sp_config"].THEME_CSS
+compat, firebase, ai, projects = _m["sp_compat"], _m["sp_firebase"], _m["sp_ai"], _m["sp_projects"]
+analysis, viewer, ai_panel = _m["sp_analysis"], _m["sp_viewer"], _m["sp_ai_panel"]
+estimator, daily, photos = _m["sp_estimator"], _m["sp_daily"], _m["sp_photos"]
+punch, rfi_panel = _m["sp_punch"], _m["sp_rfi_panel"]
 
 st.markdown(THEME_CSS, unsafe_allow_html=True)
 
@@ -81,6 +113,31 @@ def _flash(level, text):
 def _show_flashes():
     for level, text in st.session_state.pop("_flash", []):
         getattr(st, level, st.info)(text)
+
+
+def _section(name, draw, *args, **kwargs):
+    """Draw one section of the screen. If it fails, the failure stays in it.
+
+    Every section's code runs on every click, whichever tab is showing, and
+    Streamlit stops the whole page at the first error -- so a fault in the
+    daily report used to blank the punch list, photos, RFIs and estimator
+    below it as well. Now the section that failed says so, with the detail
+    needed to report it, and everything else is drawn as normal.
+
+    Streamlit's own "stop" and "rerun" signals are not ordinary errors and
+    pass straight through.
+    """
+    try:
+        return draw(*args, **kwargs)
+    except Exception as e:
+        traceback.print_exc()                       # keep it in the server log too
+        st.error(f"**{name} hit a problem and could not finish loading.** The rest of "
+                 f"the app is unaffected. Reloading the page usually clears it; if it "
+                 f"comes back, the details below say what went wrong.")
+        with st.expander("Details"):
+            st.code("".join(traceback.format_exception(type(e), e, e.__traceback__))[-3000:],
+                    language=None)
+        return None
 
 
 def _title_block(proj, sheet_count, live, protected):
@@ -470,7 +527,7 @@ drawing_index = _ensure_index(proj, file_bytes, total_pages)
 
 # AI drawer in the collapsible sidebar; drawings own the canvas
 with st.sidebar:
-    ai_panel.render(proj, file_bytes, drawing_index)
+    _section("The AI panel", ai_panel.render, proj, file_bytes, drawing_index)
 
 TABS = ["Plan Room", "Daily Report", "Punch List", "Photos", "RFIs", "Estimator"]
 
@@ -495,7 +552,8 @@ def _main_tabs():
 
 tab_plans, tab_daily, tab_punch, tab_photos, tab_rfi, tab_est = _main_tabs()
 
-with tab_plans:
+
+def _plan_room():
     active = viewer.sheet_picker(drawing_index)
     if active:
         viewer.render(proj, file_bytes, active,
@@ -505,21 +563,25 @@ with tab_plans:
         with st.expander("Sheet thumbnails", expanded=False):
             viewer.thumbnail_rail(file_bytes, drawing_index, active)
 
+
+with tab_plans:
+    _section("The plan room", _plan_room)
+
 with tab_daily:
-    daily.render(proj)
+    _section("The daily report", daily.render, proj)
 
 with tab_punch:
-    punch.render(proj, drawing_index)
+    _section("The punch list", punch.render, proj, drawing_index)
 
 with tab_photos:
-    photos.render(proj["id"])
+    _section("Photos", photos.render, proj["id"])
 
 with tab_rfi:
-    rfi_panel.render(proj, drawing_index)
+    _section("The RFI log", rfi_panel.render, proj, drawing_index)
 
 with tab_est:
-    estimator.render(proj, file_bytes, drawing_index,
-                     ai_panel.current_scope(drawing_index))
+    _section("The estimator", lambda: estimator.render(
+        proj, file_bytes, drawing_index, ai_panel.current_scope(drawing_index)))
 
 # Last, so it can react to a pin dropped or clicked in the viewer this run
-punch.maybe_dialog(proj, drawing_index)
+_section("The punch item", punch.maybe_dialog, proj, drawing_index)
