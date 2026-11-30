@@ -40,8 +40,13 @@ import sp_rfi as pdfkit
 import sp_viewer as viewer
 from sp_config import COL_BLOCKING
 
-STATUSES = ["Needed", "Installed", "Checked", "Not needed"]
+STATUSES = ["Needed", "Optional", "Installed", "Checked", "Not needed"]
 OPEN = ("Needed", "Installed")          # not yet signed off
+# Kinds where backing is good practice rather than a must. A cabinet run can
+# be fastened to studs; blocking makes it easier and stronger. These come in
+# as "Optional" so they are on the list without inflating what MUST be done.
+# Change one to Needed in the table and it counts like any other.
+OPTIONAL_KINDS = ("base_cabinet", "upper_cabinet")
 TOO_COMMON = 30                         # a "tag" printed this often isn't a tag
 
 # kind -> (name, area, what is typical and what backing it takes)
@@ -198,7 +203,8 @@ def merge(pid, sig, found, file_bytes, drawing_index):
                    "item": r.get("item", "")[:200], "room": r.get("room", "")[:80],
                    "sheet": str(drawing_index.get(str(page), r.get("sheet", "")))[:120],
                    "height": r.get("height", "")[:80], "height_yours": False,
-                   "status": "Needed", "remark": "", "source": "scan",
+                   "status": "Optional" if seen["kind"] in OPTIONAL_KINDS else "Needed",
+                   "remark": "", "source": "scan",
                    "created": datetime.now().isoformat(), **seen}
             items.append(cur)
             by[_ident(r)] = cur
@@ -282,7 +288,8 @@ def build_pdf(items, proj, company=""):
                 f"Height on drawings: {i['height']}" if i.get("height") else "Height not shown",
                 f"Sheet {sheet}" if sheet else "",
                 "" if i.get("called_out") else "NOT called out on the drawings",
-                i.get("status") if i.get("status") != "Needed" else "",
+                {"Optional": "OPTIONAL: good practice, not required"}.get(
+                    i.get("status"), i.get("status")) if i.get("status") != "Needed" else "",
                 i.get("remark", "")) if x)
             pdf.set_x(34)
             pdf.set_font("helvetica", "", 7.8)
@@ -426,7 +433,7 @@ def render(proj, file_bytes, drawing_index, scope_pages):
 
     live = [i for i in items if i.get("status") != "Not needed"]
     counts = {s: sum(1 for i in items if i.get("status") == s) for s in STATUSES}
-    silent = sum(1 for i in live if not i.get("called_out"))
+    silent = sum(1 for i in live if not i.get("called_out") and i.get("status") != "Optional")
     m1, m2, m3, m4 = st.columns(4)
     m1.metric("Needed", counts["Needed"])
     m2.metric("Installed, not checked", counts["Installed"])
@@ -434,6 +441,9 @@ def render(proj, file_bytes, drawing_index, scope_pages):
     m4.metric("Not called out on drawings", silent,
               help="Items the drawings show but never ask for backing on. These are the "
                    "ones that get missed.")
+    if counts["Optional"]:
+        st.caption(f"Plus {counts['Optional']} optional (cabinet runs, where backing is good "
+                   f"practice rather than a must). Change one to Needed and it counts.")
 
     open_by_room = {}
     for i in live:
@@ -450,17 +460,20 @@ def render(proj, file_bytes, drawing_index, scope_pages):
     rooms = sorted({_room(i) for i in items})
     f1, f2, f3 = st.columns([2, 2, 2.2], vertical_alignment="bottom")
     room = f1.selectbox("Room", ["All rooms"] + rooms, key="blk_room")
-    show = f2.selectbox("Show", ["Open items", "Everything", "Not called out on drawings",
-                                 "Marked not needed"], key="blk_show")
+    show = f2.selectbox("Show", ["Open items", "Open and optional", "Everything",
+                                 "Not called out on drawings", "Marked not needed"],
+                        key="blk_show")
     f3.toggle("Show blocking marks on the drawings", value=True, key="blk_marks",
               help="In the Plan Room, each place an item's tag is printed gets a dashed box: "
-                   "amber needed, blue installed, green checked.")
+                   "amber needed, grey optional, blue installed, green checked.")
 
     def keep(i):
         if room != "All rooms" and _room(i) != room:
             return False
         if show == "Open items":
             return i.get("status") in OPEN
+        if show == "Open and optional":
+            return i.get("status") in OPEN or i.get("status") == "Optional"
         if show == "Not called out on drawings":
             return i.get("status") != "Not needed" and not i.get("called_out")
         if show == "Marked not needed":

@@ -1,0 +1,207 @@
+"""Today: the morning brief.
+
+One page that answers "what needs me today?" from everything the project
+already holds -- notes with dates, RFIs waiting on an answer, punch items
+waiting on a walk, blocking still open, what the schedule says should be
+happening, the weather, and whether yesterday's daily report got written.
+
+There is no AI on this page. Every line is counted from the project's own
+records, so it is instant, costs nothing, and can't be wrong in a way the
+tab it points to isn't. Each section says where its numbers come from and
+opens that tab.
+"""
+from datetime import date, datetime, timedelta
+
+import streamlit as st
+
+import sp_blocking as blocking
+import sp_compat as compat
+import sp_daily as daily
+import sp_notes as notes
+import sp_punch as punch
+import sp_rfi_panel as rfi_panel
+
+RFI_STALE_DAYS = 7          # an open RFI out this long is worth a phone call
+SHOW = 5                    # lines per section before "and N more"
+
+
+@st.cache_data(show_spinner=False, ttl=3600, max_entries=64)
+def _weather(place, iso):
+    """Today's forecast for the jobsite, or None. Looked up at most once an
+    hour, and a failure is remembered for the hour too -- a weather service
+    that is down must not add seconds to every click."""
+    try:
+        lat, lon, label = daily.geocode(place)
+        w = daily.fetch_weather(lat, lon, date.fromisoformat(iso))
+        return {"label": label, "line": daily.weather_line(w), "w": w}
+    except Exception:
+        return None
+
+
+def _last_workday(today):
+    d = today - timedelta(days=1)
+    while d.weekday() >= 5:
+        d -= timedelta(days=1)
+    return d
+
+
+def _day(d):
+    return f"{d:%A}, {d:%B} {d.day}"
+
+
+def _clip(text, n=90):
+    text = " ".join(str(text or "").split())
+    return text if len(text) <= n else text[:n - 1].rstrip() + "…"
+
+
+def gather(proj, today=None):
+    """-> [{"title", "tab", "tone", "count", "lines", "clear"}], most urgent first.
+
+    tone: "act" (something is late or waiting on you), "watch" (coming up),
+    "info" (context). A section with nothing to say reports that it is clear.
+    """
+    pid = proj["id"]
+    today = today or date.today()
+    out = []
+
+    # ---- notes ---------------------------------------------------------------
+    rows = notes.open_notes(pid)
+    over, soon = [], []
+    for n in rows:
+        when, tone = notes._due_text(n, today)
+        if tone == "over":
+            over.append(f"{_clip(n.get('text'))} — {when.split(' · ')[0].lower()}")
+        elif tone == "soon":
+            soon.append(f"{_clip(n.get('text'))} — {when.split(' · ')[0].lower()}")
+    out.append({"title": "Notes", "tab": "Notes", "tone": "act" if over else "watch" if soon else "info",
+                "count": len(over) + len(soon), "lines": over + soon,
+                "clear": f"{len(rows)} open, none due in the next three days." if rows
+                         else "No open notes."})
+
+    # ---- RFIs ----------------------------------------------------------------
+    late, stale, n_open = [], [], 0
+    for r in rfi_panel._rfis(pid):
+        status, days, overdue = rfi_panel._standing(r, today)
+        if status != "Open":
+            continue
+        n_open += 1
+        who = f" ({r['to_name']})" if r.get("to_name") else ""
+        name = f"RFI #{r.get('number')} {_clip(r.get('subject'), 60)}{who}"
+        if overdue:
+            late.append(f"{name} — answer {overdue} day{'s' if overdue != 1 else ''} late")
+        elif days is not None and days >= RFI_STALE_DAYS:
+            stale.append(f"{name} — out {days} days")
+    out.append({"title": "RFIs", "tab": "RFIs", "tone": "act" if late else "watch" if stale else "info",
+                "count": len(late) + len(stale), "lines": late + stale,
+                "clear": f"{n_open} open, none late or out more than {RFI_STALE_DAYS} days."
+                         if n_open else "No open RFIs."})
+
+    # ---- punch ---------------------------------------------------------------
+    items = punch._items(pid)
+    review = [i for i in items if i.get("status") == "Ready for review"]
+    p_over = [i for i in items if punch._overdue(i, today)]
+    lines = [f"#{i.get('n')} {_clip(i.get('description'), 70)} — ready for you to walk"
+             for i in review]
+    lines += [f"#{i.get('n')} {_clip(i.get('description'), 70)} — past its date"
+              for i in p_over if i not in review]
+    n_p = sum(1 for i in items if i.get("status") != "Closed")
+    out.append({"title": "Punch list", "tab": "Punch List", "tone": "act" if lines else "info",
+                "count": len(lines), "lines": lines,
+                "clear": f"{n_p} open, none waiting on you." if n_p else "No open punch items."})
+
+    # ---- blocking ------------------------------------------------------------
+    by_room, unchecked = {}, 0
+    for i in blocking._items(pid):
+        if i.get("status") == "Needed":
+            by_room[blocking._room(i)] = by_room.get(blocking._room(i), 0) + 1
+        unchecked += i.get("status") == "Installed"
+    lines = [f"{room} — {n} to install" for room, n in sorted(by_room.items(), key=lambda kv: -kv[1])]
+    if unchecked:
+        lines.append(f"{unchecked} installed but not yet checked before close-up")
+    out.append({"title": "Blocking", "tab": "Blocking", "tone": "watch" if lines else "info",
+                "count": sum(by_room.values()) + unchecked, "lines": lines,
+                "clear": "Nothing open." if blocking._items(pid) else "No blocking list yet."})
+
+    # ---- schedule ------------------------------------------------------------
+    try:
+        tasks = daily.scheduled_on(pid, today)
+    except Exception:
+        tasks = []
+    out.append({"title": "On the schedule today", "tab": None, "tone": "info",
+                "count": len(tasks), "lines": [_clip(t, 80) for t in tasks],
+                "clear": "No schedule built yet (AI panel, Plan tab)." if not tasks else ""})
+
+    # ---- yesterday's report --------------------------------------------------
+    reports = daily._reports(pid)
+    prev = _last_workday(today)
+    if reports and prev.isoformat() not in reports:
+        out.append({"title": "Daily report", "tab": "Daily Report", "tone": "act", "count": 1,
+                    "lines": [f"No report on file for {_day(prev)}."], "clear": ""})
+
+    order = {"act": 0, "watch": 1, "info": 2}
+    return sorted(out, key=lambda s: order[s["tone"]])
+
+
+def as_text(proj, sections, weather, today):
+    """The brief as plain text, to read out or paste into a message."""
+    lines = [f"{proj.get('name', 'Project')} — {_day(today)}"]
+    if weather:
+        lines.append(f"Weather ({weather['label']}): {weather['line']}")
+    for s in sections:
+        if s["lines"]:
+            lines.append("")
+            lines.append(f"{s['title'].upper()} ({s['count']})")
+            lines += [f"  - {x}" for x in s["lines"]]
+    quiet = [s["title"] for s in sections if not s["lines"]]
+    if quiet:
+        lines += ["", "Nothing needing attention: " + ", ".join(quiet) + "."]
+    return "\n".join(lines)
+
+
+def render(proj):
+    today = date.today()
+    st.markdown(f'<div class="section-title">{_day(today)}</div>', unsafe_allow_html=True)
+
+    place = proj.get("weather_place") or daily.guess_place(proj.get("location"))
+    weather = _weather(place, today.isoformat()) if place else None
+    if weather:
+        st.caption(f"**{weather['label']}** — {weather['line']}")
+    elif place:
+        st.caption(f"Weather for {place} isn't available right now.")
+    else:
+        st.caption("Add the jobsite location in Settings to see the weather here.")
+
+    sections = gather(proj, today)
+    act = [s for s in sections if s["tone"] == "act" and s["lines"]]
+    watch = [s for s in sections if s["tone"] == "watch" and s["lines"]]
+    if act:
+        n = sum(s["count"] for s in act)
+        st.error(f"**{n} thing{'s' if n != 1 else ''} late or waiting on you** — "
+                 + ", ".join(s["title"].lower() for s in act) + ".")
+    elif watch:
+        st.warning("Nothing is late. A few things are coming up.")
+    else:
+        st.success("Nothing is late and nothing is waiting on you.")
+
+    cols = st.columns(2)
+    for k, s in enumerate(sections):
+        with cols[k % 2]:
+            with st.container(border=True):
+                mark = {"act": ":red[●]", "watch": ":orange[●]"}.get(s["tone"] if s["lines"] else "", "○")
+                st.markdown(f"{mark} **{s['title']}**" + (f" · {s['count']}" if s["lines"] else ""))
+                if s["lines"]:
+                    for line in s["lines"][:SHOW]:
+                        st.markdown(f"- {line}")
+                    if len(s["lines"]) > SHOW:
+                        st.caption(f"and {len(s['lines']) - SHOW} more")
+                else:
+                    st.caption(s["clear"] or "Nothing to report.")
+                if s["tab"] and st.button(f"Open {s['title']}", key=f"brief_go_{s['tab']}",
+                                          **compat.stretch()):
+                    st.session_state._goto_tab = s["tab"]
+                    st.rerun()
+
+    with st.expander("As text, for the morning huddle or a message"):
+        st.code(as_text(proj, sections, weather, today), language=None)
+    st.caption(f"Counted from this project's own records at {datetime.now():%I:%M %p}. "
+               f"Nothing on this page is written by AI.")

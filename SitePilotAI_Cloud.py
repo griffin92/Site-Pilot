@@ -44,7 +44,7 @@ st.set_page_config(page_title="Site Pilot", layout="wide",
 
 _MODULES = ["sp_config", "sp_compat", "sp_firebase", "sp_ai", "sp_projects", "sp_analysis",
             "sp_viewer", "sp_ai_panel", "sp_estimator", "sp_daily", "sp_photos", "sp_punch",
-            "sp_rfi_panel", "sp_notes", "sp_blocking"]
+            "sp_rfi_panel", "sp_notes", "sp_blocking", "sp_brief", "sp_revision"]
 _IMPORT_LOCK = sys.__dict__.setdefault("_sitepilot_import_lock", threading.RLock())
 
 
@@ -98,7 +98,7 @@ compat, firebase, ai, projects = _m["sp_compat"], _m["sp_firebase"], _m["sp_ai"]
 analysis, viewer, ai_panel = _m["sp_analysis"], _m["sp_viewer"], _m["sp_ai_panel"]
 estimator, daily, photos = _m["sp_estimator"], _m["sp_daily"], _m["sp_photos"]
 punch, rfi_panel, notes = _m["sp_punch"], _m["sp_rfi_panel"], _m["sp_notes"]
-blocking = _m["sp_blocking"]
+blocking, brief, revision = _m["sp_blocking"], _m["sp_brief"], _m["sp_revision"]
 
 st.markdown(THEME_CSS, unsafe_allow_html=True)
 
@@ -349,6 +349,9 @@ def _ensure_index(proj, file_bytes, total):
             st.session_state.index_save_status = projects.save_drawing_index(pid, new_index)
             st.session_state.index_failures = failures
             st.session_state.index_diagnosis = diagnosis
+            # A set that has just been indexed is one you are about to look at.
+            # (An existing project opens on Today instead.)
+            st.session_state._goto_tab = "Plan Room"
             st.rerun()
 
         c_run, c_all, _ = st.columns([2, 1, 3])
@@ -530,7 +533,8 @@ drawing_index = _ensure_index(proj, file_bytes, total_pages)
 with st.sidebar:
     _section("The AI panel", ai_panel.render, proj, file_bytes, drawing_index)
 
-TABS = ["Plan Room", "Daily Report", "Notes", "Punch List", "Blocking", "Photos", "RFIs", "Estimator"]
+TABS = ["Today", "Plan Room", "Revisions", "Daily Report", "Notes", "Punch List", "Blocking",
+        "Photos", "RFIs", "Estimator"]
 
 
 def _main_tabs():
@@ -544,15 +548,25 @@ def _main_tabs():
     try:
         if want in TABS:
             st.session_state["main_tab"] = want
-        return st.tabs(TABS, key="main_tab", on_change="rerun")
+        tabs = st.tabs(TABS, key="main_tab", on_change="rerun")
+        st.session_state["_tabs_tracked"] = True
+        return tabs
     except TypeError:
         if want:
             _flash("info", f"Open the **{want}** tab — it's ready for you there.")
         return st.tabs(TABS)
 
 
-(tab_plans, tab_daily, tab_notes, tab_punch, tab_block, tab_photos, tab_rfi,
- tab_est) = _main_tabs()
+(tab_today, tab_plans, tab_rev, tab_daily, tab_notes, tab_punch, tab_block, tab_photos,
+ tab_rfi, tab_est) = _main_tabs()
+
+
+def _showing(name):
+    """Is this tab the one in front? True when that can't be known."""
+    if not st.session_state.get("_tabs_tracked"):
+        return True
+    return (st.session_state.get("main_tab") or TABS[0]) == name
+
 
 
 def _plan_room():
@@ -567,8 +581,15 @@ def _plan_room():
             viewer.thumbnail_rail(file_bytes, drawing_index, active)
 
 
+with tab_today:
+    _section("Today's brief", brief.render, proj)
+
 with tab_plans:
     _section("The plan room", _plan_room)
+
+with tab_rev:
+    _section("Revision compare", lambda: revision.render(
+        proj, file_bytes, drawing_index, showing=_showing("Revisions")))
 
 with tab_daily:
     _section("The daily report", daily.render, proj)

@@ -299,7 +299,7 @@
   var hoverPin = null;          // punch pin under the cursor
   var hoverMark = null;         // blocking mark under the cursor
   // Blocking marks: a dashed box wherever an item's tag is printed.
-  var MARK_COLORS = { Needed: "#F08C00", Installed: "#1C7ED6", Checked: "#2F9E44" };
+  var MARK_COLORS = { Needed: "#F08C00", Optional: "#868E96", Installed: "#1C7ED6", Checked: "#2F9E44" };
   function markRect(m) {
     var a = toScreen([m.x, m.y]), b = toScreen([m.x + m.w, m.y + m.h]), pad = 5;
     var w = b[0] - a[0] + 2 * pad, h = b[1] - a[1] + 2 * pad, cx = (a[0] + b[0]) / 2, cy = (a[1] + b[1]) / 2;

@@ -73,8 +73,21 @@ RULES:
 - Report only items actually drawn, tagged or scheduled on these sheets. Never invent an item.
 - Never estimate, scale or assume a mounting height. Give one only if it is printed.
 - One entry per kind of item per room per sheet. The same tag repeated around a room is ONE entry.
+- Casework ALWAYS counts, tagged or not: every run of base cabinets, upper cabinets and built-in counters gets an entry, because the cabinets themselves fasten to the wall. If a run has no tag, use the nearest words printed at it (the elevation title, "BASE CABINET", the millwork mark) as its "tag".
 - Skip floor-standing items that do not fasten to a wall, and anything on a wall clearly shown as masonry or concrete.
 - "called_out" is true only when the drawings themselves ask for blocking, backing or reinforcement for that item.
+Follow the output format given in the request exactly."""
+
+REVISION = """You are a Veteran Commercial Superintendent comparing two issues of the same drawing sheet. A computer has already found every place the two issues differ. You are shown each one as a numbered pair of crops -- BEFORE (the old issue) and AFTER (the new issue) -- with the exact text it found added or removed.
+
+For each numbered change, say in ONE plain sentence what changed, as you would tell a foreman, and what it touches.
+
+RULES:
+- Describe only what is visibly different between the two crops of that change. Do not describe anything that is the same in both.
+- The listed text changes are exact. Use them; do not contradict them.
+- If you cannot tell what changed, say "Linework changed here; not clear what" and give impact "Unclear". Never guess.
+- Do not speculate about why the designer made the change.
+- "Rework if already built" is for a change to something that may already be in place: a moved wall, a relocated rough-in, a different door size.
 Follow the output format given in the request exactly."""
 
 TAKEOFF = """You are a Senior Quantity Surveyor performing a structured material takeoff from construction drawings.

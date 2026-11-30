@@ -70,13 +70,20 @@ _PDF_KEEP = 3
 
 
 def doc_key(file_bytes):
-    """Short fingerprint of the drawing set, computed once per session."""
-    cached = st.session_state.get("_doc_key")
-    if cached and cached[0] == id(file_bytes) and cached[1] == len(file_bytes):
-        return cached[2]
-    key = hashlib.sha1(file_bytes).hexdigest()[:20]
-    st.session_state["_doc_key"] = (id(file_bytes), len(file_bytes), key)
-    return key
+    """Short fingerprint of a drawing set, computed once per session.
+
+    Several sets can be in play at once (the project's set and a re-issue
+    being compared with it), so a few fingerprints are remembered -- with
+    only one, two sets used in turn would each be re-hashed, 60 MB at a
+    time, on every call.
+    """
+    cache = st.session_state.setdefault("_doc_keys", {})
+    k = (id(file_bytes), len(file_bytes))
+    if k not in cache:
+        while len(cache) >= 4:
+            cache.pop(next(iter(cache)))
+        cache[k] = hashlib.sha1(file_bytes).hexdigest()[:20]
+    return cache[k]
 
 
 def _pdf_path(key, file_bytes):

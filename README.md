@@ -49,6 +49,8 @@ The entry point calls into flat `sp_*` modules.
 | `sp_punch.py` | Punch list: items, pins on sheets, status, PDF by trade |
 | `sp_notes.py` | Job notes with due dates; dismissed audit findings and the reasons, fed back to later audits |
 | `sp_blocking.py` | Blocking: items that need backing, typical heights table, marks on sheets, install tracking, schedule PDF |
+| `sp_brief.py` | Today: the morning brief, counted from the project's own records (no AI) |
+| `sp_revision.py` | Revision compare: pairs two issues of the set, finds every difference in text and linework, AI describes them on request |
 | `sp_estimator.py`, `sp_photos.py`, `sp_rfi_panel.py` | Their respective screens |
 | `sp_compat.py` | Streamlit version shim (`width="stretch"` vs `use_container_width`) |
 | `gantt_template.xlsx` | Vertex42 Gantt template, extended to 150 task rows |
@@ -168,6 +170,35 @@ filter change and the last edit lands on whichever item now sits in that row.
 And when comparing the table to what is stored, tidy both sides the same way
 first, or a stray space reads as an edit on every run and the page saves and
 reloads itself forever.
+
+**Revision compare: Python finds the changes, the AI only describes them.**
+`sp_revision.diff_sheet` compares two issues of a sheet two ways -- the PDFs'
+own words by position, and the rendered linework pixel against pixel -- and
+groups what differs into numbered regions. Three details make that
+trustworthy. A re-plot is often nudged a hair, so the whole-sheet shift is
+measured first (from words that occur once in each issue) and removed;
+without that every word reads as changed. Ink within a pixel of ink on the
+other issue doesn't count, so anti-aliasing isn't a change. And changes in
+the title-block strip are kept apart, because the date changes on every
+sheet of every issue. Sheets are paired by the sheet number in the title
+block, taken to be the LARGEST sheet-number-shaped text on the page. The AI
+is shown before/after crops of regions Python found, with the exact text
+changes, and writes one line each; it cannot add a change, and a region it
+can't read keeps its text changes as its description.
+
+**The brief has no AI in it.** `sp_brief.gather` counts from records the
+project already holds, so it is instant, free, and can't disagree with the
+tab it points to. An existing project opens on it; a set that has just been
+indexed opens on the Plan Room.
+
+**Heavy pictures are only handed to Streamlit while their tab is in front.**
+Every tab's code runs on every click, and Streamlit re-hashes each image it
+is given each time. The entry point knows which tab is showing
+(`_showing`), and the revision pictures are skipped otherwise.
+
+**Several drawing sets can be in play at once.** `sp_ai.doc_key` remembers a
+few fingerprints, not one: with one, the project's set and a re-issue being
+compared with it would each be re-hashed, 60 MB at a time, on every call.
 
 **A note is a thing with a moment after which it is too late.** Notes carry
 an optional due date, are ticked off rather than deleted, and list soonest
