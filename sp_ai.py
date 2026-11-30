@@ -167,7 +167,11 @@ def page_inches(file_bytes, page_num=1):
         return 36.0, 24.0
 
 
-@st.cache_data(show_spinner=False, max_entries=48)
+# cache_resource, not cache_data: the result is read-only and can be ~10,000
+# tuples on a busy sheet. cache_data hands back a fresh COPY on every call,
+# and copying that list dozens of times per click is what made the whole app
+# stutter.
+@st.cache_resource(show_spinner=False, max_entries=400)
 def _page_words(key, page_num, _file_bytes):
     """[(text, x, y, w, h)] in inches from the sheet's top-left, for words
     that could be part of a sheet reference or a view title. Vector PDFs only -- a scanned set has no
@@ -176,7 +180,7 @@ def _page_words(key, page_num, _file_bytes):
         out = subprocess.run(
             ["pdftotext", "-bbox", "-f", str(page_num), "-l", str(page_num),
              _pdf_path(key, _file_bytes), "-"],
-            capture_output=True, timeout=25).stdout.decode("utf-8", "replace")
+            capture_output=True, timeout=12).stdout.decode("utf-8", "replace")
     except Exception:
         return []
     words = []

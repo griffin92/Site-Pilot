@@ -121,6 +121,15 @@ erases anything written to the page just before it.
 once per session. Cache keys use the short fingerprint — keying on the bytes
 re-hashed the whole set for every thumbnail.
 
+**Anything in the viewer's path runs on every click, so it must cost nothing
+after the first time.** Streamlit reruns the whole script on each interaction.
+Link-finding once took 0.75 s per click on a busy sheet -- on every click,
+anywhere -- and the app stuttered, with the old screen left up under the new
+one. It is now computed once per sheet (`_sheet_links`, `_view_titles`), looks
+only at neighbouring words through a position grid, and the word list is
+held with `cache_resource` because `cache_data` copies its result on every
+call. Before adding to the viewer's path, time a click on a 10,000-word sheet.
+
 **Only encoded bytes are cached, never bitmaps.** A 150 DPI D-size sheet is
 ~58 MB decoded.
 

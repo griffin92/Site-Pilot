@@ -217,6 +217,180 @@ def _beside(a, b):
     return level and -0.2 * bh <= gap <= 2.5 * bh + 0.08 and 0.6 <= ah / max(bh, 1e-6) <= 1.7
 
 
+_CELL = 0.6     # inches; a marker's parts are always closer together than this
+
+
+def _grid(words):
+    """Bucket words by position so 'what is next to this word' looks at a
+    handful of neighbours instead of every word on the sheet. A busy sheet
+    has ten thousand words; comparing each marker against all of them on
+    every click is what this replaces."""
+    g = {}
+    for w in words:
+        g.setdefault((int((w[1] + w[3] / 2) // _CELL), int((w[2] + w[4] / 2) // _CELL)), []).append(w)
+    return g
+
+
+def _around(grid, word):
+    cx, cy = int((word[1] + word[3] / 2) // _CELL), int((word[2] + word[4] / 2) // _CELL)
+    for i in (cx - 1, cx, cx + 1):
+        for j in (cy - 1, cy, cy + 1):
+            yield from grid.get((i, j), ())
+
+
+@st.cache_data(show_spinner=False, max_entries=400)
+def _view_titles(key, page_num, own, _file_bytes):
+    """{view: (x, y, score, has_scale)} -- every view title on a sheet,
+    worked out ONCE per sheet and kept."""
+    words = ai.page_words(_file_bytes, page_num)
+    if not words:
+        return {}
+    heights = sorted(w[4] for w in words)
+    median = heights[len(heights) // 2] or 0.1
+    # Scales, banded by height on the sheet, so each candidate checks only
+    # the few printed near its own line.
+    bands = {}
+    for w in words:
+        if w[0] == "=" or w[0].upper().startswith("SCALE"):
+            bands.setdefault(int(w[2]), []).append(w)
+    own_grid = _grid([w for w in words if own and _norm(w[0].split("/")[-1]) == own])
+
+    def scale_near(x, y):
+        for band in range(int(y - 0.4), int(y + 1.4) + 1):
+            for sc in bands.get(band, ()):
+                if -0.5 <= sc[1] - x <= 9.0 and -0.4 <= sc[2] - y <= 1.4:
+                    return True
+        return False
+
+    best = {}
+    for cand in words:
+        text, x, y, w, h = cand
+        up = text.upper()
+        view, score = None, 0.0
+        if _VIEW_ID.fullmatch(up.strip(".:")):
+            view = up.strip(".:")
+        elif own and "/" in up:                         # a title written "3/A-501"
+            left, _, right = up.partition("/")
+            if _norm(right) == own and _VIEW_ID.fullmatch(left.strip(" .:")):
+                view, score = left.strip(" .:"), 3.0
+        if not view:
+            continue
+        if any(_stacked(cand, o) for o in _around(own_grid, cand)):
+            score += 3.0
+        has_scale = scale_near(x, y)
+        if has_scale:
+            score += 2.0
+        score += min(2.0, max(0.0, h / median - 1.0))
+        # Two tables: the best title outright, and the best that has a scale
+        for slot, ok in ((view, True), (view + "|scale", has_scale)):
+            if ok and score > best.get(slot, (0, 0, 0.0))[2]:
+                best[slot] = (round(x + w / 2, 3), round(y + h / 2, 3), score)
+    return best
+
+
+def find_view(file_bytes, page_num, view, drawing_index, need_scale=False):
+    """Where view `view` is drawn on a sheet: (x, y) of its title, in inches.
+
+    A view's title is the one place its number appears alongside the things a
+    title has -- the sheet's own number under it (the title bubble), a scale
+    beside it, lettering larger than the notes. A bare number with none of
+    those is a dimension or a keynote, and is not accepted: landing
+    confidently on the wrong view is worse than landing on the sheet.
+
+    A scale counts whether it is labelled (SCALE: 1/4" = 1'-0") or, as Revit
+    prints it, bare (1/4" = 1'-0") -- the "=" is the tell either way.
+    need_scale=True accepts only a title with a scale beside it: the one thing
+    a title has that a marker pointing at it does not.
+    """
+    view = str(view or "").upper().strip(" .:")
+    if not view:
+        return None
+    own = sheet_number(drawing_index.get(str(page_num)))
+    titles = _view_titles(ai.doc_key(file_bytes), int(page_num), own, file_bytes)
+    hit = titles.get(view + "|scale" if need_scale else view)
+    if not hit or hit[2] < 2.0:
+        return None
+    return hit[0], hit[1]
+
+
+@st.cache_data(show_spinner=False, max_entries=400)
+def _sheet_links(key, page_num, index_key, _file_bytes, _drawing_index, _numbers):
+    drawing_index, numbers = _drawing_index, _numbers
+    words = ai.page_words(_file_bytes, page_num)
+    here = int(page_num)
+    ids = _grid([w for w in words if _VIEW_ID.fullmatch(w[0].upper().strip(".:"))])
+    links, seen, orphans = [], set(), {}
+
+    def add(x, y, w, h, target, view):
+        spot = (round(x, 1), round(y, 1), target, view)
+        if spot in seen or len(links) >= 500:
+            return
+        seen.add(spot)
+        name = str(drawing_index.get(str(target), ""))[:40]
+        links.append({"x": round(x, 3), "y": round(y, 3), "w": round(w, 3), "h": round(h, 3),
+                      "page": target, "view": view,
+                      "label": f"{view} / {name}" if view else name})
+
+    for word in words:
+        text, x, y, w, h = word
+        up = text.upper()
+        if not any(ch.isdigit() for ch in up) or len(up) < 2:
+            continue                                    # can't be a sheet number
+        parts = re.split(r"[/\\,;()]", up)
+        hit = next((i for i in range(len(parts) - 1, -1, -1) if _norm(parts[i]) in numbers), None)
+        if hit is None:
+            # Looks like a sheet number, sits under a view number like a
+            # marker does, and matches no sheet we know: say so.
+            if _SHEET_SHAPE.fullmatch(up) and \
+                    any(v is not word and _stacked(v, word) for v in _around(ids, word)):
+                orphans[up] = orphans.get(up, 0) + 1
+            continue
+        target = numbers[_norm(parts[hit])]
+
+        view = ""
+        if hit > 0 and _VIEW_ID.fullmatch(parts[hit - 1].strip(" .:")):
+            view = parts[hit - 1].strip(" .:")                    # "3/A-501"
+        box = [x, y, x + w, y + h]
+        nearby = list(_around(ids, word))
+        used = None
+        if not view:
+            top = next((v for v in nearby if v is not word and _stacked(v, word)), None)
+            if top:                                               # bubble: 3 over A-501
+                view = top[0].upper().strip(".:")
+                used = top
+                box = [min(box[0], top[1]), min(box[1], top[2]),
+                       max(box[2], top[1] + top[3]), max(box[3], top[2] + top[4])]
+        if target == here:
+            # A view on this same sheet: link only to a title we can tell is
+            # a title, and never from that title to itself.
+            spot = find_view(_file_bytes, here, view, drawing_index, need_scale=True) \
+                if view else None
+            pad = 0.45
+            if not spot or (box[0] - pad <= spot[0] <= box[2] + pad
+                            and box[1] - pad <= spot[1] <= box[3] + pad):
+                continue
+            add(box[0], box[1], box[2] - box[0], box[3] - box[1], target, view)
+            continue
+        add(box[0], box[1], box[2] - box[0], box[3] - box[1], target, view)
+
+        # Interior-elevation marker: more view numbers around the sheet number.
+        # They sit in the points around the circle, a little further out than
+        # the halves of a bubble, lettered at about the sheet number's size.
+        for v in nearby:
+            if v is word or v is used:
+                continue
+            similar = 0.6 <= v[4] / max(h, 1e-6) <= 1.7
+            if _beside(v, word) or _beside(word, v) or \
+                    (similar and (_stacked(word, v, 2.5) or _stacked(v, word, 2.5))):
+                # padded: a single digit is a very small thing to click
+                add(v[1] - 0.04, v[2] - 0.03, v[3] + 0.08, v[4] + 0.06, target,
+                    v[0].upper().strip(".:"))
+    return links, sorted(orphans.items(), key=lambda kv: -kv[1])[:6]
+
+
+_SHEET_SHAPE = re.compile(r"[A-Z]{1,3}[-.]?\d{1,3}(?:\.\d{1,2})?[A-Z]?")
+
+
 def sheet_links(file_bytes, page_num, drawing_index):
     """Every place on this sheet that points at another sheet, as click-throughs.
 
@@ -247,125 +421,11 @@ def sheet_links(file_bytes, page_num, drawing_index):
             numbers.setdefault(n, int(k))
     if len(numbers) < 2:
         return [], []
-
-    words = ai.page_words(file_bytes, page_num)
-    here = int(page_num)
-    orphans = {}
-    ids = [w for w in words if _VIEW_ID.fullmatch(w[0].upper().strip(".:"))]
-    links, seen = [], set()
-
-    def add(x, y, w, h, target, view):
-        spot = (round(x, 1), round(y, 1), target, view)
-        if spot in seen or len(links) >= 500:
-            return
-        seen.add(spot)
-        name = str(drawing_index.get(str(target), ""))[:40]
-        links.append({"x": round(x, 3), "y": round(y, 3), "w": round(w, 3), "h": round(h, 3),
-                      "page": target, "view": view,
-                      "label": f"{view} / {name}" if view else name})
-
-    for word in words:
-        text, x, y, w, h = word
-        parts = re.split(r"[/\\,;()]", text.upper())
-        hit = next((i for i in range(len(parts) - 1, -1, -1) if _norm(parts[i]) in numbers), None)
-        if hit is None:
-            # Looks like a sheet number, sits under a view number like a
-            # marker does, and matches no sheet we know: say so.
-            shaped = re.fullmatch(r"[A-Z]{1,3}[-.]?\d{1,3}(?:\.\d{1,2})?[A-Z]?", text.upper())
-            if shaped and any(v is not word and _stacked(v, word) for v in ids):
-                orphans[text.upper()] = orphans.get(text.upper(), 0) + 1
-            continue
-        target = numbers[_norm(parts[hit])]
-
-        view = ""
-        if hit > 0 and _VIEW_ID.fullmatch(parts[hit - 1].strip(" .:")):
-            view = parts[hit - 1].strip(" .:")                    # "3/A-501"
-        box = [x, y, x + w, y + h]
-        used = set()
-        if not view:
-            top = next((v for v in ids if v is not word and _stacked(v, word)), None)
-            if top:                                               # bubble: 3 over A-501
-                view = top[0].upper().strip(".:")
-                used.add(id(top))
-                box = [min(box[0], top[1]), min(box[1], top[2]),
-                       max(box[2], top[1] + top[3]), max(box[3], top[2] + top[4])]
-        if target == here:
-            # A view on this same sheet: link only to a title we can tell is
-            # a title, and never from that title to itself.
-            spot = find_view(file_bytes, here, view, drawing_index, need_scale=True) \
-                if view else None
-            pad = 0.45
-            if not spot or (box[0] - pad <= spot[0] <= box[2] + pad
-                            and box[1] - pad <= spot[1] <= box[3] + pad):
-                continue
-            add(box[0], box[1], box[2] - box[0], box[3] - box[1], target, view)
-            continue
-        add(box[0], box[1], box[2] - box[0], box[3] - box[1], target, view)
-
-        # Interior-elevation marker: more view numbers around the sheet number
-        for v in ids:
-            if v is word or id(v) in used:
-                continue
-            # The numbers of an elevation marker sit in the points around the
-            # circle, a little further out than the halves of a bubble, and
-            # are lettered at about the same size as the sheet number.
-            similar = 0.6 <= v[4] / max(h, 1e-6) <= 1.7
-            if _beside(v, word) or _beside(word, v) or \
-                    (similar and (_stacked(word, v, 2.5) or _stacked(v, word, 2.5))):
-                # padded: a single digit is a very small thing to click
-                add(v[1] - 0.04, v[2] - 0.03, v[3] + 0.08, v[4] + 0.06, target,
-                    v[0].upper().strip(".:"))
-    return links, sorted(orphans.items(), key=lambda kv: -kv[1])[:6]
-
-
-def find_view(file_bytes, page_num, view, drawing_index, need_scale=False):
-    """Where view `view` is drawn on a sheet: (x, y) of its title, in inches.
-
-    A view's title is the one place its number appears alongside the things a
-    title has -- the sheet's own number under it (the title bubble), a SCALE
-    note beside it, lettering larger than the notes. A bare number with none
-    of those is a dimension or a keynote, and is not accepted: landing
-    confidently on the wrong view is worse than landing on the sheet.
-
-    A scale counts whether it is labelled (SCALE: 1/4" = 1'-0") or, as Revit
-    prints it, bare (1/4" = 1'-0") -- the "=" is the tell either way.
-    need_scale=True accepts only a candidate with a scale beside it: the one
-    thing a title has that a marker pointing at it does not.
-    """
-    view = str(view or "").upper().strip(" .:")
-    if not view:
-        return None
-    words = ai.page_words(file_bytes, page_num)
-    if not words:
-        return None
-    own = sheet_number(drawing_index.get(str(page_num)))
-    heights = sorted(w[4] for w in words)
-    median = heights[len(heights) // 2] or 0.1
-    scales = [w for w in words if w[0].upper().startswith("SCALE") or w[0] == "="]
-    owns = [w for w in words if own and _norm(w[0].split("/")[-1]) == own]
-
-    best, best_score = None, 0.0
-    for cand in words:
-        text, x, y, w, h = cand
-        inline = re.split(r"[/\\]", text.upper())
-        is_title_inline = len(inline) == 2 and inline[0].strip(" .:") == view \
-            and own and _norm(inline[1]) == own
-        if text.upper().strip(".:") != view and not is_title_inline:
-            continue
-        score = 3.0 if is_title_inline else 0.0
-        if any(_stacked(cand, o) for o in owns):
-            score += 3.0
-        has_scale = any(-0.5 <= s[1] - x <= 9.0 and -0.4 <= s[2] - y <= 1.4 for s in scales)
-        if need_scale and not has_scale:
-            continue
-        if has_scale:
-            score += 2.0
-        score += min(2.0, max(0.0, h / median - 1.0))
-        if score > best_score:
-            best, best_score = cand, score
-    if not best or best_score < 2.0:
-        return None
-    return round(best[1] + best[3] / 2, 3), round(best[2] + best[4] / 2, 3)
+    # Worked out once per sheet and kept. This runs on every click anywhere in
+    # the app, so it has to cost nothing after the first time.
+    index_key = hash(tuple(sorted(drawing_index.items())))     # a rename re-links the sheet
+    return _sheet_links(ai.doc_key(file_bytes), int(page_num), index_key,
+                        file_bytes, drawing_index, numbers)
 
 
 def render(proj, file_bytes, page_num, sheet_label, drawing_index=None, height=760):
