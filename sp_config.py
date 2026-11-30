@@ -60,7 +60,17 @@ TITLE_CACHE_ENTRIES = 6  # crops are small, but don't pin the whole set
 VIEWER_DPI = 150
 MAX_VIEWER_PX = 5600
 VIEWER_QUALITY = 88
-VIEWER_CACHE_ENTRIES = 24
+VIEWER_CACHE_ENTRIES = 16
+# The viewer is handed a sheet in PIECES, never as one picture. A 42" sheet at
+# 150 DPI is 22 million pixels: as a single image the browser has to hold all
+# of it decoded (about 90 MB) and, at fit-to-window, draw every pixel of it
+# just to show it at a tenth of the size. On a laptop's built-in graphics that
+# starved the rest of the page -- the side panel and top bar went unpainted
+# and flickered. So the browser gets a small overview of the whole sheet plus
+# full-resolution tiles, and only puts up the tiles the current view needs.
+VIEWER_TILE_PX = 1024        # edge of one full-resolution tile
+VIEWER_OVERVIEW_PX = 2000    # width of the whole-sheet overview
+VIEWER_OVERVIEW_QUALITY = 82
 
 # ---- Gantt template ----
 GANTT_TEMPLATE_PATH = "gantt_template.xlsx"

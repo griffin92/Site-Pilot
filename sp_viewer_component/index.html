@@ -30,8 +30,13 @@
           border-radius: 3px; touch-action: none; cursor: grab; user-select: none; -webkit-user-select: none; outline: none; }
   #wrap.measuring { cursor: crosshair; }
   #wrap.dragging { cursor: grabbing; }
-  #stage { position: absolute; top: 0; left: 0; transform-origin: 0 0; will-change: transform; }
-  #img { display: block; max-width: none; -webkit-user-drag: none; pointer-events: none; background: #fff; }
+  /* NO will-change here. It told the browser to keep the sheet as its own
+     picture at whatever size it was first drawn -- full size -- and then only
+     scale that picture. Shown fitted to the window, that is a 20-megapixel
+     picture kept for a view a hundredth of the size. */
+  #stage, #refstage { position: absolute; top: 0; left: 0; transform-origin: 0 0; background: #fff; }
+  #stage img, #refstage img { position: absolute; display: block; max-width: none; -webkit-user-drag: none;
+                              user-select: none; pointer-events: none; }
   #ov { position: absolute; left: 0; top: 0; pointer-events: none; }
 
   #bar { position: absolute; top: 0; left: 0; right: 0; min-height: 40px; background: var(--navy2);
@@ -109,8 +114,6 @@
             font: 600 10.5px var(--mono); letter-spacing: .06em; text-transform: uppercase; }
   #reflabel { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   #refview { position: relative; flex: 1 1 auto; overflow: hidden; cursor: grab; touch-action: none; }
-  #refstage { position: absolute; top: 0; left: 0; transform-origin: 0 0; will-change: transform; }
-  #refimg { display: block; max-width: none; -webkit-user-drag: none; pointer-events: none; background: #fff; }
   #refring { position: absolute; width: 46px; height: 46px; margin: -23px 0 0 -23px; border: 3px solid var(--orange);
              border-radius: 50%; pointer-events: none; display: none; box-shadow: 0 0 0 2px rgba(255,255,255,.85), inset 0 0 0 2px rgba(255,255,255,.85); }
   #wrap.split #zoom { right: calc(50% + 12px); }
@@ -129,7 +132,7 @@
 </head>
 <body>
 <div id="wrap" tabindex="0">
-  <div id="stage"><img id="img" alt=""></div>
+  <div id="stage"></div>
   <canvas id="ov"></canvas>
 
   <div id="bar">
@@ -160,7 +163,7 @@
       <button class="t" id="refopen" title="Make this the main sheet">Open</button>
       <button class="t" id="refclose" title="Close the reference pane">&times;</button>
     </div>
-    <div id="refview"><div id="refstage"><img id="refimg" alt=""></div><div id="refring"></div></div>
+    <div id="refview"><div id="refstage"></div><div id="refring"></div></div>
   </div>
 
   <div id="menu"></div>
@@ -195,7 +198,70 @@
 (function () {
   "use strict";
   var $ = function (id) { return document.getElementById(id); };
-  var wrap = $("wrap"), stage = $("stage"), img = $("img"), ov = $("ov"), ctx = ov.getContext("2d");
+  var wrap = $("wrap"), stage = $("stage"), ov = $("ov"), ctx = ov.getContext("2d");
+
+  // ---- a sheet, in pieces ----
+  // Python sends each sheet as a small overview of the whole thing plus
+  // full-resolution tiles. The overview is always up. A tile is put on the
+  // page only while (a) the view is zoomed in far enough that the overview
+  // would look soft and (b) the tile is in or near the view; otherwise it is
+  // taken off again. So what the browser has to hold and draw is set by the
+  // size of the window, never by the size of the sheet.
+  function makeSheet(el) {
+    var spec = null, tiles = [], up = {};
+    function rect(i) {
+      var c = i % spec.cols, r = (i - c) / spec.cols, T = spec.tile;
+      return [c * T, r * T, Math.min(T, spec.w - c * T), Math.min(T, spec.h - r * T)];
+    }
+    function load(sp) {
+      el.textContent = ""; up = {}; tiles = []; spec = sp;
+      el.style.width = sp.w + "px"; el.style.height = sp.h + "px";
+      var base = new Image(); base.alt = ""; base.draggable = false;
+      base.style.left = "0"; base.style.top = "0"; base.style.width = sp.w + "px"; base.style.height = sp.h + "px";
+      base.src = sp.overview; el.appendChild(base);
+      // One Image per tile, made now but NOT on the page. Until it is drawn
+      // it costs only its compressed bytes, and the magnifier and the snap
+      // can read pixels from it at any zoom.
+      for (var i = 0; i < sp.tiles.length; i++) {
+        var r = rect(i), im = new Image(); im.alt = ""; im.draggable = false; im.decoding = "async";
+        im.style.left = r[0] + "px"; im.style.top = r[1] + "px"; im.style.width = r[2] + "px"; im.style.height = r[3] + "px";
+        im.src = sp.tiles[i]; tiles.push(im);
+      }
+    }
+    // v: the view {s, x, y}; w, h: the size of the window onto it
+    function show(v, w, h) {
+      if (!spec) return;
+      var dpr = window.devicePixelRatio || 1;
+      var sharp = v.s * dpr * spec.w > spec.ow * 1.08;      // the overview would be stretched
+      var m = spec.tile * 0.3, x0 = -v.x / v.s - m, y0 = -v.y / v.s - m, x1 = (w - v.x) / v.s + m, y1 = (h - v.y) / v.s + m;
+      for (var i = 0; i < tiles.length; i++) {
+        var r = rect(i), on = sharp && r[0] < x1 && r[0] + r[2] > x0 && r[1] < y1 && r[1] + r[3] > y0;
+        if (on && !up[i]) { el.appendChild(tiles[i]); up[i] = true; }
+        else if (!on && up[i]) { el.removeChild(tiles[i]); delete up[i]; }
+      }
+    }
+    // Copy a region of the sheet, at full resolution, onto a canvas.
+    // False if a piece it needs has not finished loading.
+    function blit(c, sx, sy, sw, sh, dx, dy, dw, dh) {
+      if (!spec) return false;
+      var T = spec.tile, kx = dw / sw, ky = dh / sh, ok = true;
+      var c0 = Math.max(0, Math.floor(sx / T)), c1 = Math.min(spec.cols - 1, Math.floor((sx + sw - 0.001) / T));
+      var r0 = Math.max(0, Math.floor(sy / T)), r1 = Math.min(spec.rows - 1, Math.floor((sy + sh - 0.001) / T));
+      for (var r = r0; r <= r1; r++) for (var q = c0; q <= c1; q++) {
+        var im = tiles[r * spec.cols + q], tx = q * T, ty = r * T;
+        if (!im || !im.complete || !im.naturalWidth) { ok = false; continue; }
+        var ax = Math.max(sx, tx), ay = Math.max(sy, ty);
+        var bx = Math.min(sx + sw, tx + im.naturalWidth), by = Math.min(sy + sh, ty + im.naturalHeight);
+        if (bx <= ax || by <= ay) continue;
+        try { c.drawImage(im, ax - tx, ay - ty, bx - ax, by - ay, dx + (ax - sx) * kx, dy + (ay - sy) * ky, (bx - ax) * kx, (by - ay) * ky); }
+        catch (e) { ok = false; }
+      }
+      return ok;
+    }
+    function clear() { el.textContent = ""; spec = null; tiles = []; up = {}; }
+    return { load: load, show: show, blit: blit, clear: clear };
+  }
+  var sheet = makeSheet(stage), refSheet = makeSheet($("refstage"));
 
   // ---- Streamlit component protocol (v1), by hand ----
   function post(type, data) {
@@ -368,6 +434,7 @@
   }
   function apply() {
     stage.style.transform = "translate(" + V.x + "px," + V.y + "px) scale(" + V.s + ")";
+    sheet.show(V, wrap.clientWidth, wrap.clientHeight);
     $("pct").textContent = Math.round(V.s * 100) + "%";
     draw();
   }
@@ -520,6 +587,7 @@
   // ---- reference pane ----
   function refApply() {
     $("refstage").style.transform = "translate(" + RV.x + "px," + RV.y + "px) scale(" + RV.s + ")";
+    refSheet.show(RV, $("refview").clientWidth, $("refview").clientHeight);
     var ring = $("refring");
     if (refFocus) { ring.style.display = "block"; ring.style.left = (refFocus.x * refPpi * RV.s + RV.x) + "px"; ring.style.top = (refFocus.y * refPpi * RV.s + RV.y) + "px"; }
     else ring.style.display = "none";
@@ -553,14 +621,13 @@
     if (r.id === refId) return;
     refId = r.id;
     refFocus = r.focus && r.focus.x !== undefined && !r.focus.missing ? r.focus : null;
-    var ri = $("refimg"); refNat = [0, 0];
-    ri.onload = function () { refNat = [ri.naturalWidth, ri.naturalHeight]; refPpi = refNat[0] / (r.page_w_in || 36); refFit(); };
-    ri.src = r.image;
+    refSheet.load(r.sheet);
+    refNat = [r.sheet.w, r.sheet.h]; refPpi = refNat[0] / (r.page_w_in || 36); refFit();
     if (r.focus && r.focus.missing) hint("Couldn't find view " + r.focus.view + " by its title — showing the whole sheet alongside.", true);
   }
   function closeRef(tellPython) {
     if (!refOpen) return;
-    refOpen = false; refId = null; refFocus = null;
+    refOpen = false; refId = null; refFocus = null; refSheet.clear(); refNat = [0, 0];
     wrap.classList.remove("split"); wrap.classList.remove("stack"); $("ref").style.display = "none";
     $("zoom").style.bottom = ""; $("pct").style.bottom = ""; $("hint").style.bottom = "";
     fitHeight(); fit();
@@ -665,7 +732,7 @@
     ctx.beginPath(); ctx.rect(lx, ly, size, size); ctx.clip();
     ctx.fillStyle = "#fff"; ctx.fillRect(lx, ly, size, size);
     ctx.imageSmoothingEnabled = mag < 4;
-    try { ctx.drawImage(img, ix - src / 2, iy - src / 2, src, src, lx, ly, size, size); } catch (e) {}
+    sheet.blit(ctx, ix - src / 2, iy - src / 2, src, src, lx, ly, size, size);
     ctx.strokeStyle = col; ctx.lineWidth = 1;
     ctx.beginPath(); ctx.moveTo(lx + size / 2, ly); ctx.lineTo(lx + size / 2, ly + size);
     ctx.moveTo(lx, ly + size / 2); ctx.lineTo(lx + size, ly + size / 2); ctx.stroke();
@@ -692,8 +759,8 @@
     var cx = Math.round((sx - V.x) / V.s), cy = Math.round((sy - V.y) / V.s), d;
     if (cx < 0 || cy < 0 || cx >= natW || cy >= natH) return null;
     sc.width = n; sc.height = n; sctx.fillStyle = "#fff"; sctx.fillRect(0, 0, n, n);
-    try { sctx.drawImage(img, cx - W, cy - W, n, n, 0, 0, n, n); d = sctx.getImageData(0, 0, n, n).data; }
-    catch (e) { return null; }
+    if (!sheet.blit(sctx, cx - W, cy - W, n, n, 0, 0, n, n)) return null;
+    try { d = sctx.getImageData(0, 0, n, n).data; } catch (e) { return null; }
     var dark = new Uint8Array(n * n), x, y, i;
     for (i = 0; i < n * n; i++) {
       if (d[i * 4] * 0.3 + d[i * 4 + 1] * 0.59 + d[i * 4 + 2] * 0.11 < 150) dark[i] = 1;
@@ -1257,12 +1324,12 @@
       natW = 0;
       pendingFocus = null; pulse = null; mark = null;
       if (args.focus && args.focus.id !== lastFocusId) { lastFocusId = args.focus.id; pendingFocus = args.focus; }
-      img.onload = function () {
-        natW = img.naturalWidth; natH = img.naturalHeight;
-        ppi = natW / (args.page_w_in || 36);
-        if (pendingFocus) { land(pendingFocus); pendingFocus = null; } else fit();
-      };
-      img.src = args.image;
+      // The size comes with the sheet, so the view is set BEFORE anything is
+      // drawn -- the sheet is never on screen at full size waiting to be fitted.
+      sheet.load(args.sheet);
+      natW = args.sheet.w; natH = args.sheet.h;
+      ppi = natW / (args.page_w_in || 36);
+      if (pendingFocus) { var pf = pendingFocus; pendingFocus = null; land(pf); } else fit();   // land() keeps it if the tab is hidden
       if (S.items.length && !logOpen && wrap.clientWidth >= 520) toggleLog(true);
       refresh();
     } else {

@@ -12,6 +12,7 @@ bytes as the cache key, a 60 MB set paid both costs for each thumbnail. So
 the set is fingerprinted once, written to disk once, and everything below
 keys on the short fingerprint.
 """
+import base64
 import gc
 import hashlib
 import html
@@ -31,12 +32,14 @@ import streamlit as st
 from google import genai
 from google.genai import types
 from pdf2image import convert_from_path, pdfinfo_from_path
+from PIL import Image
 
 from sp_config import (MODEL_NAME, ANALYSIS_WIDTH, VIEWER_WIDTH, THUMB_WIDTH,
                        TITLE_BLOCK_DPI, MAX_RENDER_PX, TITLE_CROP_W, TITLE_CROP_H,
                        TITLE_CROP_MAX_PX, TITLE_CACHE_ENTRIES,
                        VIEWER_DPI, MAX_VIEWER_PX, VIEWER_QUALITY,
-                       VIEWER_CACHE_ENTRIES,
+                       VIEWER_CACHE_ENTRIES, VIEWER_TILE_PX, VIEWER_OVERVIEW_PX,
+                       VIEWER_OVERVIEW_QUALITY,
                        AI_OVERVIEW_PX, AI_TILE_DPI, AI_TILE_PX, AI_TILE_OVERLAP,
                        AI_TILE_MAX, AI_SMALL_PAGE_DPI, AI_JPEG_QUALITY,
                        DETAIL_BATCH, AI_WORKERS, AI_TIMEOUT_MS)
@@ -331,27 +334,51 @@ def title_block_dpi(file_bytes, page_num=1):
     return crop_px / max(0.1, w_in * TITLE_CROP_W)
 
 
-@st.cache_data(show_spinner=False, max_entries=VIEWER_CACHE_ENTRIES)
-def _page_jpeg(key, page_num, w_in, quality, _file_bytes):
+def _data_url(jpeg):
+    return "data:image/jpeg;base64," + base64.b64encode(jpeg).decode("ascii")
+
+
+# cache_resource, not cache_data: the result is several MB of text that is
+# only ever read, and cache_data would copy all of it on every click.
+@st.cache_resource(show_spinner=False, max_entries=VIEWER_CACHE_ENTRIES)
+def _page_pieces(key, page_num, w_in, quality, _file_bytes):
     target = int(max(VIEWER_WIDTH, min(w_in * VIEWER_DPI, MAX_VIEWER_PX)))
     img = _raster(key, _file_bytes, page_num, target)
     try:
-        return _jpeg(img, quality), img.size[0], img.size[1]
+        w, h = img.size
+        t = VIEWER_TILE_PX
+        cols, rows = -(-w // t), -(-h // t)
+        tiles = []
+        for r in range(rows):
+            for c in range(cols):
+                piece = img.crop((c * t, r * t, min(w, (c + 1) * t), min(h, (r + 1) * t)))
+                tiles.append(_data_url(_jpeg(piece, quality)))
+                piece.close()
+        ow = min(w, VIEWER_OVERVIEW_PX)
+        small = img if ow == w else img.resize((ow, max(1, round(h * ow / w))), Image.LANCZOS)
+        overview = _data_url(_jpeg(small, VIEWER_OVERVIEW_QUALITY))
+        return {"w": w, "h": h, "tile": t, "cols": cols, "rows": rows,
+                "ow": ow, "overview": overview, "tiles": tiles}
     finally:
         img.close()
         del img
         gc.collect()
 
 
-def page_jpeg(file_bytes, page_num, quality=VIEWER_QUALITY):
-    """(jpeg_bytes, px_width, px_height) for the viewer, rendered at real DPI.
+def page_pieces(file_bytes, page_num, quality=VIEWER_QUALITY):
+    """One sheet for the viewer, rendered at real DPI and cut up for the browser.
 
-    The viewer zooms in the browser, so sharpness at 4x is set entirely by
-    how much detail is in the image it was handed. Caches the ENCODED bytes,
-    never the bitmap -- a 150 DPI D-size sheet is ~58 MB decoded.
+    Returns {"w", "h"} (full size in pixels), a low-resolution "overview" of
+    the whole sheet, and "tiles": full-resolution pieces in reading order,
+    "cols" x "rows" of them, each "tile" pixels square except at the right and
+    bottom edges. All images are data URLs.
+
+    The viewer zooms in the browser, so sharpness at 4x is set entirely by the
+    detail in the tiles. They are cut from one render so they meet exactly.
+    The result is shared between sessions: READ ONLY, never modify it.
     """
     w_in, _ = page_inches(file_bytes, page_num)
-    return _page_jpeg(doc_key(file_bytes), page_num, w_in, quality, file_bytes)
+    return _page_pieces(doc_key(file_bytes), page_num, w_in, quality, file_bytes)
 
 
 # ------------------------------------------------------ what the AI is shown

@@ -10,7 +10,6 @@ Everything stored about a measurement is in PAPER INCHES plus a scale factor,
 so Python can recompute every figure itself for the log and the exports --
 the numbers in a CSV never depend on what a browser displayed.
 """
-import base64
 import html
 import json
 import math
@@ -529,7 +528,7 @@ def render(proj, file_bytes, page_num, sheet_label, drawing_index=None, pins=Non
     """Draw the viewer for one sheet and persist whatever it sends back."""
     pid, sig = proj["id"], proj.get("pdf_sig", "")
     try:
-        jpeg, px_w, px_h = ai.page_jpeg(file_bytes, page_num)
+        sheet = ai.page_pieces(file_bytes, page_num)
         w_in, h_in = ai.page_inches(file_bytes, page_num)
     except Exception as e:
         st.error(f"Couldn't render this sheet: {e}")
@@ -547,9 +546,8 @@ def render(proj, file_bytes, page_num, sheet_label, drawing_index=None, pins=Non
     ref_args, ref = None, st.session_state.get("_ref")
     if ref and str(ref.get("page")) in index:
         try:
-            r_jpeg, _, _ = ai.page_jpeg(file_bytes, ref["page"])
             r_w, r_h = ai.page_inches(file_bytes, ref["page"])
-            ref_args = {"image": "data:image/jpeg;base64," + base64.b64encode(r_jpeg).decode("ascii"),
+            ref_args = {"sheet": ai.page_pieces(file_bytes, ref["page"]),
                         "label": str(index.get(str(ref["page"]), "")), "page": ref["page"],
                         "page_w_in": r_w, "page_h_in": r_h, "focus": ref.get("focus"),
                         "id": ref.get("id")}
@@ -560,7 +558,7 @@ def render(proj, file_bytes, page_num, sheet_label, drawing_index=None, pins=Non
     st.session_state._link_orphans = orphans
 
     event = _plan_viewer(
-        image="data:image/jpeg;base64," + base64.b64encode(jpeg).decode("ascii"),
+        sheet=sheet,
         sheet_key=sheet_key, page=int(page_num), label=sheet_label,
         page_w_in=w_in, page_h_in=h_in, height=height,
         state=_markups(pid, sig).get(int(page_num)) or {"scale": None, "items": []},

@@ -32,7 +32,7 @@ The entry point calls into flat `sp_*` modules.
 |---|---|
 | `SitePilotAI_Cloud.py` | Entry point, login, project gate, drawing intake, sheet indexer UI, tabs |
 | `sp_config.py` | Model name, tile and batch sizes, render settings, theme CSS |
-| `sp_ai.py` | PDF rendering, sheet tiling, Gemini calls, parallel scans, error classification |
+| `sp_ai.py` | PDF rendering, sheet tiling (for the AI and for the viewer), Gemini calls, parallel scans, error classification |
 | `sp_firebase.py` | Firestore/Storage, degrades to session-only if absent |
 | `sp_projects.py` | Project directory, drawing-set identity, artifacts, per-session read cache |
 | `sp_prompts.py` | Every system prompt, in one place |
@@ -43,7 +43,7 @@ The entry point calls into flat `sp_*` modules.
 | `sp_rfi.py` | RFI drafting and PDF generation |
 | `sp_suggestions.py` | Photo analysis, two-week look-ahead |
 | `sp_viewer.py` | Plan viewer host, measurement maths and log, sheet navigation |
-| `sp_viewer_component/index.html` | The viewer itself: pan, zoom, scale, calibrate, measure (browser-side) |
+| `sp_viewer_component/index.html` | The viewer itself: tiled sheet display, pan, zoom, scale, calibrate, measure (browser-side) |
 | `sp_ai_panel.py` | AI sidebar: Ask / Scan / Plan tabs |
 | `sp_daily.py` | Daily report: weather lookup, manpower, wording tidy, PDF, log |
 | `sp_punch.py` | Punch list: items, pins on sheets, status, PDF by trade |
@@ -186,6 +186,25 @@ only at neighbouring words through a position grid, and the word list is
 held with `cache_resource` because `cache_data` copies its result on every
 call. Before adding to the viewer's path, time a click on a 10,000-word sheet.
 
+**The browser gets a sheet in pieces, and never holds more than the window
+needs.** A 42" sheet at 150 DPI is 22 million pixels. Sent as one image inside
+an element marked `will-change: transform`, the browser kept the whole sheet
+painted at FULL size (that is what the hint asks for: paint once, then only
+scale) even while showing it fitted to the window at a tenth of that. Its own
+memory report put that at ~235 MB of painted tiles on first load, against
+~25 MB for the rest of the app. On a laptop's built-in graphics that starved
+the page around the viewer: the side panel and top bar went unpainted and
+flickered whenever the mouse moved. It cleared after switching tabs and back,
+because the viewer was then re-created already scaled down -- which is what
+made it look random. Now `sp_ai.page_pieces` cuts each sheet into a
+low-resolution overview plus full-resolution tiles, and the viewer
+(`makeSheet` in the component) puts a tile on the page only while the view is
+zoomed in far enough to need it AND the tile is in or near the view. The
+magnifier and the snap read pixels from the same tiles (`blit`), so they
+still see full resolution at any zoom. Do not put `will-change` back on the
+stage, and do not go back to one image per sheet. Headless Chromium shows
+none of this on screen; measure it (see Testing).
+
 **Only encoded bytes are cached, never bitmaps.** A 150 DPI D-size sheet is
 ~58 MB decoded.
 
@@ -220,6 +239,14 @@ beside the main script: what happens when files change under a live session
 (simulate a push by touching several files, with several browser sessions
 open), and whether the app goes quiet after each action (count script runs
 while idle; anything above zero is a refresh loop).
+
+What the browser has to hold is measured, not eyeballed: start a trace with
+the `disabled-by-default-memory-infra` category, send
+`Tracing.requestMemoryDump` over CDP, and read `cc/tile_memory` and
+`gpu/shared_images` from the dump, with Chromium launched on its GPU path
+(`--use-angle=swiftshader --enable-gpu-rasterization`), a 42" x 30" test
+sheet and a 125 % display. Take it on the FIRST load of the Plan Room -- that
+is where the old viewer went wrong, and a screenshot never showed it.
 
 ---
 
