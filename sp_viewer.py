@@ -228,6 +228,17 @@ def sheet_links(file_bytes, page_num, drawing_index):
       - an interior-elevation marker: A-401 in the middle with view numbers
         left, right and below it -- each number is its own link
     A bare "SEE A-501" still links to the sheet. Vector PDFs only.
+
+    SAME-SHEET VIEWS: an enlarged plan and the sections cut through it are
+    very often on one sheet, so a marker reading 2 over A131 on sheet A131 is
+    a real link -- to another part of the page. The catch is that the
+    section's own TITLE is drawn the same way (2 over A131), and so is the
+    marker at the other end of the cut line. So a same-sheet link is only
+    made when that view's title can be told apart by the scale printed with
+    it, and never from the title to itself.
+
+    Returns (links, orphans): orphans are sheet numbers that markers point at
+    but that aren't in the sheet index, which is worth knowing about.
     """
     numbers = {}
     for k, name in drawing_index.items():
@@ -235,9 +246,11 @@ def sheet_links(file_bytes, page_num, drawing_index):
         if n:
             numbers.setdefault(n, int(k))
     if len(numbers) < 2:
-        return []
+        return [], []
 
     words = ai.page_words(file_bytes, page_num)
+    here = int(page_num)
+    orphans = {}
     ids = [w for w in words if _VIEW_ID.fullmatch(w[0].upper().strip(".:"))]
     links, seen = [], set()
 
@@ -256,10 +269,13 @@ def sheet_links(file_bytes, page_num, drawing_index):
         parts = re.split(r"[/\\,;()]", text.upper())
         hit = next((i for i in range(len(parts) - 1, -1, -1) if _norm(parts[i]) in numbers), None)
         if hit is None:
+            # Looks like a sheet number, sits under a view number like a
+            # marker does, and matches no sheet we know: say so.
+            shaped = re.fullmatch(r"[A-Z]{1,3}[-.]?\d{1,3}(?:\.\d{1,2})?[A-Z]?", text.upper())
+            if shaped and any(v is not word and _stacked(v, word) for v in ids):
+                orphans[text.upper()] = orphans.get(text.upper(), 0) + 1
             continue
         target = numbers[_norm(parts[hit])]
-        if target == int(page_num):
-            continue
 
         view = ""
         if hit > 0 and _VIEW_ID.fullmatch(parts[hit - 1].strip(" .:")):
@@ -273,6 +289,17 @@ def sheet_links(file_bytes, page_num, drawing_index):
                 used.add(id(top))
                 box = [min(box[0], top[1]), min(box[1], top[2]),
                        max(box[2], top[1] + top[3]), max(box[3], top[2] + top[4])]
+        if target == here:
+            # A view on this same sheet: link only to a title we can tell is
+            # a title, and never from that title to itself.
+            spot = find_view(file_bytes, here, view, drawing_index, need_scale=True) \
+                if view else None
+            pad = 0.45
+            if not spot or (box[0] - pad <= spot[0] <= box[2] + pad
+                            and box[1] - pad <= spot[1] <= box[3] + pad):
+                continue
+            add(box[0], box[1], box[2] - box[0], box[3] - box[1], target, view)
+            continue
         add(box[0], box[1], box[2] - box[0], box[3] - box[1], target, view)
 
         # Interior-elevation marker: more view numbers around the sheet number
@@ -288,10 +315,10 @@ def sheet_links(file_bytes, page_num, drawing_index):
                 # padded: a single digit is a very small thing to click
                 add(v[1] - 0.04, v[2] - 0.03, v[3] + 0.08, v[4] + 0.06, target,
                     v[0].upper().strip(".:"))
-    return links
+    return links, sorted(orphans.items(), key=lambda kv: -kv[1])[:6]
 
 
-def find_view(file_bytes, page_num, view, drawing_index):
+def find_view(file_bytes, page_num, view, drawing_index, need_scale=False):
     """Where view `view` is drawn on a sheet: (x, y) of its title, in inches.
 
     A view's title is the one place its number appears alongside the things a
@@ -299,6 +326,11 @@ def find_view(file_bytes, page_num, view, drawing_index):
     note beside it, lettering larger than the notes. A bare number with none
     of those is a dimension or a keynote, and is not accepted: landing
     confidently on the wrong view is worse than landing on the sheet.
+
+    A scale counts whether it is labelled (SCALE: 1/4" = 1'-0") or, as Revit
+    prints it, bare (1/4" = 1'-0") -- the "=" is the tell either way.
+    need_scale=True accepts only a candidate with a scale beside it: the one
+    thing a title has that a marker pointing at it does not.
     """
     view = str(view or "").upper().strip(" .:")
     if not view:
@@ -309,7 +341,7 @@ def find_view(file_bytes, page_num, view, drawing_index):
     own = sheet_number(drawing_index.get(str(page_num)))
     heights = sorted(w[4] for w in words)
     median = heights[len(heights) // 2] or 0.1
-    scales = [w for w in words if w[0].upper().startswith("SCALE")]
+    scales = [w for w in words if w[0].upper().startswith("SCALE") or w[0] == "="]
     owns = [w for w in words if own and _norm(w[0].split("/")[-1]) == own]
 
     best, best_score = None, 0.0
@@ -323,7 +355,10 @@ def find_view(file_bytes, page_num, view, drawing_index):
         score = 3.0 if is_title_inline else 0.0
         if any(_stacked(cand, o) for o in owns):
             score += 3.0
-        if any(-0.5 <= s[1] - x <= 9.0 and -0.4 <= s[2] - y <= 1.4 for s in scales):
+        has_scale = any(-0.5 <= s[1] - x <= 9.0 and -0.4 <= s[2] - y <= 1.4 for s in scales)
+        if need_scale and not has_scale:
+            continue
+        if has_scale:
             score += 2.0
         score += min(2.0, max(0.0, h / median - 1.0))
         if score > best_score:
@@ -364,6 +399,9 @@ def render(proj, file_bytes, page_num, sheet_label, drawing_index=None, height=7
         except Exception:
             ref_args = None
 
+    links, orphans = sheet_links(file_bytes, page_num, index)
+    st.session_state._link_orphans = orphans
+
     event = _plan_viewer(
         image="data:image/jpeg;base64," + base64.b64encode(jpeg).decode("ascii"),
         sheet_key=sheet_key, page=int(page_num), label=sheet_label,
@@ -371,7 +409,7 @@ def render(proj, file_bytes, page_num, sheet_label, drawing_index=None, height=7
         state=_markups(pid, sig).get(int(page_num)) or {"scale": None, "items": []},
         scales_found=(found or {}).get("scales"), scales_note=(found or {}).get("note", ""),
         scales_for=sheet_key if found else None,
-        links=sheet_links(file_bytes, page_num, index),
+        links=links,
         focus=focus, ref=ref_args,
         chrome=st.session_state.get("_viewer_chrome", 262),
         key="plan_viewer", default=None,
@@ -435,6 +473,13 @@ def measurement_log(proj, drawing_index, active_page):
     pid, sig = proj["id"], proj.get("pdf_sig", "")
     rows = measurement_rows(pid, sig, drawing_index)
     here = sum(1 for r in rows if r["page"] == active_page)
+
+    orphans = st.session_state.get("_link_orphans") or []
+    if orphans:
+        listed = ", ".join(f"{n} ({c}×)" if c > 1 else n for n, c in orphans)
+        st.caption(f"Markers on this sheet point to **{listed}**, which isn't in the sheet "
+                   f"index, so they can't be linked. If that sheet is in the set, its name "
+                   f"was probably misread — check it in the sheet dropdown.")
 
     if st.session_state.get("_markup_save") == "lost":
         st.warning("**Measurements aren't reaching the cloud.** They're held for this "
