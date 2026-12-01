@@ -237,9 +237,10 @@ def _project_gate():
                         st.warning("Give the project a name.")
 
 
-def _accept_drawings(proj, data, filename, save):
+def _accept_drawings(proj, data, filename, save, quiet=False):
     """Take a PDF into the session. Returns False (with an error shown) if it
-    isn't a usable drawing set."""
+    isn't a usable drawing set. quiet: the user asked for a different set, so
+    don't warn them that it is one."""
     pid = proj["id"]
     try:
         pages = ai.page_count(data)
@@ -257,6 +258,7 @@ def _accept_drawings(proj, data, filename, save):
                                  (not old_sig and len(index) != pages))
     if different:
         projects.save_drawing_index(pid, {})
+    if different and not quiet:
         _flash("warning",
                f"**This is a different drawing set from the one this project was indexed "
                f"on** ({pages} sheets). The sheet index has been reset so names can't be "
@@ -274,6 +276,79 @@ def _accept_drawings(proj, data, filename, save):
 
     st.session_state.file_bytes = data
     return True
+
+
+def _fresh_session(proj):
+    """Forget everything this session holds about the project's drawings --
+    the open sheet, cached results, lists read for the old set -- and keep the
+    project open. The same sweep a project switch does, for the same reason:
+    a list of "things to clear" goes stale every time a feature adds one."""
+    record = dict(proj)
+    projects.close_project()
+    st.session_state.active_project = record
+    return record
+
+
+def _swap_drawings(proj, data, filename):
+    """Replace the project's drawing set with another PDF."""
+    try:
+        pages = ai.page_count(data)
+    except ValueError as e:
+        st.error(str(e))
+        return
+    if proj.get("pdf_sig") and projects.pdf_signature(data, pages) == proj["pdf_sig"]:
+        st.info("That's the set this project already has.")
+        return
+    old_path, old_name = proj.get("pdf_path"), proj.get("pdf_name")
+    proj = _fresh_session(proj)
+    if not _accept_drawings(proj, data, filename, save=True, quiet=True):
+        return
+    # The old file is only removed once the new one is safely stored.
+    new_path = proj.get("pdf_path")
+    if old_path and new_path and new_path != old_path:
+        firebase.delete_blob(old_path)
+    _flash("success", f"**Switched to {filename}** ({pages} sheets)"
+                      + (f", replacing {old_name}. " if old_name else ". ")
+                      + "Run the Sheet Indexer below to name its sheets.")
+    st.rerun()
+
+
+def _remove_drawings(proj):
+    """Take the drawing set off the project. Everything else stays."""
+    pid, old_path, old_name = proj["id"], proj.get("pdf_path"), proj.get("pdf_name")
+    status = projects.update_project(pid, pdf_name="", pdf_path="", pdf_sig="",
+                                     drawing_index={}, sheet_count=0)
+    if old_path and status == "cloud":
+        firebase.delete_blob(old_path)
+    _fresh_session(proj)
+    note = projects.save_note(status)
+    _flash("warning" if note else "success",
+           note or f"**{old_name or 'The drawing set'} was removed from this project.** "
+                   f"Load the new set below.")
+    st.rerun()
+
+
+def _drawings_settings(proj, loaded):
+    """In Settings: swap the drawing set for another, or take it off."""
+    st.divider()
+    st.markdown("**Drawings**")
+    name = proj.get("pdf_name")
+    if not name and not loaded:
+        st.caption("No drawing set on this project yet. Load one from the main page.")
+        return
+    st.caption(f"On this project: {name or 'a set loaded this session'}"
+               + (f" · {proj.get('sheet_count')} sheets" if proj.get("sheet_count") else ""))
+    up = st.file_uploader("Switch to a different set (.pdf)", type=["pdf"], key="dwg_swap")
+    if up and st.button(f"Switch to {up.name}", key="dwg_swap_go", type="primary", **compat.stretch()):
+        with st.spinner("Opening the new set..."):
+            _swap_drawings(proj, up.getvalue(), up.name)
+    sure = st.checkbox("Remove the drawings without loading new ones", key="dwg_rm_sure")
+    if sure and st.button("Remove drawings", key="dwg_rm_go", **compat.stretch()):
+        _remove_drawings(proj)
+    st.caption("Notes, daily reports, RFIs, the punch list, inspections, submittals, closeout "
+               "and photos stay as they are. Measurements, markups, tracked progress, pins and "
+               "blocking marks belong to the set they were made on: they are kept, and come "
+               "back if that set is loaded again.")
 
 
 def _drawing_setup(proj):
@@ -511,6 +586,7 @@ with c_set:
                     st.rerun()
                 else:
                     st.warning("The project needs a name.")
+        _drawings_settings(proj, bool(file_bytes))
 with c_sw:
     if st.button("Projects", key="switch", help="Close this project and open another",
                  **compat.stretch()):

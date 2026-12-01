@@ -192,20 +192,38 @@ def _clean_state(state):
     return out
 
 
+def _doc_id(pid, sig, page):
+    """One document per sheet PER DRAWING SET. The set is part of the name so
+    that marking up page 3 of a new set can't overwrite page 3 of the old one
+    (it used to: the name was only project + page)."""
+    tag = re.sub(r"[^A-Za-z0-9]", "", str(sig or ""))[:14]
+    return f"{pid}_{tag}_{int(page)}" if tag else f"{pid}_{int(page)}"
+
+
 def _markups(pid, sig):
     """{page: state} for the project, loaded once per session."""
     cache = st.session_state.setdefault("_markups", {})
     if cache.get("_for") != (pid, sig):
         cache.clear()
         cache["_for"] = (pid, sig)
-        for doc in firebase.doc_list(COL_MARKUPS, where=("project_id", "==", pid), limit=500):
+        newest = {}
+        for doc in firebase.doc_list(COL_MARKUPS, where=("project_id", "==", pid), limit=2000):
             # Markups belong to a specific drawing set. After a re-issue the
             # same page number is a different sheet, so old ones stay behind.
             if doc.get("sig") and sig and doc["sig"] != sig:
                 continue
             try:
-                cache[int(doc["page"])] = _clean_state(json.loads(doc.get("state_json") or "{}"))
+                page = int(doc["page"])
             except (TypeError, ValueError, KeyError):
+                continue
+            # A sheet saved under the old naming may still have its old
+            # document beside the new one; the later save is the truth.
+            if page not in newest or str(doc.get("updated", "")) > str(newest[page].get("updated", "")):
+                newest[page] = doc
+        for page, doc in newest.items():
+            try:
+                cache[page] = _clean_state(json.loads(doc.get("state_json") or "{}"))
+            except (TypeError, ValueError):
                 continue
     return cache
 
@@ -215,7 +233,7 @@ def _save_markup(pid, sig, page, state):
     _markups(pid, sig)[int(page)] = state
     # One JSON string: Firestore rejects arrays of arrays, which is what a
     # list of points is.
-    ok = firebase.doc_set(COL_MARKUPS, f"{pid}_{int(page)}", {
+    ok = firebase.doc_set(COL_MARKUPS, _doc_id(pid, sig, page), {
         "project_id": pid, "page": int(page), "sig": sig,
         "state_json": json.dumps(state, separators=(",", ":")),
         "updated": datetime.now().isoformat(),
@@ -742,6 +760,11 @@ def render(proj, file_bytes, page_num, sheet_label, drawing_index=None, pins=Non
     try:
         ev_page = int(event.get("page"))
     except (TypeError, ValueError):
+        return
+    # The viewer's last message outlives a change of drawing set (Streamlit
+    # keeps it, and switching sets clears the record of having handled it).
+    # A message about another document must never be saved onto this one.
+    if str(event.get("sheet_key") or "").rsplit(":", 1)[0] != ai.doc_key(file_bytes):
         return
     status = _save_markup(pid, sig, ev_page, event.get("state"))
     st.session_state._markup_save = status

@@ -406,6 +406,19 @@ Anything that needs the page under the drawing (the photo panel) leaves full
 screen first. The toolbar carries its own sheet list while full, fed the same
 filtered list the page's picker shows (`_sheet_nav`).
 
+**What is drawn on a sheet belongs to that drawing set, by name.** A sheet's
+saved state lives in a document named for the project, the SET and the page
+(`sp_viewer._doc_id`). It used to be project and page only, so marking up
+page 3 of a new set overwrote page 3 of the old one. Older documents are
+still read; where both exist the later save wins. And a message from the
+viewer is only saved if it names the document that is open: the viewer's last
+message outlives a change of set, and would otherwise be written onto the
+new one.
+
+**Switching or removing a drawing set sweeps the session like a project
+switch does** (`_fresh_session`), then loads the new set. The old stored
+file is deleted only after the new one is safely stored.
+
 **Markups are not measurements.** Clouds, arrows and notes live in their own
 list on a sheet's state (`mk`), never in `items`, so nothing drawn to make a
 point can turn up in a takeoff total. Their sizes (scallops, lettering, line
