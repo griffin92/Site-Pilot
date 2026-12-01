@@ -89,6 +89,7 @@ COL_NOTES = "notes"           # job notes, with optional due dates
 COL_LESSONS = "lessons"       # dismissed audit findings and the reasons given
 COL_BLOCKING = "blocking"     # items that need in-wall or overhead backing
 COL_INSPECT = "inspections"   # inspections: requested, scheduled, passed or failed
+COL_TRACK_PHOTOS = "track_photos"   # photos attached to tracked items (pre-cover records)
 
 # ---- progress tracking -------------------------------------------------------
 # What can be tracked on the sheets, and the stages each kind of thing goes
@@ -101,11 +102,11 @@ TRACK_LAYERS = [
     # "inspection" names the inspection that settles the stage called
     # "Inspected": when it passes, the roughed-in markers can be moved on together.
     {"id": "elec", "name": "Electrical devices", "unit": "device", "shape": "circle",
-     "inspection": "Electrical rough-in",
+     "inspection": "Electrical rough-in", "schedule": {1: ["electrical rough", "elec rough"], 3: ["electrical trim", "electrical finish", "devices"]},
      "stages": [{"name": "Roughed in", "color": _YELLOW}, {"name": "Inspected", "color": _BLUE},
                 {"name": "Trimmed out", "color": _GREEN}]},
     {"id": "plumb", "name": "Plumbing fixtures", "unit": "fixture", "shape": "square",
-     "inspection": "Plumbing rough-in",
+     "inspection": "Plumbing rough-in", "schedule": {1: ["plumbing rough"], 3: ["plumbing trim", "plumbing fixture", "set fixtures"]},
      "stages": [{"name": "Roughed in", "color": _YELLOW}, {"name": "Inspected", "color": _BLUE},
                 {"name": "Set and trimmed", "color": _GREEN}]},
     {"id": "equip", "name": "Equipment (water heater, mechanical units)", "unit": "unit",
@@ -115,16 +116,38 @@ TRACK_LAYERS = [
     # A RUN is tracked by its length, not counted: drawn along the duct,
     # then tapped through its stages the same way.
     {"id": "duct", "name": "Ductwork", "unit": "ft", "shape": "circle", "kind": "run",
+     "schedule": {1: ["duct", "mechanical rough", "hvac rough"]},
      "stages": [{"name": "Installed", "color": _YELLOW}, {"name": "Sealed and insulated", "color": _BLUE},
                 {"name": "Tested", "color": _GREEN}]},
     # Walls are runs too. "find": "fill" means they can be found from the
     # drawing: on a partition plan, new walls are drawn as a filled band, so
     # one click on a wall finds every band filled the same way.
+    # "cover" is the stage that hides what is in the wall. Tapping a wall to
+    # that stage runs the pre-cover check. "schedule" lists words that pick
+    # out this layer's task in the project schedule, stage by stage.
     {"id": "wall", "name": "Walls (new partitions)", "unit": "ft", "shape": "circle", "kind": "run",
-     "find": "fill",
+     "find": "fill", "cover": 3,
+     "schedule": {1: ["fram"], 3: ["drywall", "gyp", "board", "close"], 4: ["finish", "tape", "paint"]},
      "stages": [{"name": "Framed", "color": _YELLOW},
                 {"name": "Roughed in, ready for inspection", "color": _ORANGE},
                 {"name": "Closed in", "color": _BLUE}, {"name": "Finished", "color": _GREEN}]},
+    # An AREA is an outline counted in square feet.
+    {"id": "ceil", "name": "Ceilings", "unit": "SF", "shape": "circle", "kind": "area",
+     "inspection": "Above-ceiling / close-in", "schedule": {1: ["ceiling", "grid"], 3: ["ceiling", "acoustic", "tile"]},
+     "stages": [{"name": "Framed or grid hung", "color": _YELLOW}, {"name": "Inspected", "color": _BLUE},
+                {"name": "Closed or tiled", "color": _GREEN}]},
+    {"id": "floor", "name": "Flooring", "unit": "SF", "shape": "circle", "kind": "area",
+     "schedule": {2: ["floor"]},
+     "stages": [{"name": "Prepped", "color": _YELLOW}, {"name": "Installed", "color": _BLUE},
+                {"name": "Protected and done", "color": _GREEN}]},
+    {"id": "paint", "name": "Wall finishes (paint, tile, FRP)", "unit": "SF", "shape": "circle", "kind": "area",
+     "schedule": {2: ["paint", "wall finish", "frp", "wall tile"]},
+     "stages": [{"name": "Primed or backed", "color": _YELLOW}, {"name": "Finish applied", "color": _BLUE},
+                {"name": "Touched up", "color": _GREEN}]},
+    # A ROOM is an outline with a name and no stages. It is not progress: it
+    # says which room everything inside it belongs to.
+    {"id": "room", "name": "Rooms (outline them once)", "unit": "room", "shape": "circle", "kind": "area",
+     "role": "room", "stages": []},
 ]
 WALL_DPI = 100               # resolution filled walls are searched at
 MATCH_DPI = 130              # resolution look-alike symbols are searched at (100 confused a

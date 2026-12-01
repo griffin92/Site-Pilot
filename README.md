@@ -238,6 +238,37 @@ line on the sheet. Horizontal and vertical walls only -- angled, hatched or
 unfilled walls are drawn by hand. Checked against the user's own partition
 plan screenshot: the four new walls, nothing else.
 
+**Three kinds of tracked thing, one way of tracking.** A point (a device) is
+one; a run (a wall, a duct) is its length in feet; an area (a ceiling, a
+floor) is its size in square feet (`sp_progress.amount`). All are tapped
+through a layer's stages and all live in `S.track` with the sheet. A ROOM is
+an area with a name and no stages: it is not progress, it says which room
+what is inside it belongs to (`sp_progress.room_of`). A wall is usually the
+EDGE of a room, so a run also belongs to a room when its middle is within
+about 18 real inches of the outline.
+
+**The pre-cover check warns; it does not block.** A layer's `cover` stage is
+the one that hides what is in the wall. Tapping a wall to it lists what on or
+within about 18 real inches of that wall isn't done -- in-wall inspections on
+the project's list that haven't passed, devices not roughed in or not
+inspected, blocking not installed or not checked -- and asks. The user can
+close it in anyway, and the wall records that it was covered with things
+open. A missing photo is added to the list but never raises the question by
+itself, or every wall on a job that doesn't take photos would stop the tap.
+An inspection nobody put on the list is not assumed to be required.
+
+**Questions are asked inside the viewer, never with a browser dialog.**
+`ask()` in the component draws its own panel (room names, the user's name,
+the pre-cover check). A browser `confirm` or `prompt` freezes the page.
+
+**A pace is honest about what it rests on.** `sp_progress.pace` divides what
+reached a stage by the number of days something was marked, over two weeks.
+Days with nothing marked are not counted as zero-production days -- they may
+only be days nobody opened the app -- and every projection says how many
+days of marking it comes from. The schedule comparison matches a layer's
+stage to a schedule task by words in the task's name (`"schedule"` in
+`TRACK_LAYERS`) and expects a straight line from the task's start to finish.
+
 **An inspection is tied to the markers that wait on it, and never moves them
 by itself.** A layer names the inspection that settles its "Inspected" stage
 (`"inspection"` in `TRACK_LAYERS`). The Inspections tab then says whether the

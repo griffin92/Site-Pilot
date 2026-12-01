@@ -101,7 +101,9 @@ def _clean_state(state):
     # reached. A stage beyond the layer's last, or a date for a stage not yet
     # reached, is dropped rather than believed.
     stages = {L["id"]: len(L["stages"]) for L in TRACK_LAYERS}
-    runs = {L["id"] for L in TRACK_LAYERS if L.get("kind") == "run"}
+    runs = {L["id"] for L in TRACK_LAYERS if L.get("kind") in ("run", "area")}
+    areas = {L["id"] for L in TRACK_LAYERS if L.get("kind") == "area"}
+    rooms = {L["id"] for L in TRACK_LAYERS if L.get("role") == "room"}
     for t in (state.get("track") or [])[:2000]:
         try:
             if t.get("l") not in stages:
@@ -110,13 +112,22 @@ def _clean_state(state):
             dates = {str(int(k)): str(v)[:10] for k, v in (t.get("ts") or {}).items()
                      if 1 <= int(k) <= stage}
             clean = {"id": str(t.get("id", ""))[:24], "l": t["l"], "s": stage, "ts": dates}
+            who = {str(int(k)): str(v)[:40] for k, v in (t.get("by") or {}).items()
+                   if 1 <= int(k) <= stage and str(v).strip()}
+            if who:
+                clean["by"] = who                # who tapped it to each stage
+            if t.get("open"):
+                clean["open"] = int(t["open"])   # covered with this many things still open
             if t["l"] in runs:
-                # a run: its line, and the scale it was drawn at (as measurements keep theirs)
+                # a run or an area: its outline, and the scale it was drawn at
+                # (as measurements keep theirs). A room needs no scale.
                 pts = [[round(float(q[0]), 3), round(float(q[1]), 3)] for q in t["pts"][:200]]
                 k = float(t.get("k") or 0)
-                if len(pts) < 2 or k <= 0:
+                if len(pts) < (3 if t["l"] in areas else 2) or (k <= 0 and t["l"] not in rooms):
                     continue
-                clean.update(pts=pts, k=k)
+                clean.update(pts=pts, k=max(0.0, k))
+                if t["l"] in rooms:
+                    clean["name"] = " ".join(str(t.get("name") or "Room").split())[:60]
             else:
                 clean.update(x=round(float(t["x"]), 3), y=round(float(t["y"]), 3))
             out["track"].append(clean)
@@ -190,7 +201,33 @@ def run_feet(t):
     return inches * float(t.get("k") or 0) / 12.0
 
 
-def advance_markers(pid, sig, layer, from_stage, day_iso, pages=None):
+def area_sf(t):
+    """Size of a tracked area in square feet (shoelace, then the scale squared)."""
+    pts = t.get("pts") or []
+    twice = sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(pts, pts[1:] + pts[:1]))
+    return abs(twice) / 2.0 * float(t.get("k") or 0) ** 2 / 144.0
+
+
+def inside(point, pts):
+    """Is a point (paper inches) inside an outline?"""
+    x, y, hit = point[0], point[1], False
+    for a, b in zip(pts, pts[1:] + pts[:1]):
+        if (a[1] > y) != (b[1] > y) and x < (b[0] - a[0]) * (y - a[1]) / (b[1] - a[1]) + a[0]:
+            hit = not hit
+    return hit
+
+
+def anchor(t):
+    """One point that stands for a tracked item: where it is, for deciding which room it is in."""
+    pts = t.get("pts")
+    if not pts:
+        return [t["x"], t["y"]]
+    if len(pts) == 2:
+        return [(pts[0][0] + pts[1][0]) / 2, (pts[0][1] + pts[1][1]) / 2]
+    return [sum(q[0] for q in pts) / len(pts), sum(q[1] for q in pts) / len(pts)]
+
+
+def advance_markers(pid, sig, layer, from_stage, day_iso, pages=None, only_ids=None):
     """Move every marker of a layer that sits at one stage on to the next,
     on the given sheets (all sheets if None). -> (how many, save status).
 
@@ -204,7 +241,8 @@ def advance_markers(pid, sig, layer, from_stage, day_iso, pages=None):
     for page, state in list(_markups(pid, sig).items()):
         if not isinstance(page, int) or (pages and page not in pages):
             continue
-        hit = [t for t in state.get("track") or [] if t["l"] == layer and t["s"] == from_stage]
+        hit = [t for t in state.get("track") or [] if t["l"] == layer and t["s"] == from_stage
+               and (only_ids is None or t.get("id") in only_ids)]
         if not hit:
             continue
         for t in hit:
@@ -620,7 +658,7 @@ def sheet_links(file_bytes, page_num, drawing_index):
 
 
 def render(proj, file_bytes, page_num, sheet_label, drawing_index=None, pins=None, marks=None,
-           height=760):
+           track=None, height=760):
     """Draw the viewer for one sheet and persist whatever it sends back."""
     pid, sig = proj["id"], proj.get("pdf_sig", "")
     try:
@@ -660,6 +698,7 @@ def render(proj, file_bytes, page_num, sheet_label, drawing_index=None, pins=Non
         state=_markups(pid, sig).get(int(page_num)) or {"scale": None, "items": [], "track": []},
         track_layers=TRACK_LAYERS, found=st.session_state.get("_track_found"),
         state_rev=st.session_state.get("_state_rev", 0),
+        cover_gate=(track or {}).get("gate") or [], photo_ids=(track or {}).get("photo_ids") or [],
         scales_found=(found or {}).get("scales"), scales_note=(found or {}).get("note", ""),
         scales_for=sheet_key if found else None,
         links=links,
@@ -735,6 +774,12 @@ def render(proj, file_bytes, page_num, sheet_label, drawing_index=None, pins=Non
         st.session_state._track_found = {"id": event.get("seq"), "sheet_key": sheet_key,
                                          "layer": str(event.get("layer"))[:12],
                                          "points": points, "note": note}
+        st.rerun()
+
+    if event.get("type") == "track_photo" and event.get("sheet_key") == sheet_key:
+        # The user picked a tracked item to photograph; the panel under the viewer takes it from here.
+        st.session_state._track_photo = {"page": ev_page, "id": str(event.get("id"))[:24],
+                                         "label": str(event.get("label") or "")[:80]}
         st.rerun()
 
     if event.get("type") == "track_walls" and event.get("sheet_key") == sheet_key:

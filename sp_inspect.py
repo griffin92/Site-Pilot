@@ -19,7 +19,10 @@ from datetime import date, datetime
 import streamlit as st
 
 import sp_compat as compat
+import re
+
 import sp_firebase as firebase
+import sp_progress as progress
 import sp_projects as projects
 import sp_viewer as viewer
 from sp_config import COL_INSPECT, TRACK_LAYERS
@@ -35,6 +38,29 @@ TYPES = ["Underslab plumbing", "Underslab electrical", "Footing / slab", "Framin
 AUTHORITIES = ["Building department", "Fire marshal", "Health department", "Third-party agency",
                "Landlord / owner", "Other"]
 LINKED = {L["inspection"]: L for L in TRACK_LAYERS if L.get("inspection")}
+# What has to pass before a wall is covered. Only the ones on the project's
+# list are checked: an inspection nobody listed isn't assumed to be required.
+IN_WALL = ["Framing", "Electrical rough-in", "Plumbing rough-in", "Mechanical rough-in",
+           "Gas pressure test", "Insulation"]
+REDO = "Re-inspection: "
+
+
+def cover_gate(pid):
+    """In-wall inspections on the list that have not passed, as lines for the
+    pre-cover check. A failed inspection whose re-inspection passed counts
+    as passed."""
+    state = {}
+    for i in _items(pid):
+        base = i["type"][len(REDO):] if i["type"].startswith(REDO) else i["type"]
+        if base in IN_WALL and i.get("status") != "Cancelled":
+            state.setdefault(base, []).append(i.get("status"))
+    return [f"{base} inspection has not passed ({'failed' if 'Failed' in got else got[-1].lower()})"
+            for base, got in state.items() if "Passed" not in got]
+
+
+def _same_place(area, room):
+    a, r = (re.sub(r"[^a-z0-9]+", " ", str(x).lower()).strip() for x in (area, room))
+    return bool(a) and bool(r) and (a in r or r in a)
 
 
 def _stage_before_inspected(L):
@@ -79,19 +105,33 @@ def _when(i):
         return None
 
 
-def readiness(pid, sig, kind):
+def readiness(pid, sig, kind, area=""):
     """For an inspection tied to markers on the drawings:
     {"layer", "total", "waiting" (not yet roughed in), "ready" (roughed in,
-    awaiting inspection), "from_stage"} -- or None if nothing is tracked."""
-    L = LINKED.get(kind)
+    awaiting inspection), "from_stage", "room", "ids"} -- or None if nothing
+    is tracked.
+
+    If the inspection's Area names an outlined room ("Kitchen" against a room
+    called "Kitchen 002"), only what is inside that room counts, and "ids"
+    lists those markers so a pass moves them and no others.
+    """
+    L = LINKED.get(kind[len(REDO):] if kind.startswith(REDO) else kind)
     if not L:
         return None
     stage = _stage_before_inspected(L)
-    marks = [t for page, state in viewer._markups(pid, sig).items() if isinstance(page, int)
-             for t in state.get("track") or [] if t["l"] == L["id"]]
+    by_page = progress.rooms(pid, sig)
+    wanted = {name for found in by_page.values() for name, _ in found if _same_place(area, name)}
+    marks = []
+    for page, state in viewer._markups(pid, sig).items():
+        if not isinstance(page, int):
+            continue
+        for t in state.get("track") or []:
+            if t["l"] == L["id"] and (not wanted or progress.room_of(page, t, by_page) in wanted):
+                marks.append(t)
     if not marks:
         return None
     return {"layer": L, "total": len(marks), "from_stage": stage,
+            "room": ", ".join(sorted(wanted)), "ids": {t["id"] for t in marks} if wanted else None,
             "waiting": sum(1 for t in marks if t["s"] < stage),
             "ready": sum(1 for t in marks if t["s"] == stage)}
 
@@ -118,7 +158,7 @@ def brief(pid, sig, today):
         elif s == "Requested":
             watch.append(f"{name} — requested, not yet scheduled")
         elif s == "Not requested":
-            r = readiness(pid, sig, i["type"])
+            r = readiness(pid, sig, i["type"], i.get("area", ""))
             if r and r["waiting"] == 0 and r["ready"]:
                 watch.append(f"{name} — all {r['ready']} {r['layer']['name'].lower()} are "
                              f"roughed in; ready to call in")
@@ -237,9 +277,9 @@ def render(proj):
     redone = {i.get("redo_of") for i in items if i.get("redo_of")}
     for i in sorted(items, key=lambda i: i.get("n", 0)):
         name = i["type"] + (f" ({i['area']})" if i.get("area") else "")
-        r = readiness(pid, sig, i["type"])
+        r = readiness(pid, sig, i["type"], i.get("area", ""))
         if r and i.get("status") in ("Not requested", "Requested", "Scheduled"):
-            what = r["layer"]["name"].lower()
+            what = r["layer"]["name"].lower() + (f" in {r['room']}" if r["room"] else "")
             if r["waiting"]:
                 st.caption(f":orange[●] **{name}** — not ready: {r['waiting']} of {r['total']} "
                            f"{what} are not marked roughed in on the drawings yet.")
@@ -248,15 +288,18 @@ def render(proj):
                            f"it are marked roughed in.")
         if r and i.get("status") == "Passed" and not i.get("advanced") and r["ready"]:
             with st.container(border=True):
-                st.markdown(f"**{name} passed.** {r['ready']} {r['layer']['name'].lower()} are "
-                            f"marked roughed in on the drawings.")
+                st.markdown(f"**{name} passed.** {r['ready']} {r['layer']['name'].lower()}"
+                            + (f" in {r['room']}" if r["room"] else "")
+                            + " are marked and waiting on it.")
                 c1, c2, _ = st.columns([2.2, 1.6, 3])
                 if c1.button(f"Move all {r['ready']} to Inspected", key=f"insp_adv_{i['n']}",
                              type="primary", **compat.stretch(),
-                             help="On every sheet. If the inspector only passed part of the job, "
-                                  "mark those in the Plan Room instead."):
+                             help="Only the ones in this inspection's room, if its Area names a "
+                                  "room you have outlined; otherwise on every sheet. If the "
+                                  "inspector only passed part, mark those in the Plan Room instead."):
                     moved, got = viewer.advance_markers(pid, sig, r["layer"]["id"], r["from_stage"],
-                                                        (_when(i) or today).isoformat())
+                                                        (_when(i) or today).isoformat(),
+                                                        only_ids=r["ids"])
                     i["advanced"] = True
                     _save(pid, i)
                     _say("success", f"Moved {moved} markers to Inspected.")

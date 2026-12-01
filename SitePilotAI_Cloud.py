@@ -577,7 +577,10 @@ def _plan_room():
         viewer.render(proj, file_bytes, active,
                       drawing_index.get(str(active), f"Page {active}"), drawing_index,
                       pins=punch.pins_for(proj["id"], proj.get("pdf_sig", ""), active),
-                      marks=blocking.marks_for(proj["id"], proj.get("pdf_sig", ""), active))
+                      marks=blocking.marks_for(proj["id"], proj.get("pdf_sig", ""), active),
+                      track={"gate": inspect_.cover_gate(proj["id"]),
+                             "photo_ids": progress.photo_ids(proj["id"], proj.get("pdf_sig", ""), active)})
+        progress.photo_panel(proj, active)
         viewer.measurement_log(proj, drawing_index, active)
         with st.expander("Sheet thumbnails", expanded=False):
             viewer.thumbnail_rail(file_bytes, drawing_index, active)
@@ -590,7 +593,7 @@ with tab_plans:
     _section("The plan room", _plan_room)
 
 with tab_prog:
-    _section("Progress", progress.render, proj, drawing_index)
+    _section("Progress", progress.render, proj, drawing_index, file_bytes)
 
 with tab_insp:
     _section("Inspections", inspect_.render, proj)

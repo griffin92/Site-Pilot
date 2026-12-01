@@ -102,6 +102,16 @@
   #trackbar button { background: rgba(255,255,255,.06); color: var(--ink); border: 1px solid rgba(255,255,255,.24); border-radius: 4px; padding: 5px 9px; font: inherit; cursor: pointer; }
   #trackbar button.on { background: var(--accent, #E8590C); border-color: var(--accent, #E8590C); color: #fff; }
   #tlegend { display: flex; gap: 8px; flex-wrap: wrap; margin-left: 4px; opacity: .92; }
+  /* A question asked inside the viewer (never a browser dialog: those freeze the page) */
+  #ask { position: absolute; inset: 0; z-index: 9; display: none; align-items: center; justify-content: center; background: rgba(10,16,26,.55); }
+  #askbox { background: var(--navy2); color: var(--ink); border: 1px solid rgba(255,255,255,.25); border-radius: 8px; padding: 16px 18px; width: min(440px, 92%);
+            box-shadow: 0 12px 34px rgba(0,0,0,.5); font: 400 13px ui-sans-serif, system-ui, sans-serif; }
+  #askbox h4 { margin: 0 0 8px; font: 600 14px ui-sans-serif, system-ui, sans-serif; }
+  #askbox ul { margin: 6px 0 10px; padding-left: 18px; max-height: 190px; overflow: auto; } #askbox li { margin: 3px 0; }
+  #askbox input { width: 100%; box-sizing: border-box; margin: 4px 0 10px; padding: 8px; border-radius: 5px; border: 1px solid rgba(255,255,255,.3); background: var(--navy); color: var(--ink); font: inherit; }
+  #askbox .row { display: flex; gap: 8px; justify-content: flex-end; }
+  #askbox button { padding: 7px 12px; border-radius: 5px; border: 1px solid rgba(255,255,255,.3); background: transparent; color: var(--ink); font: inherit; cursor: pointer; }
+  #askbox button.go { background: #E8590C; border-color: #E8590C; color: #fff; }
   #tlegend i { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 4px; vertical-align: -1px; border: 1px solid rgba(255,255,255,.7); }
   #zoom button { width: 30px; height: 26px; background: var(--navy2); color: #fff; border: none; border-radius: 3px;
                  font: 600 13px var(--mono); cursor: pointer; }
@@ -201,9 +211,13 @@
     <button data-tm="add" title="Click the sheet to place a marker">Add</button>
     <button data-tm="find" title="Click two opposite corners around ONE symbol; every look-alike on the sheet gets a marker">Find look-alikes</button>
     <button data-tm="del" title="Click a marker to remove it">Remove</button>
-    <button id="trunfin" style="display:none" title="Finish the run you are drawing (Enter, or double-click)">Finish run</button>
+    <button data-tm="photo" title="Click a marker, wall or area to add or see its photos">Photo</button>
+    <button id="trunfin" style="display:none" title="Finish what you are drawing (Enter, or double-click)">Finish</button>
+    <button id="troom" style="display:none" title="Add one area for every room outlined on this sheet">Add every room</button>
+    <button id="twho" title="The name recorded on what you mark, on this device">Marking as…</button>
     <span id="tlegend"></span>
   </div>
+  <div id="ask"><div id="askbox"><h4 id="askt"></h4><div id="askm"></div><ul id="askl"></ul><input id="aski" maxlength="60"><div class="row"><button id="askn">Cancel</button><button id="asky" class="go">OK</button></div></div></div>
   <div id="hint"></div>
   <div id="pct">100%</div>
   <div id="zoom">
@@ -306,6 +320,68 @@
   var runDraft = null;          // points of a duct run being drawn
   var stateRev = null;          // Python bumps this when IT has changed the sheet's saved state
   function isRun(L) { return !!L && L.kind === "run"; }
+  // An AREA is a closed outline counted in square feet (ceilings, flooring).
+  // A ROOM is an area with a name and no stages: it says what is inside it.
+  function isArea(L) { return !!L && L.kind === "area"; }
+  function isRoom(L) { return !!L && L.role === "room"; }
+  function drawn(L) { return isRun(L) || isArea(L); }              // made by clicking points
+  function areaSF(it) { return it.pts && it.k ? polyArea(it.pts) * it.k * it.k / 144 : 0; }
+  function inPoly(q, pts) {
+    var c = false;
+    for (var i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+      if ((pts[i][1] > q[1]) !== (pts[j][1] > q[1]) && q[0] < (pts[j][0] - pts[i][0]) * (q[1] - pts[i][1]) / (pts[j][1] - pts[i][1]) + pts[i][0]) c = !c;
+    }
+    return c;
+  }
+  function centroid(pts) { var x = 0, y = 0; pts.forEach(function (q) { x += q[0]; y += q[1]; }); return [x / pts.length, y / pts.length]; }
+  function rooms() { return (S.track || []).filter(function (o) { return isRoom(layerOf(o.l)); }); }
+  function newId() { return "t" + Date.now().toString(36) + Math.floor(Math.random() * 1e4).toString(36); }
+  // Who is marking, remembered on this device
+  var who = ""; try { who = localStorage.getItem("sp_who") || ""; } catch (e) {}
+  // A question asked in the viewer. cb(answer): the text for an input, true for a yes, null if cancelled.
+  var askCb = null;
+  function ask(o, cb) {
+    $("askt").textContent = o.title || ""; $("askm").textContent = o.text || "";
+    var ul = $("askl"); ul.textContent = ""; (o.lines || []).forEach(function (t) { var li = document.createElement("li"); li.textContent = t; ul.appendChild(li); });
+    ul.style.display = (o.lines && o.lines.length) ? "" : "none";
+    var inp = $("aski"); inp.style.display = o.input ? "" : "none"; inp.value = o.value || ""; inp.placeholder = o.placeholder || "";
+    $("asky").textContent = o.ok || "OK"; $("askn").textContent = o.cancel || "Cancel";
+    askCb = cb; $("ask").style.display = "flex"; if (o.input) setTimeout(function () { inp.focus(); inp.select(); }, 30);
+  }
+  function askDone(yes) {
+    var cb = askCb, v = $("aski").style.display === "none" ? true : $("aski").value.trim();
+    askCb = null; $("ask").style.display = "none"; wrap.focus({ preventScroll: true });
+    if (cb) cb(yes ? v : null);
+  }
+  // Before a wall is covered: what on or near it isn't done. Paper inches
+  // within about 18 real inches of the wall count as "on" it.
+  function precover(it) {
+    var out = [], near = it.k ? 18 / it.k : 0.4;
+    var d2wall = function (q) { var d = 1e9; for (var i = 1; i < it.pts.length; i++) d = Math.min(d, segDist(q, it.pts[i - 1], it.pts[i])); return d; };
+    (A.cover_gate || []).forEach(function (t) { out.push(t); });
+    var raw = {}, unins = {};
+    (S.track || []).forEach(function (o) {
+      var L = layerOf(o.l); if (!L || o.pts || !L.stages.length || d2wall([o.x, o.y]) > near) return;
+      var insp = -1; L.stages.forEach(function (st, k) { if (st.name.toLowerCase() === "inspected") insp = k + 1; });
+      if (o.s < 1) raw[L.name] = (raw[L.name] || 0) + 1;
+      else if (insp > 0 && o.s < insp) unins[L.name] = (unins[L.name] || 0) + 1;
+    });
+    Object.keys(raw).forEach(function (n) { out.push(raw[n] + " " + n.toLowerCase() + " on this wall not roughed in"); });
+    Object.keys(unins).forEach(function (n) { out.push(unins[n] + " " + n.toLowerCase() + " on this wall roughed in but not inspected"); });
+    var bn = [], bi = [];
+    (A.marks || []).forEach(function (m) {
+      if (d2wall([m.x + m.w / 2, m.y + m.h / 2]) > near + 0.15) return;
+      if (m.status === "Needed" && bn.indexOf("B" + m.n) < 0) bn.push("B" + m.n);
+      if (m.status === "Installed" && bi.indexOf("B" + m.n) < 0) bi.push("B" + m.n);
+    });
+    if (bn.length) out.push("Blocking not installed: " + bn.join(", "));
+    if (bi.length) out.push("Blocking installed but not checked: " + bi.join(", "));
+    // A missing photo alone doesn't stop the tap -- it would on every wall --
+    // but it is on the list whenever there is something else to stop for.
+    out.nophoto = (A.photo_ids || []).indexOf(it.id) < 0;
+    if (out.length && out.nophoto) out.push("No photo of this wall before it is covered");
+    return out;
+  }
   // A run is tracked by its length, so a marker's "amount" is 1 for a point and feet for a run.
   function runFeet(it) { return it.pts && it.k ? pathLen(it.pts, false) * it.k / 12 : 0; }
   function segDist(p, a, b) {
@@ -317,8 +393,14 @@
     var pts = [];
     (runDraft || []).forEach(function (q) { if (!pts.length || dist(pts[pts.length - 1], q) > 0.02) pts.push(q); });   // a double-click adds its point twice
     runDraft = null;
-    if (pts.length >= 2 && S.scale) {
-      S.track.push({ id: "t" + Date.now().toString(36) + Math.floor(Math.random() * 1e4).toString(36), l: trackLayer, pts: pts, k: S.scale.k, s: 0, ts: {} });
+    var L = layerOf(trackLayer), k = S.scale ? S.scale.k : 0;
+    if (isRoom(L) && pts.length >= 3) {
+      ask({ title: "Name this room", input: true, placeholder: "Kitchen 002", ok: "Save room" }, function (name) {
+        if (name) { S.track.push({ id: newId(), l: trackLayer, pts: pts, k: k, s: 0, ts: {}, name: name.slice(0, 60) }); save(); }
+        trackUI(); draw();
+      });
+    } else if (isArea(L) ? (pts.length >= 3 && k) : (pts.length >= 2 && k)) {
+      S.track.push({ id: newId(), l: trackLayer, pts: pts, k: k, s: 0, ts: {} });
       save();
     }
     trackUI(); draw();
@@ -331,7 +413,9 @@
     (S.track || []).forEach(function (it) {
       if (mineOnly && it.l !== trackLayer) return;
       var d;
-      if (it.pts) {
+      if (it.pts && isArea(layerOf(it.l))) {
+        d = inPoly(toPaper(sx, sy), it.pts) ? 15 : 1e9;      // inside counts; a marker or run on top of it wins
+      } else if (it.pts) {
         d = 1e9;
         for (var i = 1; i < it.pts.length; i++) d = Math.min(d, segDist([sx, sy], toScreen(it.pts[i - 1]), toScreen(it.pts[i])));
         d += 4;                                   // a point marker on top of a run wins the tap
@@ -344,9 +428,14 @@
   function trackLegend() {
     var L = layerOf(trackLayer), box = $("tlegend"); box.textContent = "";
     if (!L) return;
-    var n = [0], run = isRun(L); L.stages.forEach(function () { n.push(0); });
-    (S.track || []).forEach(function (it) { if (it.l === trackLayer && n[it.s] !== undefined) n[it.s] += run ? runFeet(it) : 1; });
-    if (run) n = n.map(function (v) { return Math.round(v) + " ft"; });
+    if (isRoom(L)) {
+      var rs = rooms(), sp0 = document.createElement("span");
+      sp0.textContent = rs.length ? rs.length + " room" + (rs.length === 1 ? "" : "s") + ": " + rs.map(function (o) { return o.name; }).join(", ") : "No rooms outlined on this sheet yet";
+      box.appendChild(sp0); return;
+    }
+    var n = [0], run = isRun(L), area = isArea(L); L.stages.forEach(function () { n.push(0); });
+    (S.track || []).forEach(function (it) { if (it.l === trackLayer && n[it.s] !== undefined) n[it.s] += run ? runFeet(it) : area ? areaSF(it) : 1; });
+    if (run || area) n = n.map(function (v) { return Math.round(v).toLocaleString() + (run ? " ft" : " SF"); });
     var add = function (color, text) { var sp = document.createElement("span"), i = document.createElement("i"); i.style.background = color; sp.appendChild(i); sp.appendChild(document.createTextNode(text)); box.appendChild(sp); };
     add("rgba(255,255,255,.25)", "Not started " + n[0]);
     L.stages.forEach(function (st, k) { add(st.color, st.name + " " + n[k + 1]); });
@@ -368,8 +457,16 @@
     fb.textContent = fill ? "Find walls" : "Find look-alikes";
     fb.title = fill ? "Click inside ONE new wall; every wall filled the same way gets a run along it"
                     : "Click two opposite corners around ONE symbol; every look-alike on the sheet gets a marker";
-    document.querySelector('#trackbar button[data-tm="add"]').textContent = run ? (fill ? "Draw a wall" : "Draw a run") : "Add";
-    $("trunfin").style.display = (runDraft && runDraft.length >= 2) ? "" : "none";
+    var LL = layerOf(trackLayer), area = isArea(LL), room = isRoom(LL);
+    if (area && trackMode === "find") trackMode = "add";
+    if (area) fb.style.display = "none";
+    document.querySelector('#trackbar button[data-tm="add"]').textContent = room ? "Outline a room" : area ? "Draw an area" : run ? (fill ? "Draw a wall" : "Draw a run") : "Add";
+    document.querySelector('#trackbar button[data-tm="mark"]').textContent = room ? "Rename" : "Mark done";
+    document.querySelector('#trackbar button[data-tm="back"]').style.display = room ? "none" : "";
+    document.querySelector('#trackbar button[data-tm="photo"]').style.display = room ? "none" : "";
+    $("trunfin").style.display = (runDraft && runDraft.length >= (area ? 3 : 2)) ? "" : "none";
+    $("troom").style.display = (area && !room && rooms().length) ? "" : "none";
+    $("twho").textContent = who ? "Marking as " + who : "Marking as…";
     Array.prototype.forEach.call(document.querySelectorAll("#trackbar button[data-tm]"), function (b) { b.classList.toggle("on", b.getAttribute("data-tm") === trackMode); });
     trackLegend();
   }
@@ -378,7 +475,10 @@
   function trackHint() {
     var L = layerOf(trackLayer);
     if (trackMode === "find" && findsByFill(L)) return TRACK_HINTS.walls;
+    if (trackMode === "add" && isRoom(L)) return TRACK_HINTS.room;
+    if (trackMode === "add" && isArea(L)) return TRACK_HINTS.area;
     if (trackMode === "add" && isRun(L)) return TRACK_HINTS.run;
+    if (trackMode === "mark" && isRoom(L)) return "Click a room to rename it.";
     return TRACK_HINTS[trackMode];
   }
   var TRACK_HINTS = {
@@ -387,6 +487,9 @@
     add: "Click the sheet wherever one is. It starts as not started.",
     run: "Click along the run, bend by bend. Double-click, Enter or Finish run to end it.",
     walls: "Click inside the fill of ONE new wall. Every wall drawn the same way gets a run along it.",
+    area: "Click each corner of the area. Double-click, Enter or Finish to close it.",
+    room: "Click each corner of the room. Double-click, Enter or Finish, then give it a name.",
+    photo: "Click a marker, wall or area to add a photo to it or see the ones it has.",
     find: "Click one corner of a symbol, then the opposite corner. Every look-alike on the sheet gets a marker.",
     del: "Click a marker to remove it."
   };
@@ -395,6 +498,18 @@
       var L = layerOf(it.l); if (!L) return;
       var on = it === hoverTrack;
       ctx.globalAlpha = (tool === "track" && it.l !== trackLayer) ? 0.3 : 1;
+      if (it.pts && isArea(L)) {
+        var room = isRoom(L), ac = it.s > 0 && L.stages[it.s - 1] ? L.stages[it.s - 1].color : "#868E96", ga = ctx.globalAlpha;
+        ctx.beginPath(); it.pts.forEach(function (q, i) { var t = toScreen(q); if (i) ctx.lineTo(t[0], t[1]); else ctx.moveTo(t[0], t[1]); }); ctx.closePath();
+        if (!room) { ctx.globalAlpha = ga * (it.s > 0 ? 0.3 : 0.12) * (on ? 1.4 : 1); ctx.fillStyle = ac; ctx.fill(); ctx.globalAlpha = ga; }
+        ctx.lineWidth = on ? 3 : 2; ctx.strokeStyle = room ? "#364FC7" : ac; ctx.setLineDash(room ? [10, 5] : (it.s > 0 ? [] : [6, 5])); ctx.stroke(); ctx.setLineDash([]);
+        if (room) {
+          var c0 = toScreen(centroid(it.pts)); ctx.font = "600 11px ui-sans-serif, system-ui, sans-serif"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+          var tw = ctx.measureText(it.name || "").width + 10; ctx.fillStyle = "rgba(54,79,199,.9)"; ctx.fillRect(c0[0] - tw / 2, c0[1] - 9, tw, 18);
+          ctx.fillStyle = "#fff"; ctx.fillText(it.name || "", c0[0], c0[1]);
+        }
+        ctx.globalAlpha = 1; return;
+      }
       if (it.pts) {
         var col = it.s > 0 && L.stages[it.s - 1] ? L.stages[it.s - 1].color : "#868E96";
         var line = function (w, c, dash) {
@@ -424,16 +539,23 @@
       ctx.setLineDash([5, 3]); ctx.lineWidth = 2; ctx.strokeStyle = "#E8590C";
       ctx.strokeRect(Math.min(a[0], c[0]), Math.min(a[1], c[1]), Math.abs(c[0] - a[0]), Math.abs(c[1] - a[1])); ctx.setLineDash([]);
     }
+    (S.track || []).forEach(function (it) {
+      if ((A.photo_ids || []).indexOf(it.id) < 0) return;
+      var a = toScreen(it.pts ? (isArea(layerOf(it.l)) ? centroid(it.pts) : it.pts[0]) : [it.x, it.y]);
+      ctx.beginPath(); ctx.arc(a[0] + 9, a[1] - 9, 5, 0, 6.2832); ctx.fillStyle = "#fff"; ctx.fill(); ctx.lineWidth = 2; ctx.strokeStyle = "#1F2A37"; ctx.stroke();
+      ctx.beginPath(); ctx.arc(a[0] + 9, a[1] - 9, 1.6, 0, 6.2832); ctx.fillStyle = "#1F2A37"; ctx.fill();
+    });
     if (runDraft && runDraft.length && tool === "track") {
       ctx.beginPath(); runDraft.forEach(function (q, i) { var t = toScreen(q); if (i) ctx.lineTo(t[0], t[1]); else ctx.moveTo(t[0], t[1]); });
       if (trackCur) ctx.lineTo(trackCur[0], trackCur[1]);
       ctx.lineWidth = 4; ctx.strokeStyle = "#E8590C"; ctx.setLineDash([6, 4]); ctx.stroke(); ctx.setLineDash([]);
     }
     if (hoverTrack) {
-      var hq = hoverTrack.pts ? hoverTrack.pts[Math.floor(hoverTrack.pts.length / 2)] : [hoverTrack.x, hoverTrack.y];
-      var hp = toScreen(hq), HL = layerOf(hoverTrack.l), when = hoverTrack.ts && hoverTrack.ts[hoverTrack.s];
-      tag((HL ? HL.name : "") + " · " + stageName(hoverTrack) + (when ? " " + when.slice(5) : "") +
-          (hoverTrack.pts ? " · " + Math.round(runFeet(hoverTrack)) + " ft" : ""), hp[0], hp[1] - 24, "#1F2A37");
+      var HL = layerOf(hoverTrack.l), harea = isArea(HL);
+      var hq = hoverTrack.pts ? (harea ? centroid(hoverTrack.pts) : hoverTrack.pts[Math.floor(hoverTrack.pts.length / 2)]) : [hoverTrack.x, hoverTrack.y];
+      var hp = toScreen(hq), when = hoverTrack.ts && hoverTrack.ts[hoverTrack.s], by = hoverTrack.by && hoverTrack.by[hoverTrack.s];
+      if (!isRoom(HL)) tag((HL ? HL.name : "") + " · " + stageName(hoverTrack) + (when ? " " + when.slice(5) : "") + (by ? " by " + by : "") +
+          (hoverTrack.pts ? " · " + (harea ? Math.round(areaSF(hoverTrack)).toLocaleString() + " SF" : Math.round(runFeet(hoverTrack)) + " ft") : ""), hp[0], hp[1] - 24, "#1F2A37");
     }
   }
   function trackClick(sx, sy) {
@@ -455,21 +577,43 @@
       tell("track_match", { box: [r3(bx), r3(by), r3(bw), r3(bh)], layer: trackLayer }); draw(); return;
     }
     var it = trackAt(sx, sy, true);
-    if (trackMode === "add" && isRun(L)) {
-      if (!S.scale) { toggleMenu(true); hint("Set this sheet's scale first, so the run has a length.", true); return; }
+    if (trackMode === "add" && drawn(L)) {
+      if (!S.scale && !isRoom(L)) { toggleMenu(true); hint("Set this sheet's scale first, so this has a size.", true); return; }
       runDraft = runDraft || []; runDraft.push([r3(q[0]), r3(q[1])]);
-      hint(TRACK_HINTS.run); trackUI(); draw(); return;
+      hint(trackHint()); trackUI(); draw(); return;
+    }
+    if (trackMode === "photo") {
+      if (!it) { hint("Nothing tracked there.", true); return; }
+      tell("track_photo", { id: it.id, label: L.name.split(" (")[0] + (it.s > 0 ? ", " + stageName(it).toLowerCase() : "") }); return;
+    }
+    if (trackMode === "mark" && isRoom(L)) {
+      if (it) ask({ title: "Rename this room", input: true, value: it.name || "", ok: "Save" }, function (name) { if (name) { it.name = name.slice(0, 60); save(); trackUI(); draw(); } });
+      return;
     }
     if (trackMode === "add") {
-      if (!it) S.track.push({ id: "t" + Date.now().toString(36) + Math.floor(Math.random() * 1e4).toString(36), l: trackLayer, x: r3(q[0]), y: r3(q[1]), s: 0, ts: {} });
+      if (!it) S.track.push({ id: newId(), l: trackLayer, x: r3(q[0]), y: r3(q[1]), s: 0, ts: {} });
     } else if (!it) {
       hint((S.track || []).some(function (o) { return o.l === trackLayer; }) ? "No marker there." : "Nothing is tracked on this sheet yet. Use Add, or Find look-alikes.", true); return;
     } else if (trackMode === "del") {
       S.track = S.track.filter(function (o) { return o !== it; }); hoverTrack = null;
     } else if (trackMode === "back") {
-      if (it.s > 0) { if (it.ts) delete it.ts[it.s]; it.s--; }
+      if (it.s > 0) { if (it.ts) delete it.ts[it.s]; if (it.by) delete it.by[it.s]; it.s--; }
     } else if (it.s < L.stages.length) {
-      it.s++; it.ts = it.ts || {}; it.ts[it.s] = todayISO();
+      var step = function () {
+        it.s++; it.ts = it.ts || {}; it.ts[it.s] = todayISO();
+        if (who) { it.by = it.by || {}; it.by[it.s] = who; }
+        save(); draw(); trackLegend();
+      };
+      // The stage that covers the wall: say what on it isn't done, then let the user decide.
+      var covering = L.cover && it.s + 1 === L.cover && it.pts, open_ = covering ? precover(it) : [];
+      if (open_.length) {
+        ask({ title: "Before this wall is closed in", text: "On or near this wall:", lines: open_, ok: "Close it in anyway", cancel: "Not yet" },
+            function (yes) { if (yes) { it.open = open_.length; step(); } });
+        return;
+      }
+      step();
+      if (covering && open_.nophoto) hint("Closed in. There is no photo of this wall on file (Photo, then click it).", true);
+      return;
     } else { hint("Already at the last stage (" + L.stages[L.stages.length - 1].name + ").", true); return; }
     save(); draw(); trackLegend();
   }
@@ -1433,7 +1577,7 @@
     refresh();
   }
   wrap.addEventListener("pointerdown", function (e) {
-    if (e.target.closest("#bar, #menu, #log, #calbox, #zoom, #ref, #trackbar")) return;
+    if (e.target.closest("#bar, #menu, #log, #calbox, #zoom, #ref, #trackbar, #ask")) return;
     wrap.focus({ preventScroll: true });
     if (menuOpen) toggleMenu(false);
     try { wrap.setPointerCapture(e.pointerId); } catch (err) {}
@@ -1511,6 +1655,27 @@
 
   $("tlayer").onchange = function () { trackLayer = this.value; findA = null; runDraft = null; trackUI(); hint(trackHint()); draw(); };
   $("trunfin").onclick = function () { finishRun(); wrap.focus({ preventScroll: true }); };
+  $("asky").onclick = function () { askDone(true); }; $("askn").onclick = function () { askDone(false); };
+  $("aski").addEventListener("keydown", function (e) { e.stopPropagation(); if (e.key === "Enter") askDone(true); if (e.key === "Escape") askDone(false); });
+  $("twho").onclick = function () {
+    ask({ title: "Your name", text: "Recorded on what you mark from this device.", input: true, value: who, placeholder: "Taylor", ok: "Save" }, function (name) {
+      if (name === null) return;
+      who = String(name).slice(0, 40); try { localStorage.setItem("sp_who", who); } catch (e) {}
+      trackUI();
+    });
+  };
+  // One area per outlined room, for the layer in hand (ceilings, flooring...). A room that has one is skipped.
+  $("troom").onclick = function () {
+    if (!S.scale) { toggleMenu(true); hint("Set this sheet's scale first, so the areas have a size.", true); return; }
+    var added = 0;
+    rooms().forEach(function (r) {
+      var c = centroid(r.pts);
+      var has = (S.track || []).some(function (o) { return o.l === trackLayer && o.pts && inPoly(c, o.pts); });
+      if (!has) { S.track.push({ id: newId() + added, l: trackLayer, pts: r.pts.map(function (q) { return [q[0], q[1]]; }), k: S.scale.k, s: 0, ts: {} }); added++; }
+    });
+    if (added) save();
+    hint(added ? "Added " + added + " area" + (added === 1 ? "" : "s") + " from the rooms." : "Every room already has one.", true); trackUI(); draw();
+  };
   Array.prototype.forEach.call(document.querySelectorAll("#trackbar button[data-tm]"), function (b) {
     b.onclick = function () {
       if (runDraft) finishRun();

@@ -138,10 +138,13 @@ def gather(proj, today=None):
     except Exception:
         marked = []
     lines = progress.brief_lines(marked)
+    behind = [text for text, tone in progress.schedule_lines(pid, marked, today) if tone == "behind"]
+    lines = behind + lines
     moved = sum(1 for _, _, t in marked if today.isoformat() in (t.get("ts") or {}).values())
     if moved:
         lines.append(f"{moved} marked off so far today")
-    out.append({"title": "Progress on the drawings", "tab": "Progress", "tone": "info",
+    out.append({"title": "Progress on the drawings", "tab": "Progress",
+                "tone": "watch" if behind else "info",
                 "count": len(marked), "lines": lines,
                 "clear": "Nothing is being tracked yet (Plan Room, Track tool)."})
 
