@@ -711,7 +711,7 @@ def render(proj, file_bytes, page_num, sheet_label, drawing_index=None, pins=Non
         cover_gate=(track or {}).get("gate") or [], photo_ids=(track or {}).get("photo_ids") or [],
         scales_found=(found or {}).get("scales"), scales_note=(found or {}).get("note", ""),
         scales_for=sheet_key if found else None,
-        links=links,
+        links=links, nav=st.session_state.get("_sheet_nav") or [],
         focus=focus, ref=ref_args, pins=pins or [], marks=marks or [],
         chrome=st.session_state.get("_viewer_chrome", 262),
         key="plan_viewer", default=None,
@@ -770,6 +770,19 @@ def render(proj, file_bytes, page_num, sheet_label, drawing_index=None, pins=Non
             # The target may be another trade. The filter is a widget, so it
             # can only be changed before it is drawn -- on the next run.
             st.session_state._clear_disc = True
+        st.rerun()
+
+    if event.get("type") == "nav" and event.get("sheet_key") == sheet_key:
+        # Previous / next / pick a sheet from the viewer's own toolbar (full screen).
+        try:
+            target = int(event.get("to"))
+        except (TypeError, ValueError):
+            return
+        if str(target) not in index or target == int(page_num):
+            return
+        if target not in [p for p, _ in st.session_state.get("_sheet_nav") or []]:
+            st.session_state._clear_disc = True
+        st.session_state.active_sheet = target
         st.rerun()
 
     if event.get("type") == "track_match" and event.get("sheet_key") == sheet_key:
@@ -993,6 +1006,8 @@ def sheet_picker(drawing_index, key="active_sheet"):
 
     pos = pages.index(st.session_state[key])
     st.session_state[f"{key}_sel"] = labels[pos]
+    # The same list, for the viewer's own toolbar: in full screen it covers this one.
+    st.session_state._sheet_nav = [[label_to_page[l], l] for l in labels]
     trail = st.session_state.get("sheet_trail") or []
 
     widths = [0.6, 7, 0.6, 1.1] + ([1.6] if trail else [])

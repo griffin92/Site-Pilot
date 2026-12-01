@@ -146,6 +146,23 @@
     #hint { bottom: 48px; white-space: normal; max-width: 92%; text-align: center; }
     #log { width: auto; left: 8px; }
   }
+  /* Full screen: the frame is laid over the whole page by a rule in the PAGE's
+     stylesheet (see setFull); in here the drawing just takes all of it. */
+  #wrap.full { height: 100vh !important; height: 100dvh !important; border-radius: 0; }
+  #fnav { display: none; align-items: center; gap: 3px; }
+  #wrap.full #fnav { display: flex; }
+  #wrap.full #sheet, #wrap.full #sheet + .sep { display: none; }
+  #fsel { height: 28px; max-width: 250px; background: #16263D; color: #fff; border: 1px solid rgba(255,255,255,.22);
+          border-radius: 3px; font: 600 11px var(--mono); padding: 0 4px; }
+  #fpos { color: var(--dim); font: 600 10.5px var(--mono); padding: 0 6px 0 4px; white-space: nowrap; }
+  #fullbtn .in { display: none; } #wrap.full #fullbtn .in { display: inline; } #wrap.full #fullbtn .out { display: none; }
+  /* the sheet list takes room the page's own toolbar never had to find */
+  @media (max-width: 1460px) { #wrap.full button.t .lbl2 { display: none; } #wrap.full #fsel { max-width: 200px; } }
+  @media (max-width: 1340px) { #wrap.full #fpos { display: none; } #wrap.full #fsel { max-width: 170px; } }
+  @media (max-width: 1220px) { #wrap.full button.t .lbl { display: none; } }
+  #wrap.full #fullbtn .lbl.in { display: inline; }        /* the way out always says so */
+  @media (max-width: 900px) { #fsel { max-width: 150px; } #fpos { display: none; } }
+  @media (pointer: coarse) { #fsel { height: 36px; } }
   @media (pointer: coarse) { button.t { height: 36px; padding: 0 12px; } #zoom button { width: 40px; height: 36px; } .row { padding-top: 10px; padding-bottom: 10px; } }
 </style>
 </head>
@@ -155,6 +172,13 @@
   <canvas id="ov"></canvas>
 
   <div id="bar">
+    <div id="fnav">
+      <button class="t" id="fprev" title="Previous sheet (Page Up)">&#9664;</button>
+      <select id="fsel" title="Go to a sheet"></select>
+      <button class="t" id="fnext" title="Next sheet (Page Down)">&#9654;</button>
+      <span id="fpos"></span>
+      <div class="sep"></div>
+    </div>
     <div id="sheet"></div>
     <div class="sep"></div>
     <button class="t" data-tool="pan" title="Pan and zoom (V)"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M8 1v14M1 8h14M8 1l-2 2M8 1l2 2M8 15l-2-2M8 15l2-2M1 8l2-2M1 8l2 2M15 8l-2-2M15 8l-2 2"/></svg><span class="lbl">Pan</span></button>
@@ -172,6 +196,7 @@
     <button class="t" id="splitbtn" title="Side by side: open section, elevation and detail references next to this sheet (S). Shift-click a reference does the same once."><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M1.5 2.5h13v11h-13zM8 2.5v11"/></svg><span class="lbl lbl2">Split</span></button>
     <button class="t" id="undo" title="Undo (Ctrl+Z)">Undo</button>
     <button class="t" id="logbtn" title="Measurements on this sheet"></button>
+    <button class="t" id="fullbtn" title="Full screen: the drawing takes the whole screen (Shift+F)"><svg class="out" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 6V2h4M10 2h4v4M14 10v4h-4M6 14H2v-4"/></svg><svg class="in" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M6 2v4H2M14 6h-4V2M10 14v-4h4M2 10h4v4"/></svg><span class="lbl out">Full screen</span><span class="lbl in">Exit</span></button>
   </div>
 
   <div id="ref">
@@ -647,6 +672,7 @@
     }
     if (trackMode === "photo") {
       if (!it) { hint("Nothing tracked there.", true); return; }
+      if (full) setFull(false, "Left full screen: the photos are just under the drawing.");
       tell("track_photo", { id: it.id, label: L.name.split(" (")[0] + (it.s > 0 ? ", " + stageName(it).toLowerCase() : "") }); return;
     }
     if (trackMode === "mark" && isRoom(L)) {
@@ -919,12 +945,139 @@
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   }
   function fitHeight() {
+    if (full) { sizeCanvas(); return; }          // the stylesheet sizes it; the page must not be told a height
     var h = (A && A.height) || 760;
     try { var ph = window.parent.innerHeight; if (ph > 400) h = Math.max(ph < 760 ? (refOpen ? 560 : 420) : 540, Math.min(1500, ph - ((A && A.chrome) || 262))); } catch (e) {}
     wrap.style.height = h + "px";
     setHeight(h + 4);
     sizeCanvas();
   }
+
+  // ---- full screen ----
+  // Two layers. FILL: this frame is laid over the whole page -- fixed, edge to
+  // edge -- by a rule put in the PAGE's stylesheet and switched on with an
+  // attribute on the frame, so it holds while Streamlit redraws around it.
+  // NATIVE: with a mouse, the page is also put in the browser's own full
+  // screen, which hides the tabs and the address bar. Touch screens get FILL
+  // only: a tablet's browser full screen fights the on-screen keyboard, and
+  // labels and room names are typed in here.
+  //   The page itself goes full screen, not this frame: the punch dialog is
+  // drawn by the page, and it has to be able to appear on top.
+  var full = false, nativeOn = false, recentre = null, recentreTimer = null;
+  var FE = null, PD = null;
+  try { FE = window.frameElement; PD = FE ? window.parent.document : null; } catch (e) { FE = null; PD = null; }
+  var FULL_CSS =
+    "iframe[data-sp-full]{position:fixed!important;top:0!important;left:0!important;width:100vw!important;" +
+    "height:100vh!important;height:100dvh!important;max-width:none!important;max-height:none!important;" +
+    "margin:0!important;border:0!important;border-radius:0!important;z-index:999995!important;background:#5A6472!important}" +
+    // nothing above the frame may trap it in a box or fade it while the app is busy
+    "[data-sp-free]{transform:none!important;filter:none!important;perspective:none!important;contain:none!important;" +
+    "container-type:normal!important;will-change:auto!important;backdrop-filter:none!important;opacity:1!important}" +
+    // last resort, if the page's own bars still came out on top
+    "html[data-sp-full='bars'] [data-testid='stHeader'],html[data-sp-full='bars'] [data-testid='stSidebar']," +
+    "html[data-sp-full='bars'] [data-testid='stSidebarCollapsedControl']{visibility:hidden!important}";
+  function ancestors(fn) { for (var e = FE.parentElement; e && e !== PD.documentElement; e = e.parentElement) fn(e); }
+  function onTop() {
+    var r = FE.getBoundingClientRect(), W = window.parent.innerWidth, H = window.parent.innerHeight;
+    if (r.left > 1 || r.top > 1 || r.width < W - 2 || r.height < H - 2) return false;
+    return [[6, 6], [W - 6, 6], [W / 2, H / 2], [6, H - 6]].every(function (q) { return PD.elementFromPoint(q[0], q[1]) === FE; });
+  }
+  // By query, not by walking up from the frame: when the frame has just been
+  // taken off the page it has no parents left to walk.
+  function tidyPage() {
+    FE.removeAttribute("data-sp-full"); PD.documentElement.removeAttribute("data-sp-full");
+    Array.prototype.forEach.call(PD.querySelectorAll("[data-sp-free], iframe[data-sp-full]"), function (e) { e.removeAttribute("data-sp-free"); e.removeAttribute("data-sp-full"); });
+  }
+  function nativeEl() { return PD.fullscreenElement || PD.webkitFullscreenElement || null; }
+  function setFull(on, why) {
+    on = !!on;
+    if (!PD || on === full) return;
+    // keep whatever the person was looking at in the middle of the screen
+    if (natW && userMoved) recentre = [(vw() / 2 - V.x) / V.s, ((barH() + vh()) / 2 - V.y) / V.s];
+    clearTimeout(recentreTimer); recentreTimer = setTimeout(function () { recentre = null; }, 900);
+    full = on;
+    try {
+      if (on) {
+        var st = PD.getElementById("sp-full-css");
+        if (!st) { st = PD.createElement("style"); st.id = "sp-full-css"; PD.head.appendChild(st); }
+        st.textContent = FULL_CSS;
+        FE.setAttribute("data-sp-full", "1"); PD.documentElement.setAttribute("data-sp-full", "1");
+        ancestors(function (e) { e.setAttribute("data-sp-free", "1"); });
+        setTimeout(function () { try { if (full && !onTop()) PD.documentElement.setAttribute("data-sp-full", "bars"); } catch (e) {} }, 120);
+        var root = PD.documentElement, req = root.requestFullscreen || root.webkitRequestFullscreen;
+        var mouse = !(window.matchMedia && window.matchMedia("(pointer: coarse)").matches);
+        if (mouse && req && (PD.fullscreenEnabled || PD.webkitFullscreenEnabled) && !nativeEl()) {
+          var pr = req.call(root); nativeOn = true;
+          if (pr && pr.catch) pr.catch(function () { nativeOn = false; });      // refused: FILL alone still does the job
+        }
+      } else {
+        tidyPage();
+        if (nativeOn && nativeEl()) { nativeOn = false; var ex = PD.exitFullscreen || PD.webkitExitFullscreen; if (ex) { var px = ex.call(PD); if (px && px.catch) px.catch(function () {}); } }
+        nativeOn = false;
+      }
+    } catch (e) {}
+    wrap.classList.toggle("full", full); $("fullbtn").classList.toggle("on", full);
+    $("fullbtn").title = full ? "Leave full screen (Esc)" : "Full screen: the drawing takes the whole screen (Shift+F)";
+    fitHeight(); if (refOpen) { placeRef(); refFit(); }
+    if (!userMoved && intent === "fit") fit(); else draw();
+    if (tool === "track") trackUI();
+    if (why) hint(why, true);
+    else if (full) hint(window.matchMedia && window.matchMedia("(pointer: coarse)").matches
+                        ? "Full screen. Exit, in the toolbar, takes you back."
+                        : "Full screen. Esc or Exit takes you back.", true);
+    wrap.focus({ preventScroll: true });
+  }
+  function busy() { return !!(draft || runDraft || calPts || findA || askCb || menuOpen); }     // something half done
+  // Esc in the browser's full screen never reaches this page: the browser takes
+  // it. So if a line or an outline is half drawn, Esc drops only the browser's
+  // layer and the drawing stays filled -- the next Esc cancels the line, as
+  // always. With nothing half done, one Esc leaves full screen altogether, and
+  // the tool in hand stays in hand.
+  function onNative() {
+    if (nativeEl() || !nativeOn) return;
+    nativeOn = false;
+    if (full && !busy()) setFull(false);
+  }
+  if (PD) {
+    try { if (PD.documentElement.hasAttribute("data-sp-full")) tidyPage(); } catch (e) {}     // left by a viewer that was torn down mid-full-screen
+    PD.addEventListener("fullscreenchange", onNative); PD.addEventListener("webkitfullscreenchange", onNative);
+    window.addEventListener("pagehide", function () {           // the frame is going away; don't leave the page stuck
+      try { PD.removeEventListener("fullscreenchange", onNative); PD.removeEventListener("webkitfullscreenchange", onNative); if (full) setFull(false); } catch (e) {}
+    });
+  } else $("fullbtn").style.display = "none";
+  $("fullbtn").onclick = function () { setFull(!full); };
+
+  // ---- sheet to sheet, from inside the viewer ----
+  // In full screen the page's own sheet list is covered, so the toolbar
+  // carries one. Python sends the list the page is showing (A.nav), filtered
+  // by trade if a filter is on, so stepping stays inside that trade.
+  function navList() { return (A && A.nav) || []; }
+  function navPos() { var L = navList(); for (var i = 0; i < L.length; i++) if (L[i][0] === A.page) return i; return -1; }
+  function navTo(page) {
+    if (!A || page === undefined || page === null || page === A.page) return;
+    if (draft && draft.type === "count") commit();
+    clearTimeout(saveTimer); pending = null;
+    setValue({ seq: Date.now(), type: "nav", page: A.page, sheet_key: sheetKey, to: page, state: JSON.parse(JSON.stringify(S)) });
+  }
+  function navStep(d) { var L = navList(), i = navPos() + d; if (navPos() >= 0 && i >= 0 && i < L.length) navTo(L[i][0]); }
+  function navUI() {
+    var L = navList(), sel = $("fsel"), sig = JSON.stringify(L), i = navPos();
+    if (sel.getAttribute("data-sig") !== sig) {
+      sel.setAttribute("data-sig", sig); sel.textContent = "";
+      L.forEach(function (r) { var o = document.createElement("option"); o.value = r[0]; o.textContent = r[1]; sel.appendChild(o); });
+    }
+    if (i < 0 && A) {              // the open sheet isn't in the filtered list (a link went to another trade)
+      var x = sel.querySelector('option[data-x]') || document.createElement("option");
+      x.setAttribute("data-x", "1"); x.value = A.page; x.textContent = A.label || ""; sel.insertBefore(x, sel.firstChild);
+    } else { var old = sel.querySelector('option[data-x]'); if (old) sel.removeChild(old); }
+    if (A) sel.value = A.page;
+    $("fprev").disabled = i <= 0; $("fnext").disabled = i < 0 || i >= L.length - 1;
+    $("fprev").style.opacity = $("fprev").disabled ? .35 : 1; $("fnext").style.opacity = $("fnext").disabled ? .35 : 1;
+    $("fpos").textContent = i >= 0 ? (i + 1) + " / " + L.length : "";
+  }
+  $("fprev").onclick = function () { navStep(-1); }; $("fnext").onclick = function () { navStep(1); };
+  $("fsel").onchange = function () { navTo(+this.value); wrap.focus({ preventScroll: true }); };
+  ["pointerdown", "keydown", "wheel"].forEach(function (ev) { $("fsel").addEventListener(ev, function (e) { e.stopPropagation(); }); });
 
   // ---- drawing the overlay ----
   function tag(text, x, y, color) {
@@ -1705,6 +1858,10 @@
     if ((e.ctrlKey || e.metaKey) && k === "z") { undo(); e.preventDefault(); return; }
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (k === "escape" && runDraft) { runDraft = null; trackUI(); draw(); return; }
+    if (k === "escape" && full && !busy()) { setFull(false); return; }
+    if (k === "f" && e.shiftKey) { setFull(!full); return; }
+    if (k === "pagedown") { navStep(1); e.preventDefault(); return; }
+    if (k === "pageup") { navStep(-1); e.preventDefault(); return; }
     if (k === "escape") { if (draft && draft.type === "count") commit(); else { draft = null; calPts = null; box_hide(); } toggleMenu(false); setTool("pan"); }
     else if (k === "enter") { if (runDraft) finishRun(); else if (draft) commit(); }
     else if (k === "backspace" || k === "delete") { if (draft) { undo(); e.preventDefault(); } }
@@ -1789,7 +1946,11 @@
   $("zout").onclick = function () { zoomAt(vw() / 2, vh() / 2, 0.8); };
   $("zfit").onclick = fit;
   $("zfull").onclick = function () { zoomAt(vw() / 2, vh() / 2, 1 / V.s); };
-  window.addEventListener("resize", function () { fitHeight(); if (refOpen) { placeRef(); refFit(); } draw(); });
+  window.addEventListener("resize", function () {
+    fitHeight(); if (refOpen) { placeRef(); refFit(); }
+    if (recentre && natW && userMoved) { V.x = vw() / 2 - recentre[0] * V.s; V.y = (barH() + vh()) / 2 - recentre[1] * V.s; apply(); }
+    draw();
+  });
   if (window.ResizeObserver) {
     var showTimer = null;
     new ResizeObserver(function () {
@@ -1867,6 +2028,7 @@
       refresh();
     }
     stateRev = args.state_rev;
+    navUI();
     takeFound(args.found);
     if (tool === "track") trackUI();
     draw();

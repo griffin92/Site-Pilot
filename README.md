@@ -392,6 +392,20 @@ field whole; a merge left sheets 41–100 behind when a 40-sheet index was saved
 signature (content hash + page count). A different PDF resets the index, and
 measurements stay with the set they were taken on.
 
+**Full screen is the viewer laid over the page, not a second viewer.** The
+button sets an attribute on the viewer's own frame, and a rule the viewer
+adds to the page's stylesheet makes that frame fixed and edge to edge. Nothing
+is remounted, so the sheet, the zoom and a half-drawn line all carry over, and
+Python is not involved (no rerun). With a mouse the PAGE is also put in the
+browser's full screen -- the page, not the frame, so the punch dialog can
+still come up on top. Touch screens get the overlay only: a tablet's browser
+full screen fights the on-screen keyboard. The browser keeps Esc for itself
+in its full screen, so Esc is layered: with something half drawn it drops
+only the browser's layer; with nothing half drawn it leaves altogether.
+Anything that needs the page under the drawing (the photo panel) leaves full
+screen first. The toolbar carries its own sheet list while full, fed the same
+filtered list the page's picker shows (`_sheet_nav`).
+
 **Contrast: never set a text colour on a background the stylesheet doesn't
 control.** The app follows the viewer's dark/light setting; anything on a
 Streamlit surface uses `var(--text-color)`.
