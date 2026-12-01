@@ -414,6 +414,14 @@ numbers onto the sheet at print resolution, so the exported PDF is the screen.
 The PDF is only built when Export is pressed, and kept until the markups
 change.
 
+**A markup can start an RFI, but it does not write one.** "To RFI" hands the
+RFI form the markup's words and the sheet's name (`_rfi_seed`); the person
+still describes the issue and presses Draft.
+
+**Closeout is the submittal log's shape, on purpose** (`sp_closeout.py`): one
+line per thing owed to the owner, a status, who it comes from, a due date.
+It stays off the Today page until a list exists.
+
 **The submittal log says where each line stands; it doesn't make you work it
 out.** `sp_submittals.standing()` turns the dates on a line into one plain
 sentence and a tone, and the table, the counts and the Today page all read

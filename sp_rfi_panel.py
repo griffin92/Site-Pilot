@@ -142,6 +142,15 @@ def _notes_form(pid, proj, drawing_index):
     st.caption("Enter it the way you'd say it in the field. The draft comes back in formal "
                "RFI language for you to review before anything is issued.")
     last = (_rfis(pid) or [{}])[0].get("recipient", {})      # same architect as last time
+    seed = st.session_state.get("_rfi_seed") or {}           # started from a markup in the Plan Room
+    if seed:
+        c1, c2 = st.columns([6, 1], vertical_alignment="center")
+        c1.info(f"Started from a markup on **{seed.get('sheet', '')}**. The note and the sheet are "
+                f"filled in below. To send the marked-up sheet with it, use Export PDF in the Plan "
+                f"Room's Markup tool.")
+        if c2.button("Clear", key="rfi_seed_clear", **compat.stretch()):
+            st.session_state.pop("_rfi_seed", None)
+            st.rerun()
 
     with st.form("rfi_form"):
         st.markdown('<div class="module-tag">Recipient</div>', unsafe_allow_html=True)
@@ -171,6 +180,7 @@ def _notes_form(pid, proj, drawing_index):
                                 placeholder="Conflict between kitchen hood and structural beam")
         notes = st.text_area(
             "What's the issue? Write it however you'd say it out loud.", height=120,
+            value=seed.get("notes", ""),
             placeholder="The hood on A-401 sits right where the W12 beam runs on S-201. "
                         "No way to hang it as drawn. Need to know if we can drop the hood "
                         "6 inches or if the beam moves.")
@@ -179,7 +189,8 @@ def _notes_form(pid, proj, drawing_index):
         sheet_opts = list(dict.fromkeys(sheet_opts))
         c7, c8 = st.columns(2)
         with c7:
-            sheets = st.multiselect("Drawing references", sheet_opts)
+            sheets = st.multiselect("Drawing references", sheet_opts,
+                                    default=[s for s in [seed.get("sheet")] if s in sheet_opts])
         with c8:
             spec = st.text_input("Spec section (optional)", placeholder="11 40 00")
 
@@ -197,6 +208,7 @@ def _notes_form(pid, proj, drawing_index):
         if not notes.strip():
             st.warning("Describe the issue before drafting.")
             return
+        st.session_state.pop("_rfi_seed", None)
         recipient = {"name": to_name.strip(), "company": to_company.strip(),
                      "email": to_email.strip(), "from_name": from_name.strip()}
         with st.spinner("Drafting..."):

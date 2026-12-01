@@ -88,6 +88,7 @@ COL_PUNCH = "punch"           # punch items, pinned to sheets
 COL_NOTES = "notes"           # job notes, with optional due dates
 COL_LESSONS = "lessons"       # dismissed audit findings and the reasons given
 COL_BLOCKING = "blocking"     # items that need in-wall or overhead backing
+COL_CLOSEOUT = "closeout"      # closeout documents and stock owed to the owner
 COL_SUBMITTALS = "submittals"  # submittals and long-lead items: approved, ordered, delivered
 COL_INSPECT = "inspections"   # inspections: requested, scheduled, passed or failed
 COL_TRACK_PHOTOS = "track_photos"   # photos attached to tracked items (pre-cover records)

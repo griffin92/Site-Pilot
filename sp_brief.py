@@ -15,6 +15,7 @@ from datetime import date, datetime, timedelta
 import streamlit as st
 
 import sp_blocking as blocking
+import sp_closeout as closeout
 import sp_compat as compat
 import sp_daily as daily
 import sp_inspect as inspect_
@@ -114,6 +115,15 @@ def gather(proj, today=None):
                 "count": len(s_act) + len(s_watch), "lines": s_act + s_watch,
                 "clear": f"{s_open} open, nothing late or due to order this week."
                          if s_open else "No submittal or long-lead list yet."})
+
+    # ---- closeout (only once there is a list: it is noise in month one) ---------
+    c_act, c_watch, c_out, c_all = closeout.brief(pid, today)
+    if c_all:
+        out.append({"title": "Closeout", "tab": "Closeout",
+                    "tone": "act" if c_act else "watch" if c_watch else "info",
+                    "count": len(c_act) + len(c_watch), "lines": c_act + c_watch,
+                    "clear": f"{c_out} of {c_all} still outstanding, none past due or due this week."
+                             if c_out else f"All {c_all} items are in hand."})
 
     # ---- punch ---------------------------------------------------------------
     items = punch._items(pid)

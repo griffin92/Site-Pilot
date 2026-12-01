@@ -257,6 +257,7 @@
     <button data-mk="arrow" title="Click where it starts, then what it points at">Arrow</button>
     <button data-mk="text" title="Click where the note goes">Note</button>
     <button data-mk="del" title="Click a markup to remove it">Remove</button>
+    <button data-mk="rfi" title="Click a markup to start an RFI from it, with this sheet named">To RFI</button>
     <span class="gap"></span>
     <button id="mkexport" title="This sheet with its markups on it, as a PDF to send">Export PDF</button>
     <span id="mkcount"></span>
@@ -1105,7 +1106,8 @@
   var MK_RED = "#D0021B", mkMode = "cloud", mkA = null, pendingMk = null, hoverMk = null, mkBoxes = {};
   var MK_HINTS = { cloud: "Click one corner of what you're clouding, then the opposite corner.",
                    arrow: "Click where the arrow starts, then what it points at.",
-                   text: "Click where the note goes.", del: "Click a markup to remove it." };
+                   text: "Click where the note goes.", del: "Click a markup to remove it.",
+                   rfi: "Click the markup the RFI is about." };
   function mkUI() {
     var on = tool === "mk"; $("mkbar").style.display = on ? "flex" : "none";
     if (!on) return;
@@ -1189,6 +1191,12 @@
       var h = mkAt(sx, sy);
       if (!h) { hint("No markup there.", true); return; }
       S.mk = S.mk.filter(function (o) { return o !== h; }); hoverMk = null; save(); mkUI(); draw(); return;
+    }
+    if (mkMode === "rfi") {
+      var hr = mkAt(sx, sy);
+      if (!hr) { hint("Click a cloud, an arrow or a note. Draw one first if there isn't one.", true); return; }
+      if (full) setFull(false);
+      tell("mk_rfi", { text: hr.text || "", kind: hr.t }); return;
     }
     if (p[0] < 0 || p[1] < 0 || p[0] > A.page_w_in || p[1] > A.page_h_in) return;
     if (mkMode === "text") { mkAsk({ t: "text", pts: [r3(p)] }, true); return; }
@@ -1956,7 +1964,7 @@
     }
     if (tool === "mk") {
       cur = toPaper(l[0], l[1]);
-      var hm = mkMode === "del" ? mkAt(l[0], l[1]) : null;
+      var hm = (mkMode === "del" || mkMode === "rfi") ? mkAt(l[0], l[1]) : null;
       hoverMk = hm; draw();
       return;
     }

@@ -823,6 +823,17 @@ def render(proj, file_bytes, page_num, sheet_label, drawing_index=None, pins=Non
         st.session_state._mk_export = {"page": ev_page}
         st.rerun()
 
+    if event.get("type") == "mk_rfi" and event.get("sheet_key") == sheet_key:
+        # "To RFI" on a markup: the RFI form opens with the note and this sheet filled in.
+        text = " ".join(str(event.get("text") or "").split())[:90]
+        where = {"cloud": "the clouded area", "arrow": "where the arrow points",
+                 "text": "the note"}.get(event.get("kind"), "the markup")
+        st.session_state._rfi_seed = {
+            "sheet": sheet_label,
+            "notes": (text.rstrip(".") + ". " if text else "") + f"See {where} marked on {sheet_label}."}
+        st.session_state._goto_tab = "RFIs"
+        st.rerun()
+
     if event.get("type") == "track_photo" and event.get("sheet_key") == sheet_key:
         # The user picked a tracked item to photograph; the panel under the viewer takes it from here.
         st.session_state._track_photo = {"page": ev_page, "id": str(event.get("id"))[:24],
