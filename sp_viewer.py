@@ -104,6 +104,7 @@ def _clean_state(state):
     runs = {L["id"] for L in TRACK_LAYERS if L.get("kind") in ("run", "area")}
     areas = {L["id"] for L in TRACK_LAYERS if L.get("kind") == "area"}
     rooms = {L["id"] for L in TRACK_LAYERS if L.get("role") == "room"}
+    typed = {L["id"]: {k["id"] for k in L["types"]} for L in TRACK_LAYERS if L.get("types")}
     for t in (state.get("track") or [])[:2000]:
         try:
             if t.get("l") not in stages:
@@ -128,6 +129,15 @@ def _clean_state(state):
                 clean.update(pts=pts, k=max(0.0, k))
                 if t["l"] in rooms:
                     clean["name"] = " ".join(str(t.get("name") or "Room").split())[:60]
+                kinds = typed.get(t["l"])
+                if kinds:
+                    # which finish this outline is; an unknown one is kept as "other", named
+                    f = t.get("f") if t.get("f") in kinds else "other"
+                    clean["f"] = f
+                    if f == "other":
+                        clean["fn"] = " ".join(str(t.get("fn") or "Other").split())[:40]
+                    if str(t.get("tag") or "").strip():
+                        clean["tag"] = " ".join(str(t["tag"]).split())[:60]
             else:
                 clean.update(x=round(float(t["x"]), 3), y=round(float(t["y"]), 3))
             out["track"].append(clean)

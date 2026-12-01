@@ -206,6 +206,7 @@
 
   <div id="trackbar">
     <select id="tlayer" title="What you are tracking"></select>
+    <select id="ttype" style="display:none" title="Which finish: the one you are about to outline, and the one the counts are for"></select>
     <button data-tm="mark" title="Click a marker to move it to its next stage">Mark done</button>
     <button data-tm="back" title="Click a marker to move it back a stage">Step back</button>
     <button data-tm="add" title="Click the sheet to place a marker">Add</button>
@@ -335,6 +336,28 @@
   }
   function centroid(pts) { var x = 0, y = 0; pts.forEach(function (q) { x += q[0]; y += q[1]; }); return [x / pts.length, y / pts.length]; }
   function rooms() { return (S.track || []).filter(function (o) { return isRoom(layerOf(o.l)); }); }
+  // A FINISH layer's outlines each have a type (tile, paint, millwork...).
+  // trackType is the one in hand: "*" is all of them. A type not on the list
+  // is "other" with its own name, and each such name is offered again.
+  var trackType = "*";
+  function typed(L) { return !!L && Array.isArray(L.types) && L.types.length > 0; }
+  function typeKey(it) { return it.f === "other" ? "other:" + (it.fn || "Other") : (it.f || "other:Unspecified"); }
+  function typeInfo(L, key) {
+    if (key.indexOf("other:") === 0) return { name: key.slice(6), code: "", color: "#868E96" };
+    for (var i = 0; i < L.types.length; i++) if (L.types[i].id === key) return L.types[i];
+    return { name: key, code: "", color: "#868E96" };
+  }
+  function typeOptions(L) {
+    var out = [["*", "All finishes"]], seen = {};
+    L.types.forEach(function (t) { if (t.id !== "other") out.push([t.id, t.name]); });
+    (S.track || []).forEach(function (o) {
+      if (o.l === L.id && o.f === "other") { var k = typeKey(o); if (!seen[k]) { seen[k] = 1; out.push([k, k.slice(6)]); } }
+    });
+    if (trackType.indexOf("other:") === 0 && !seen[trackType]) out.push([trackType, trackType.slice(6)]);
+    out.push(["+", "Other (name it)…"]);
+    return out;
+  }
+  function typeMatch(it) { return trackType === "*" || typeKey(it) === trackType; }
   function newId() { return "t" + Date.now().toString(36) + Math.floor(Math.random() * 1e4).toString(36); }
   // Who is marking, remembered on this device
   var who = ""; try { who = localStorage.getItem("sp_who") || ""; } catch (e) {}
@@ -399,6 +422,13 @@
         if (name) { S.track.push({ id: newId(), l: trackLayer, pts: pts, k: k, s: 0, ts: {}, name: name.slice(0, 60) }); save(); }
         trackUI(); draw();
       });
+    } else if (typed(L) && pts.length >= 3 && k) {
+      var fresh = { id: newId(), l: trackLayer, pts: pts, k: k, s: 0, ts: {} };
+      if (trackType.indexOf("other:") === 0) { fresh.f = "other"; fresh.fn = trackType.slice(6); } else fresh.f = trackType;
+      S.track.push(fresh); save();
+      ask({ title: typeInfo(L, typeKey(fresh)).name + ": add a label?", text: "Optional. The finish tag or where it is, e.g. T-2 or Bar die, north.",
+            input: true, placeholder: "T-2", ok: "Save", cancel: "No label" },
+          function (v) { if (v) { fresh.tag = String(v).slice(0, 60); save(); draw(); } });
     } else if (isArea(L) ? (pts.length >= 3 && k) : (pts.length >= 2 && k)) {
       S.track.push({ id: newId(), l: trackLayer, pts: pts, k: k, s: 0, ts: {} });
       save();
@@ -412,9 +442,12 @@
     var best = null, bd = 18;                     // generous: these get tapped with a thumb
     (S.track || []).forEach(function (it) {
       if (mineOnly && it.l !== trackLayer) return;
+      if (mineOnly && typed(layerOf(it.l)) && !typeMatch(it)) return;
       var d;
       if (it.pts && isArea(layerOf(it.l))) {
-        d = inPoly(toPaper(sx, sy), it.pts) ? 15 : 1e9;      // inside counts; a marker or run on top of it wins
+        // Inside counts; a marker or run on top of it wins. Of two outlines that
+        // both contain the spot (a mural on a painted wall) the SMALLER one is meant.
+        d = inPoly(toPaper(sx, sy), it.pts) ? 14 + Math.min(1, polyArea(it.pts) / ((A.page_w_in || 36) * (A.page_h_in || 24))) : 1e9;
       } else if (it.pts) {
         d = 1e9;
         for (var i = 1; i < it.pts.length; i++) d = Math.min(d, segDist([sx, sy], toScreen(it.pts[i - 1]), toScreen(it.pts[i])));
@@ -434,7 +467,8 @@
       box.appendChild(sp0); return;
     }
     var n = [0], run = isRun(L), area = isArea(L); L.stages.forEach(function () { n.push(0); });
-    (S.track || []).forEach(function (it) { if (it.l === trackLayer && n[it.s] !== undefined) n[it.s] += run ? runFeet(it) : area ? areaSF(it) : 1; });
+    var ty = typed(L);
+    (S.track || []).forEach(function (it) { if (it.l === trackLayer && n[it.s] !== undefined && (!ty || typeMatch(it))) n[it.s] += run ? runFeet(it) : area ? areaSF(it) : 1; });
     if (run || area) n = n.map(function (v) { return Math.round(v).toLocaleString() + (run ? " ft" : " SF"); });
     var add = function (color, text) { var sp = document.createElement("span"), i = document.createElement("i"); i.style.background = color; sp.appendChild(i); sp.appendChild(document.createTextNode(text)); box.appendChild(sp); };
     add("rgba(255,255,255,.25)", "Not started " + n[0]);
@@ -460,12 +494,21 @@
     var LL = layerOf(trackLayer), area = isArea(LL), room = isRoom(LL);
     if (area && trackMode === "find") trackMode = "add";
     if (area) fb.style.display = "none";
-    document.querySelector('#trackbar button[data-tm="add"]').textContent = room ? "Outline a room" : area ? "Draw an area" : run ? (fill ? "Draw a wall" : "Draw a run") : "Add";
+    document.querySelector('#trackbar button[data-tm="add"]').textContent = room ? "Outline a room" : typed(LL) ? "Outline a finish" : area ? "Draw an area" : run ? (fill ? "Draw a wall" : "Draw a run") : "Add";
     document.querySelector('#trackbar button[data-tm="mark"]').textContent = room ? "Rename" : "Mark done";
     document.querySelector('#trackbar button[data-tm="back"]').style.display = room ? "none" : "";
     document.querySelector('#trackbar button[data-tm="photo"]').style.display = room ? "none" : "";
     $("trunfin").style.display = (runDraft && runDraft.length >= (area ? 3 : 2)) ? "" : "none";
-    $("troom").style.display = (area && !room && rooms().length) ? "" : "none";
+    $("troom").style.display = (area && !room && rooms().length && !typed(LL)) ? "" : "none";
+    var ts = $("ttype");
+    if (typed(LL)) {
+      var opts = typeOptions(LL), sig = opts.map(function (o) { return o[0]; }).join("|");
+      if (ts.getAttribute("data-sig") !== sig) {
+        ts.textContent = ""; opts.forEach(function (o) { var e = document.createElement("option"); e.value = o[0]; e.textContent = o[1]; ts.appendChild(e); });
+        ts.setAttribute("data-sig", sig);
+      }
+      ts.value = trackType; ts.style.display = "";
+    } else { ts.style.display = "none"; }
     $("twho").textContent = who ? "Marking as " + who : "Marking as…";
     Array.prototype.forEach.call(document.querySelectorAll("#trackbar button[data-tm]"), function (b) { b.classList.toggle("on", b.getAttribute("data-tm") === trackMode); });
     trackLegend();
@@ -476,6 +519,7 @@
     var L = layerOf(trackLayer);
     if (trackMode === "find" && findsByFill(L)) return TRACK_HINTS.walls;
     if (trackMode === "add" && isRoom(L)) return TRACK_HINTS.room;
+    if (trackMode === "add" && typed(L)) return trackType === "*" ? "Pick which finish you are outlining (the second list), then click its corners." : TRACK_HINTS.finish;
     if (trackMode === "add" && isArea(L)) return TRACK_HINTS.area;
     if (trackMode === "add" && isRun(L)) return TRACK_HINTS.run;
     if (trackMode === "mark" && isRoom(L)) return "Click a room to rename it.";
@@ -488,6 +532,7 @@
     run: "Click along the run, bend by bend. Double-click, Enter or Finish run to end it.",
     walls: "Click inside the fill of ONE new wall. Every wall drawn the same way gets a run along it.",
     area: "Click each corner of the area. Double-click, Enter or Finish to close it.",
+    finish: "Click each corner of this finish on the elevation. Double-click, Enter or Finish to close it.",
     room: "Click each corner of the room. Double-click, Enter or Finish, then give it a name.",
     photo: "Click a marker, wall or area to add a photo to it or see the ones it has.",
     find: "Click one corner of a symbol, then the opposite corner. Every look-alike on the sheet gets a marker.",
@@ -499,10 +544,26 @@
       var on = it === hoverTrack;
       ctx.globalAlpha = (tool === "track" && it.l !== trackLayer) ? 0.3 : 1;
       if (it.pts && isArea(L)) {
+        var ty = typed(L) ? typeInfo(L, typeKey(it)) : null;
+        if (ty && tool === "track" && it.l === trackLayer && !typeMatch(it)) ctx.globalAlpha = 0.3;
         var room = isRoom(L), ac = it.s > 0 && L.stages[it.s - 1] ? L.stages[it.s - 1].color : "#868E96", ga = ctx.globalAlpha;
         ctx.beginPath(); it.pts.forEach(function (q, i) { var t = toScreen(q); if (i) ctx.lineTo(t[0], t[1]); else ctx.moveTo(t[0], t[1]); }); ctx.closePath();
         if (!room) { ctx.globalAlpha = ga * (it.s > 0 ? 0.3 : 0.12) * (on ? 1.4 : 1); ctx.fillStyle = ac; ctx.fill(); ctx.globalAlpha = ga; }
-        ctx.lineWidth = on ? 3 : 2; ctx.strokeStyle = room ? "#364FC7" : ac; ctx.setLineDash(room ? [10, 5] : (it.s > 0 ? [] : [6, 5])); ctx.stroke(); ctx.setLineDash([]);
+        ctx.lineWidth = on ? 3.5 : (ty ? 2.5 : 2); ctx.strokeStyle = room ? "#364FC7" : ty ? ty.color : ac; ctx.setLineDash(room ? [10, 5] : (it.s > 0 ? [] : [6, 5])); ctx.stroke(); ctx.setLineDash([]);
+        if (ty) {
+          // What it is, in its own colour, with a dot for how far along it is. The
+          // label sits in the outline's top-left corner, not its middle: a mural
+          // on a painted wall shares the wall's middle, and the two would collide.
+          var corner = it.pts[0]; it.pts.forEach(function (q) { if (q[0] + q[1] < corner[0] + corner[1]) corner = q; });
+          var tc = toScreen(corner), short = ty.code || ty.name;
+          var text = !it.tag ? (ty.code ? ty.code + " · " + ty.name : ty.name)
+                   : it.tag + (it.tag.toUpperCase().indexOf(short.toUpperCase()) >= 0 ? "" : " · " + ty.name);
+          ctx.font = "600 10.5px ui-sans-serif, system-ui, sans-serif"; ctx.textAlign = "left"; ctx.textBaseline = "middle";
+          var lw = ctx.measureText(text).width + 24, lx = tc[0] + 4, ly = tc[1] + 13;
+          ctx.fillStyle = ty.color; ctx.fillRect(lx, ly - 9, lw, 18);
+          ctx.beginPath(); ctx.arc(lx + 9, ly, 4.2, 0, 6.2832); ctx.fillStyle = it.s > 0 ? ac : "#fff"; ctx.fill(); ctx.lineWidth = 1; ctx.strokeStyle = "rgba(0,0,0,.5)"; ctx.stroke();
+          ctx.fillStyle = "#fff"; ctx.fillText(text, lx + 17, ly);
+        }
         if (room) {
           var c0 = toScreen(centroid(it.pts)); ctx.font = "600 11px ui-sans-serif, system-ui, sans-serif"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
           var tw = ctx.measureText(it.name || "").width + 10; ctx.fillStyle = "rgba(54,79,199,.9)"; ctx.fillRect(c0[0] - tw / 2, c0[1] - 9, tw, 18);
@@ -554,7 +615,8 @@
       var HL = layerOf(hoverTrack.l), harea = isArea(HL);
       var hq = hoverTrack.pts ? (harea ? centroid(hoverTrack.pts) : hoverTrack.pts[Math.floor(hoverTrack.pts.length / 2)]) : [hoverTrack.x, hoverTrack.y];
       var hp = toScreen(hq), when = hoverTrack.ts && hoverTrack.ts[hoverTrack.s], by = hoverTrack.by && hoverTrack.by[hoverTrack.s];
-      if (!isRoom(HL)) tag((HL ? HL.name : "") + " · " + stageName(hoverTrack) + (when ? " " + when.slice(5) : "") + (by ? " by " + by : "") +
+      var hname = typed(HL) ? typeInfo(HL, typeKey(hoverTrack)).name + (hoverTrack.tag ? " " + hoverTrack.tag : "") : (HL ? HL.name : "");
+      if (!isRoom(HL)) tag(hname + " · " + stageName(hoverTrack) + (when ? " " + when.slice(5) : "") + (by ? " by " + by : "") +
           (hoverTrack.pts ? " · " + (harea ? Math.round(areaSF(hoverTrack)).toLocaleString() + " SF" : Math.round(runFeet(hoverTrack)) + " ft") : ""), hp[0], hp[1] - 24, "#1F2A37");
     }
   }
@@ -577,6 +639,7 @@
       tell("track_match", { box: [r3(bx), r3(by), r3(bw), r3(bh)], layer: trackLayer }); draw(); return;
     }
     var it = trackAt(sx, sy, true);
+    if (trackMode === "add" && typed(L) && trackType === "*") { hint("Pick which finish you are outlining first (the second list).", true); return; }
     if (trackMode === "add" && drawn(L)) {
       if (!S.scale && !isRoom(L)) { toggleMenu(true); hint("Set this sheet's scale first, so this has a size.", true); return; }
       runDraft = runDraft || []; runDraft.push([r3(q[0]), r3(q[1])]);
@@ -1655,6 +1718,19 @@
 
   $("tlayer").onchange = function () { trackLayer = this.value; findA = null; runDraft = null; trackUI(); hint(trackHint()); draw(); };
   $("trunfin").onclick = function () { finishRun(); wrap.focus({ preventScroll: true }); };
+  $("ttype").onchange = function () {
+    var v = this.value, L = layerOf(trackLayer);
+    if (v === "+") {
+      this.value = trackType;
+      ask({ title: "Name this finish", text: "It is offered in the list from now on, on this sheet.", input: true, placeholder: "Venetian plaster", ok: "Use it" }, function (name) {
+        if (name) { trackType = "other:" + String(name).slice(0, 40); trackMode = "add"; }
+        $("ttype").setAttribute("data-sig", ""); trackUI(); hint(trackHint()); draw();
+      });
+      return;
+    }
+    trackType = v; if (typed(L) && v !== "*" && trackMode === "mark" && !(S.track || []).some(function (o) { return o.l === trackLayer && typeMatch(o); })) trackMode = "add";
+    trackUI(); hint(trackHint()); draw(); wrap.focus({ preventScroll: true });
+  };
   $("asky").onclick = function () { askDone(true); }; $("askn").onclick = function () { askDone(false); };
   $("aski").addEventListener("keydown", function (e) { e.stopPropagation(); if (e.key === "Enter") askDone(true); if (e.key === "Escape") askDone(false); });
   $("twho").onclick = function () {

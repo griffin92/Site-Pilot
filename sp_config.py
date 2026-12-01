@@ -98,6 +98,28 @@ COL_TRACK_PHOTOS = "track_photos"   # photos attached to tracked items (pre-cove
 # the app needs to change. Colours are the same for every layer on purpose --
 # yellow is always "in but not finished", green is always "done".
 _YELLOW, _ORANGE, _BLUE, _GREEN = "#FAB005", "#F76707", "#1C7ED6", "#2F9E44"
+# What a finish outline can be. "code" is the short mark drawn on the sheet
+# (and usually how the finish schedule tags it); "color" is the outline's.
+# Add a line to add a finish. A one-off needs no entry: pick "Other" in the
+# viewer and name it.
+FINISH_TYPES = [
+    {"id": "paint", "name": "Paint", "code": "PT", "color": "#4C6EF5"},
+    {"id": "tile", "name": "Tile", "code": "T", "color": "#0CA678"},
+    {"id": "wallcover", "name": "Wallcovering", "code": "WC", "color": "#AE3EC9"},
+    {"id": "frp", "name": "FRP / sanitary panel", "code": "FRP", "color": "#1098AD"},
+    {"id": "millwork", "name": "Millwork / casework", "code": "MW", "color": "#A0522D"},
+    {"id": "wood", "name": "Wood panel / slats", "code": "WD", "color": "#D9480F"},
+    {"id": "stone", "name": "Stone / solid surface", "code": "ST", "color": "#5C7080"},
+    {"id": "brick", "name": "Brick / masonry veneer", "code": "BR", "color": "#C92A2A"},
+    {"id": "metal", "name": "Metal panel / stainless", "code": "MT", "color": "#495057"},
+    {"id": "glass", "name": "Glass / mirror", "code": "GL", "color": "#22B8CF"},
+    {"id": "mural", "name": "Mural / graphic", "code": "GR", "color": "#E64980"},
+    {"id": "plaster", "name": "Plaster / specialty coating", "code": "PL", "color": "#B08D57"},
+    {"id": "acoustic", "name": "Acoustic / fabric panel", "code": "AP", "color": "#7048E8"},
+    {"id": "base", "name": "Base / trim", "code": "B", "color": "#2B8A3E"},
+    {"id": "signage", "name": "Signage", "code": "SG", "color": "#F08C00"},
+    {"id": "other", "name": "Other (name it)", "code": "", "color": "#868E96"},
+]
 TRACK_LAYERS = [
     # "inspection" names the inspection that settles the stage called
     # "Inspected": when it passes, the roughed-in markers can be moved on together.
@@ -140,10 +162,15 @@ TRACK_LAYERS = [
      "schedule": {2: ["floor"]},
      "stages": [{"name": "Prepped", "color": _YELLOW}, {"name": "Installed", "color": _BLUE},
                 {"name": "Protected and done", "color": _GREEN}]},
-    {"id": "paint", "name": "Wall finishes (paint, tile, FRP)", "unit": "SF", "shape": "circle", "kind": "area",
-     "schedule": {2: ["paint", "wall finish", "frp", "wall tile"]},
-     "stages": [{"name": "Primed or backed", "color": _YELLOW}, {"name": "Finish applied", "color": _BLUE},
-                {"name": "Touched up", "color": _GREEN}]},
+    # Finishes are outlined on ELEVATIONS (or plans) one material at a time.
+    # "types" is what each outline can be: the outline is drawn in its type's
+    # colour and labelled, the fill shows its stage. FINISH_TYPES is the list
+    # to add to; anything not on it can be named on the spot ("Other").
+    {"id": "paint", "name": "Finishes (tile, paint, millwork, wallcovering...)", "unit": "SF",
+     "shape": "circle", "kind": "area", "types": FINISH_TYPES,
+     "schedule": {2: ["paint", "tile", "wallcover", "millwork", "finish"]},
+     "stages": [{"name": "Substrate ready", "color": _YELLOW}, {"name": "In progress", "color": _BLUE},
+                {"name": "Complete", "color": _GREEN}]},
     # A ROOM is an outline with a name and no stages. It is not progress: it
     # says which room everything inside it belongs to.
     {"id": "room", "name": "Rooms (outline them once)", "unit": "room", "shape": "circle", "kind": "area",

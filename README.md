@@ -247,6 +247,18 @@ what is inside it belongs to (`sp_progress.room_of`). A wall is usually the
 EDGE of a room, so a run also belongs to a room when its middle is within
 about 18 real inches of the outline.
 
+**A finish is an outline with a type.** Finishes are outlined on elevations
+one material at a time. Rather than a layer per material, the Finishes layer
+has `types` (`sp_config.FINISH_TYPES`: tile, paint, wallcovering, millwork,
+mural...), and each outline carries which one it is, an optional label (the
+finish tag, or where it is), and its stage. The outline is drawn in its
+type's colour and the fill shows the stage, so what it is and how far along
+it is can both be read at a glance. A finish that isn't on the list is named
+on the spot and offered from then on; adding one permanently is one line in
+`FINISH_TYPES`. Of two outlines that both contain a tap (a mural on a painted
+wall), the smaller is the one meant. Outlines that overlap are each counted
+in full: outline the paint AROUND the mural if the square feet matter.
+
 **The pre-cover check warns; it does not block.** A layer's `cover` stage is
 the one that hides what is in the wall. Tapping a wall to it lists what on or
 within about 18 real inches of that wall isn't done -- in-wall inspections on

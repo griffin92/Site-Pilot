@@ -112,6 +112,31 @@ def _short(L):
     return L["name"].split(" (")[0]
 
 
+TYPED = {L["id"]: {k["id"]: k["name"] for k in L["types"]} for L in TRACK_LAYERS if L.get("types")}
+
+
+def type_name(t):
+    """Which finish an outline is ("Tile", "Paint", or the name the user gave
+    one that isn't on the list). "" for a layer that has no types."""
+    names = TYPED.get(t["l"])
+    if not names:
+        return ""
+    if t.get("f") == "other" or t.get("f") not in names:
+        return t.get("fn") or "Unspecified"
+    return names[t["f"]]
+
+
+def by_type(rows, layer_id):
+    """{finish name: [amount at stage 0, 1, 2, ...]} for a layer with types."""
+    out = {}
+    for _, _, t in rows:
+        if t["l"] == layer_id:
+            slot = out.setdefault(type_name(t), [0] * (len(LAYER[layer_id]["stages"]) + 1))
+            if 0 <= t["s"] < len(slot):
+                slot[t["s"]] += amount(t)
+    return out
+
+
 def totals(rows):
     """{layer id: {"total", "by_stage": [amount at stage 0, 1, 2, ...]}}"""
     out = {L["id"]: {"total": 0, "by_stage": [0] * (len(L["stages"]) + 1)}
@@ -136,17 +161,22 @@ def day_lines(rows, day_iso):
     tapped through two stages in a day is reported at each: both happened."""
     lines = []
     for L in TRACK_LAYERS:
-        for k, stage in enumerate(L["stages"], 1):
-            by_sheet = {}
-            for _, label, t in rows:
-                if t["l"] == L["id"] and (t.get("ts") or {}).get(str(k)) == day_iso:
-                    num = label.split(" - ")[0]
-                    by_sheet[num] = by_sheet.get(num, 0) + amount(t)
-            n = round(sum(by_sheet.values()))
-            if n:
-                u = L["unit"] + ("s" if n != 1 and not unit(L) else "")
-                where = ", ".join(f"{s} ({_n(c)})" for s, c in sorted(by_sheet.items()))
-                lines.append(f"{_short(L)}: {_n(n)} {u} {stage['name'].lower()} — {where}.")
+        # a layer with types is reported one finish at a time: "Finishes, Tile: ..."
+        kinds = sorted({type_name(t) for _, _, t in rows if t["l"] == L["id"]}) if L["id"] in TYPED else [""]
+        for kind in kinds:
+            for k, stage in enumerate(L["stages"], 1):
+                by_sheet = {}
+                for _, label, t in rows:
+                    if t["l"] == L["id"] and type_name(t) == kind \
+                            and (t.get("ts") or {}).get(str(k)) == day_iso:
+                        num = label.split(" - ")[0]
+                        by_sheet[num] = by_sheet.get(num, 0) + amount(t)
+                n = round(sum(by_sheet.values()))
+                if n:
+                    u = L["unit"] + ("s" if n != 1 and not unit(L) else "")
+                    where = ", ".join(f"{s} ({_n(c)})" for s, c in sorted(by_sheet.items()))
+                    name = _short(L) + (f", {kind}" if kind else "")
+                    lines.append(f"{name}: {_n(n)} {u} {stage['name'].lower()} — {where}.")
     return lines
 
 
@@ -418,6 +448,12 @@ def build_report(proj, company, rows, by_page, file_bytes, drawing_index, today=
         line(" | ".join([f"Not started {_n(t['by_stage'][0])}{u}"] +
                         [f"{s['name']} {_n(t['by_stage'][k])}{u}" for k, s in enumerate(L["stages"], 1)]),
              size=8, color=pdfkit.STEEL)
+        if L["id"] in TYPED:
+            for kind, c in sorted(by_type(rows, L["id"]).items()):
+                line(f"   {kind}: {round(100 * c[-1] / sum(c)) if sum(c) else 0}% "
+                     f"{L['stages'][-1]['name'].lower()} of {_n(sum(c))}{u}"
+                     + "".join(f", {_n(c[k])}{u} {s['name'].lower()}"
+                               for k, s in enumerate(L["stages"][:-1], 1) if round(c[k])), size=8.4)
 
     sched = schedule_lines(proj["id"], rows, today)
     if sched:
@@ -504,6 +540,14 @@ def render(proj, drawing_index, file_bytes=None):
                                help=f"{_n(reached)}{u} of {_n(t['total'])}{u} have reached this "
                                     f"stage or beyond.")
             st.progress(min(1.0, done / t["total"]))
+            if L["id"] in TYPED:
+                kinds = [dict({"Finish": kind, "Not started": round(c[0])},
+                              **{s["name"]: round(c[k]) for k, s in enumerate(L["stages"], 1)},
+                              **{"Total (SF)": round(sum(c)),
+                                 "% at last stage": f"{round(100 * c[-1] / sum(c)) if sum(c) else 0}%"})
+                         for kind, c in sorted(by_type(rows, L["id"]).items())]
+                st.dataframe(kinds, hide_index=True, **compat.stretch(),
+                             height=min(360, 40 + 35 * len(kinds)))
             sheets = {}
             for _, label, m in rows:
                 if m["l"] == L["id"]:
