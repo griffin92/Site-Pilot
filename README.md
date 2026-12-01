@@ -51,6 +51,7 @@ The entry point calls into flat `sp_*` modules.
 | `sp_blocking.py` | Blocking: items that need backing, typical heights table, marks on sheets, install tracking, schedule PDF |
 | `sp_brief.py` | Today: the morning brief, counted from the project's own records (no AI) |
 | `sp_progress.py` | Progress: adds up what has been marked off on the sheets, by layer, sheet and day |
+| `sp_inspect.py` | Inspections: requested, scheduled, passed, failed; readiness read from the progress markers |
 | `sp_match.py` | Finds every look-alike of one boxed symbol on a sheet (numpy picture matching, no AI) |
 | `sp_revision.py` | Revision compare: pairs two issues of the set, finds every difference in text and linework, AI describes them on request |
 | `sp_estimator.py`, `sp_photos.py`, `sp_rfi_panel.py` | Their respective screens |
@@ -215,6 +216,25 @@ symbol with a two-bar one; 130 DPI tells them apart. What it finds arrives as
 "not started" markers to be checked and pruned -- never as progress. The
 Progress tab and the Today page only count markers, and the daily report
 gets the day's lines as a draft the user reads and saves.
+
+**A run is tracked by its length.** Ductwork is a layer of kind "run": drawn
+along the duct like a multi-point length, it keeps the scale it was drawn at
+and counts in feet wherever a point marker counts as one
+(`sp_progress.amount`). A run can't be drawn until the sheet has a scale.
+
+**An inspection is tied to the markers that wait on it, and never moves them
+by itself.** A layer names the inspection that settles its "Inspected" stage
+(`"inspection"` in `TRACK_LAYERS`). The Inspections tab then says whether the
+work is ready to call in -- every marker roughed in -- and when the
+inspection passes it OFFERS to move those markers on together
+(`sp_viewer.advance_markers`). It offers because an inspector passing one
+room is not passing the building.
+
+**When Python changes a sheet's saved state, the viewer must be told.** The
+viewer loads a sheet's state once and treats its own copy as the truth, so a
+change made server-side to the sheet that is open would be overwritten by
+the viewer's next save. `_state_rev` is bumped on such a change; the viewer
+drops any pending save and takes the new state.
 
 **A note is a thing with a moment after which it is too late.** Notes carry
 an optional due date, are ticked off rather than deleted, and list soonest

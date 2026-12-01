@@ -101,6 +101,7 @@ def _clean_state(state):
     # reached. A stage beyond the layer's last, or a date for a stage not yet
     # reached, is dropped rather than believed.
     stages = {L["id"]: len(L["stages"]) for L in TRACK_LAYERS}
+    runs = {L["id"] for L in TRACK_LAYERS if L.get("kind") == "run"}
     for t in (state.get("track") or [])[:2000]:
         try:
             if t.get("l") not in stages:
@@ -108,10 +109,18 @@ def _clean_state(state):
             stage = max(0, min(int(t.get("s") or 0), stages[t["l"]]))
             dates = {str(int(k)): str(v)[:10] for k, v in (t.get("ts") or {}).items()
                      if 1 <= int(k) <= stage}
-            out["track"].append({"id": str(t.get("id", ""))[:24], "l": t["l"],
-                                 "x": round(float(t["x"]), 3), "y": round(float(t["y"]), 3),
-                                 "s": stage, "ts": dates})
-        except (TypeError, ValueError, KeyError, AttributeError):
+            clean = {"id": str(t.get("id", ""))[:24], "l": t["l"], "s": stage, "ts": dates}
+            if t["l"] in runs:
+                # a run: its line, and the scale it was drawn at (as measurements keep theirs)
+                pts = [[round(float(q[0]), 3), round(float(q[1]), 3)] for q in t["pts"][:200]]
+                k = float(t.get("k") or 0)
+                if len(pts) < 2 or k <= 0:
+                    continue
+                clean.update(pts=pts, k=k)
+            else:
+                clean.update(x=round(float(t["x"]), 3), y=round(float(t["y"]), 3))
+            out["track"].append(clean)
+        except (TypeError, ValueError, KeyError, AttributeError, IndexError):
             continue
     sc = state.get("scale")
     try:
@@ -172,6 +181,41 @@ def _save_markup(pid, sig, page, state):
         "updated": datetime.now().isoformat(),
     })
     return "cloud" if ok else ("lost" if firebase.is_live() else "session")
+
+
+def run_feet(t):
+    """Length of a tracked run in feet: paper inches along it, times its scale."""
+    pts = t.get("pts") or []
+    inches = sum(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(pts, pts[1:]))
+    return inches * float(t.get("k") or 0) / 12.0
+
+
+def advance_markers(pid, sig, layer, from_stage, day_iso, pages=None):
+    """Move every marker of a layer that sits at one stage on to the next,
+    on the given sheets (all sheets if None). -> (how many, save status).
+
+    Used when something off the drawing settles a stage for a whole area at
+    once -- an inspection passing. The viewer is told its copy of the open
+    sheet is stale (_state_rev), or its next save would put the old stages
+    straight back.
+    """
+    moved, status = 0, "cloud"
+    order = ["cloud", "session", "lost"]
+    for page, state in list(_markups(pid, sig).items()):
+        if not isinstance(page, int) or (pages and page not in pages):
+            continue
+        hit = [t for t in state.get("track") or [] if t["l"] == layer and t["s"] == from_stage]
+        if not hit:
+            continue
+        for t in hit:
+            t["s"] = from_stage + 1
+            t.setdefault("ts", {})[str(from_stage + 1)] = day_iso
+        moved += len(hit)
+        got = _save_markup(pid, sig, page, state)
+        status = got if order.index(got) > order.index(status) else status
+    if moved:
+        st.session_state["_state_rev"] = st.session_state.get("_state_rev", 0) + 1
+    return moved, status
 
 
 def measurement_rows(pid, sig, drawing_index):
@@ -615,6 +659,7 @@ def render(proj, file_bytes, page_num, sheet_label, drawing_index=None, pins=Non
         page_w_in=w_in, page_h_in=h_in, height=height,
         state=_markups(pid, sig).get(int(page_num)) or {"scale": None, "items": [], "track": []},
         track_layers=TRACK_LAYERS, found=st.session_state.get("_track_found"),
+        state_rev=st.session_state.get("_state_rev", 0),
         scales_found=(found or {}).get("scales"), scales_note=(found or {}).get("note", ""),
         scales_for=sheet_key if found else None,
         links=links,

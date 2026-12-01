@@ -32,14 +32,26 @@ def tracked(pid, sig, drawing_index):
     return out
 
 
+RUNS = {L["id"] for L in TRACK_LAYERS if L.get("kind") == "run"}
+
+
+def amount(t):
+    """How much one marker stands for: 1 for a point, feet for a run."""
+    return viewer.run_feet(t) if t["l"] in RUNS else 1
+
+
+def _n(v):
+    return f"{round(v):,}"
+
+
 def totals(rows):
-    """{layer id: {"total", "by_stage": [n at stage 0, 1, 2, ...]}}"""
+    """{layer id: {"total", "by_stage": [amount at stage 0, 1, 2, ...]}}"""
     out = {L["id"]: {"total": 0, "by_stage": [0] * (len(L["stages"]) + 1)} for L in TRACK_LAYERS}
     for _, _, t in rows:
         o = out.get(t["l"])
         if o and 0 <= t["s"] < len(o["by_stage"]):
-            o["total"] += 1
-            o["by_stage"][t["s"]] += 1
+            o["total"] += amount(t)
+            o["by_stage"][t["s"]] += amount(t)
     return out
 
 
@@ -56,12 +68,12 @@ def day_lines(rows, day_iso):
             for _, label, t in rows:
                 if t["l"] == L["id"] and (t.get("ts") or {}).get(str(k)) == day_iso:
                     num = label.split(" - ")[0]
-                    by_sheet[num] = by_sheet.get(num, 0) + 1
-            n = sum(by_sheet.values())
+                    by_sheet[num] = by_sheet.get(num, 0) + amount(t)
+            n = round(sum(by_sheet.values()))
             if n:
-                unit = L["unit"] + ("s" if n != 1 else "")
-                where = ", ".join(f"{s} ({c})" for s, c in sorted(by_sheet.items()))
-                lines.append(f"{L['name'].split(' (')[0]}: {n} {unit} {stage['name'].lower()} — {where}.")
+                unit = L["unit"] + ("s" if n != 1 and L["id"] not in RUNS else "")
+                where = ", ".join(f"{s} ({_n(c)})" for s, c in sorted(by_sheet.items()))
+                lines.append(f"{L['name'].split(' (')[0]}: {_n(n)} {unit} {stage['name'].lower()} — {where}.")
     return lines
 
 
@@ -74,12 +86,13 @@ def brief_lines(rows):
         if not t["total"]:
             continue
         done = t["by_stage"][-1]
-        mid = " · ".join(f"{t['by_stage'][k]} {s['name'].lower()}"
-                         for k, s in enumerate(L["stages"][:-1], 1) if t["by_stage"][k])
-        out.append(f"{L['name'].split(' (')[0]} — {done} of {t['total']} "
+        u = " ft" if L["id"] in RUNS else ""
+        mid = " · ".join(f"{_n(t['by_stage'][k])}{u} {s['name'].lower()}"
+                         for k, s in enumerate(L["stages"][:-1], 1) if round(t["by_stage"][k]))
+        out.append(f"{L['name'].split(' (')[0]} — {_n(done)} of {_n(t['total'])}{u} "
                    f"{L['stages'][-1]['name'].lower()} ({round(100 * done / t['total'])}%)"
                    + (f" · {mid}" if mid else "")
-                   + (f" · {t['by_stage'][0]} not started" if t["by_stage"][0] else ""))
+                   + (f" · {_n(t['by_stage'][0])}{u} not started" if round(t["by_stage"][0]) else ""))
     return out
 
 
@@ -105,23 +118,25 @@ def render(proj, drawing_index):
             continue
         with st.container(border=True):
             done = t["by_stage"][-1]
-            st.markdown(f"**{L['name']}** · {t['total']} tracked · "
+            u = " ft" if L["id"] in RUNS else ""
+            st.markdown(f"**{L['name']}** · {_n(t['total'])}{u} tracked · "
                         f"{round(100 * done / t['total'])}% {L['stages'][-1]['name'].lower()}")
             cols = st.columns(len(L["stages"]) + 1)
-            cols[0].metric("Not started", t["by_stage"][0])
+            cols[0].metric("Not started", _n(t["by_stage"][0]) + u)
             for k, s in enumerate(L["stages"], 1):
                 # reached this stage or gone past it
                 reached = sum(t["by_stage"][k:])
-                cols[k].metric(s["name"], t["by_stage"][k],
-                               help=f"{reached} of {t['total']} have reached this stage or beyond.")
-            st.progress(done / t["total"])
+                cols[k].metric(s["name"], _n(t["by_stage"][k]) + u,
+                               help=f"{_n(reached)}{u} of {_n(t['total'])}{u} have reached this "
+                                    f"stage or beyond.")
+            st.progress(min(1.0, done / t["total"]))
             sheets = {}
             for _, label, m in rows:
                 if m["l"] == L["id"]:
-                    sheets.setdefault(label, [0] * (len(L["stages"]) + 1))[m["s"]] += 1
-            table = [dict({"Sheet": label, "Not started": c[0]},
-                          **{s["name"]: c[k] for k, s in enumerate(L["stages"], 1)},
-                          **{"Total": sum(c)})
+                    sheets.setdefault(label, [0] * (len(L["stages"]) + 1))[m["s"]] += amount(m)
+            table = [dict({"Sheet": label, "Not started": round(c[0])},
+                          **{s["name"]: round(c[k]) for k, s in enumerate(L["stages"], 1)},
+                          **{"Total" + (" (ft)" if u else ""): round(sum(c))})
                      for label, c in sorted(sheets.items())]
             st.dataframe(table, hide_index=True, **compat.stretch(),
                          height=min(320, 40 + 35 * len(table)))

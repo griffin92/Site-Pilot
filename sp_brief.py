@@ -17,6 +17,7 @@ import streamlit as st
 import sp_blocking as blocking
 import sp_compat as compat
 import sp_daily as daily
+import sp_inspect as inspect_
 import sp_notes as notes
 import sp_progress as progress
 import sp_punch as punch
@@ -96,6 +97,14 @@ def gather(proj, today=None):
                 "count": len(late) + len(stale), "lines": late + stale,
                 "clear": f"{n_open} open, none late or out more than {RFI_STALE_DAYS} days."
                          if n_open else "No open RFIs."})
+
+    # ---- inspections ---------------------------------------------------------
+    i_act, i_watch, i_open = inspect_.brief(pid, proj.get("pdf_sig", ""), today)
+    out.append({"title": "Inspections", "tab": "Inspections",
+                "tone": "act" if i_act else "watch" if i_watch else "info",
+                "count": len(i_act) + len(i_watch), "lines": i_act + i_watch,
+                "clear": f"{i_open} still to do, none today or in the next three days."
+                         if i_open else "No inspections on the list."})
 
     # ---- punch ---------------------------------------------------------------
     items = punch._items(pid)

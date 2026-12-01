@@ -88,6 +88,7 @@ COL_PUNCH = "punch"           # punch items, pinned to sheets
 COL_NOTES = "notes"           # job notes, with optional due dates
 COL_LESSONS = "lessons"       # dismissed audit findings and the reasons given
 COL_BLOCKING = "blocking"     # items that need in-wall or overhead backing
+COL_INSPECT = "inspections"   # inspections: requested, scheduled, passed or failed
 
 # ---- progress tracking -------------------------------------------------------
 # What can be tracked on the sheets, and the stages each kind of thing goes
@@ -97,16 +98,25 @@ COL_BLOCKING = "blocking"     # items that need in-wall or overhead backing
 # yellow is always "in but not finished", green is always "done".
 _YELLOW, _BLUE, _GREEN = "#FAB005", "#1C7ED6", "#2F9E44"
 TRACK_LAYERS = [
+    # "inspection" names the inspection that settles the stage called
+    # "Inspected": when it passes, the roughed-in markers can be moved on together.
     {"id": "elec", "name": "Electrical devices", "unit": "device", "shape": "circle",
+     "inspection": "Electrical rough-in",
      "stages": [{"name": "Roughed in", "color": _YELLOW}, {"name": "Inspected", "color": _BLUE},
                 {"name": "Trimmed out", "color": _GREEN}]},
     {"id": "plumb", "name": "Plumbing fixtures", "unit": "fixture", "shape": "square",
+     "inspection": "Plumbing rough-in",
      "stages": [{"name": "Roughed in", "color": _YELLOW}, {"name": "Inspected", "color": _BLUE},
                 {"name": "Set and trimmed", "color": _GREEN}]},
     {"id": "equip", "name": "Equipment (water heater, mechanical units)", "unit": "unit",
      "shape": "square",
      "stages": [{"name": "Set in place", "color": _YELLOW}, {"name": "Connected", "color": _BLUE},
                 {"name": "Started up", "color": _GREEN}]},
+    # A RUN is tracked by its length, not counted: drawn along the duct,
+    # then tapped through its stages the same way.
+    {"id": "duct", "name": "Ductwork", "unit": "ft", "shape": "circle", "kind": "run",
+     "stages": [{"name": "Installed", "color": _YELLOW}, {"name": "Sealed and insulated", "color": _BLUE},
+                {"name": "Tested", "color": _GREEN}]},
 ]
 MATCH_DPI = 130              # resolution look-alike symbols are searched at (100 confused a
                              # one-bar symbol with a two-bar one; 130 told them apart)

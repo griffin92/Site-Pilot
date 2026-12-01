@@ -201,6 +201,7 @@
     <button data-tm="add" title="Click the sheet to place a marker">Add</button>
     <button data-tm="find" title="Click two opposite corners around ONE symbol; every look-alike on the sheet gets a marker">Find look-alikes</button>
     <button data-tm="del" title="Click a marker to remove it">Remove</button>
+    <button id="trunfin" style="display:none" title="Finish the run you are drawing (Enter, or double-click)">Finish run</button>
     <span id="tlegend"></span>
   </div>
   <div id="hint"></div>
@@ -302,6 +303,26 @@
   // (paper inches), s: stage number (0 = not started), ts: {stage: date}}.
   // It lives in S with the measurements, so it is saved the same way.
   var trackLayer = null, trackMode = "mark", findA = null, hoverTrack = null, lastFoundId = null, trackCur = null;
+  var runDraft = null;          // points of a duct run being drawn
+  var stateRev = null;          // Python bumps this when IT has changed the sheet's saved state
+  function isRun(L) { return !!L && L.kind === "run"; }
+  // A run is tracked by its length, so a marker's "amount" is 1 for a point and feet for a run.
+  function runFeet(it) { return it.pts && it.k ? pathLen(it.pts, false) * it.k / 12 : 0; }
+  function segDist(p, a, b) {
+    var dx = b[0] - a[0], dy = b[1] - a[1], len2 = dx * dx + dy * dy;
+    var t = len2 ? Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / len2)) : 0;
+    return Math.hypot(p[0] - (a[0] + t * dx), p[1] - (a[1] + t * dy));
+  }
+  function finishRun() {
+    var pts = [];
+    (runDraft || []).forEach(function (q) { if (!pts.length || dist(pts[pts.length - 1], q) > 0.02) pts.push(q); });   // a double-click adds its point twice
+    runDraft = null;
+    if (pts.length >= 2 && S.scale) {
+      S.track.push({ id: "t" + Date.now().toString(36) + Math.floor(Math.random() * 1e4).toString(36), l: trackLayer, pts: pts, k: S.scale.k, s: 0, ts: {} });
+      save();
+    }
+    trackUI(); draw();
+  }
   function layers() { return (A && A.track_layers) || []; }
   function layerOf(id) { var L = layers(); for (var i = 0; i < L.length; i++) if (L[i].id === id) return L[i]; return null; }
   function todayISO() { var d = new Date(); return d.getFullYear() + "-" + ("0" + (d.getMonth() + 1)).slice(-2) + "-" + ("0" + d.getDate()).slice(-2); }
@@ -309,7 +330,12 @@
     var best = null, bd = 18;                     // generous: these get tapped with a thumb
     (S.track || []).forEach(function (it) {
       if (mineOnly && it.l !== trackLayer) return;
-      var p = toScreen([it.x, it.y]), d = Math.hypot(p[0] - sx, p[1] - sy);
+      var d;
+      if (it.pts) {
+        d = 1e9;
+        for (var i = 1; i < it.pts.length; i++) d = Math.min(d, segDist([sx, sy], toScreen(it.pts[i - 1]), toScreen(it.pts[i])));
+        d += 4;                                   // a point marker on top of a run wins the tap
+      } else { var p = toScreen([it.x, it.y]); d = Math.hypot(p[0] - sx, p[1] - sy); }
       if (d < bd) { bd = d; best = it; }
     });
     return best;
@@ -318,8 +344,9 @@
   function trackLegend() {
     var L = layerOf(trackLayer), box = $("tlegend"); box.textContent = "";
     if (!L) return;
-    var n = [0]; L.stages.forEach(function () { n.push(0); });
-    (S.track || []).forEach(function (it) { if (it.l === trackLayer && n[it.s] !== undefined) n[it.s]++; });
+    var n = [0], run = isRun(L); L.stages.forEach(function () { n.push(0); });
+    (S.track || []).forEach(function (it) { if (it.l === trackLayer && n[it.s] !== undefined) n[it.s] += run ? runFeet(it) : 1; });
+    if (run) n = n.map(function (v) { return Math.round(v) + " ft"; });
     var add = function (color, text) { var sp = document.createElement("span"), i = document.createElement("i"); i.style.background = color; sp.appendChild(i); sp.appendChild(document.createTextNode(text)); box.appendChild(sp); };
     add("rgba(255,255,255,.25)", "Not started " + n[0]);
     L.stages.forEach(function (st, k) { add(st.color, st.name + " " + n[k + 1]); });
@@ -335,6 +362,11 @@
     }
     if (!layerOf(trackLayer)) trackLayer = layers().length ? layers()[0].id : null;
     sel.value = trackLayer;
+    var run = isRun(layerOf(trackLayer));
+    if (run && trackMode === "find") trackMode = "add";
+    document.querySelector('#trackbar button[data-tm="find"]').style.display = run ? "none" : "";
+    document.querySelector('#trackbar button[data-tm="add"]').textContent = run ? "Draw a run" : "Add";
+    $("trunfin").style.display = (runDraft && runDraft.length >= 2) ? "" : "none";
     Array.prototype.forEach.call(document.querySelectorAll("#trackbar button[data-tm]"), function (b) { b.classList.toggle("on", b.getAttribute("data-tm") === trackMode); });
     trackLegend();
   }
@@ -342,14 +374,27 @@
     mark: "Click a marker to move it to its next stage. Drag to pan.",
     back: "Click a marker to move it back one stage.",
     add: "Click the sheet wherever one is. It starts as not started.",
+    run: "Click along the run, bend by bend. Double-click, Enter or Finish run to end it.",
     find: "Click one corner of a symbol, then the opposite corner. Every look-alike on the sheet gets a marker.",
     del: "Click a marker to remove it."
   };
   function drawTrack() {
     (S.track || []).forEach(function (it) {
       var L = layerOf(it.l); if (!L) return;
-      var p = toScreen([it.x, it.y]), on = it === hoverTrack, r = (tool === "track" ? 9 : 7) + (on ? 2 : 0);
+      var on = it === hoverTrack;
       ctx.globalAlpha = (tool === "track" && it.l !== trackLayer) ? 0.3 : 1;
+      if (it.pts) {
+        var col = it.s > 0 && L.stages[it.s - 1] ? L.stages[it.s - 1].color : "#868E96";
+        var line = function (w, c, dash) {
+          ctx.beginPath(); it.pts.forEach(function (q, i) { var t = toScreen(q); if (i) ctx.lineTo(t[0], t[1]); else ctx.moveTo(t[0], t[1]); });
+          ctx.lineWidth = w; ctx.strokeStyle = c; ctx.lineCap = "round"; ctx.lineJoin = "round"; ctx.setLineDash(dash || []); ctx.stroke(); ctx.setLineDash([]);
+        };
+        var base = ctx.globalAlpha;
+        line(on ? 12 : 10, "rgba(255,255,255,.9)"); ctx.globalAlpha = base * 0.85;
+        line(on ? 8 : 6, col, it.s > 0 ? null : [7, 6]); ctx.globalAlpha = 1; ctx.lineCap = "butt";
+        return;
+      }
+      var p = toScreen([it.x, it.y]), r = (tool === "track" ? 9 : 7) + (on ? 2 : 0);
       ctx.beginPath();
       if (L.shape === "square") ctx.rect(p[0] - r, p[1] - r, 2 * r, 2 * r); else ctx.arc(p[0], p[1], r, 0, 6.2832);
       if (it.s > 0 && L.stages[it.s - 1]) {
@@ -367,9 +412,16 @@
       ctx.setLineDash([5, 3]); ctx.lineWidth = 2; ctx.strokeStyle = "#E8590C";
       ctx.strokeRect(Math.min(a[0], c[0]), Math.min(a[1], c[1]), Math.abs(c[0] - a[0]), Math.abs(c[1] - a[1])); ctx.setLineDash([]);
     }
+    if (runDraft && runDraft.length && tool === "track") {
+      ctx.beginPath(); runDraft.forEach(function (q, i) { var t = toScreen(q); if (i) ctx.lineTo(t[0], t[1]); else ctx.moveTo(t[0], t[1]); });
+      if (trackCur) ctx.lineTo(trackCur[0], trackCur[1]);
+      ctx.lineWidth = 4; ctx.strokeStyle = "#E8590C"; ctx.setLineDash([6, 4]); ctx.stroke(); ctx.setLineDash([]);
+    }
     if (hoverTrack) {
-      var hp = toScreen([hoverTrack.x, hoverTrack.y]), HL = layerOf(hoverTrack.l), when = hoverTrack.ts && hoverTrack.ts[hoverTrack.s];
-      tag((HL ? HL.name : "") + " · " + stageName(hoverTrack) + (when ? " " + when.slice(5) : ""), hp[0], hp[1] - 24, "#1F2A37");
+      var hq = hoverTrack.pts ? hoverTrack.pts[Math.floor(hoverTrack.pts.length / 2)] : [hoverTrack.x, hoverTrack.y];
+      var hp = toScreen(hq), HL = layerOf(hoverTrack.l), when = hoverTrack.ts && hoverTrack.ts[hoverTrack.s];
+      tag((HL ? HL.name : "") + " · " + stageName(hoverTrack) + (when ? " " + when.slice(5) : "") +
+          (hoverTrack.pts ? " · " + Math.round(runFeet(hoverTrack)) + " ft" : ""), hp[0], hp[1] - 24, "#1F2A37");
     }
   }
   function trackClick(sx, sy) {
@@ -386,6 +438,11 @@
       tell("track_match", { box: [r3(bx), r3(by), r3(bw), r3(bh)], layer: trackLayer }); draw(); return;
     }
     var it = trackAt(sx, sy, true);
+    if (trackMode === "add" && isRun(L)) {
+      if (!S.scale) { toggleMenu(true); hint("Set this sheet's scale first, so the run has a length.", true); return; }
+      runDraft = runDraft || []; runDraft.push([r3(q[0]), r3(q[1])]);
+      hint(TRACK_HINTS.run); trackUI(); draw(); return;
+    }
     if (trackMode === "add") {
       if (!it) S.track.push({ id: "t" + Date.now().toString(36) + Math.floor(Math.random() * 1e4).toString(36), l: trackLayer, x: r3(q[0]), y: r3(q[1]), s: 0, ts: {} });
     } else if (!it) {
@@ -1069,6 +1126,7 @@
       hint("Set this sheet's scale first — pick it from the list, or Calibrate against a known dimension.", true);
       return;
     }
+    if (runDraft) finishRun();
     tool = t; findA = null; hoverTrack = null; toggleMenu(false); refresh();
     hint(t === "track" ? TRACK_HINTS[trackMode] : (HINTS[t] || ""));
   }
@@ -1375,7 +1433,7 @@
     if (tool === "track") {
       var ht = trackMode === "add" || trackMode === "find" ? null : trackAt(l[0], l[1], true);
       trackCur = l; cur = null;
-      if (ht !== hoverTrack || findA) { hoverTrack = ht; draw(); }
+      if (ht !== hoverTrack || findA || runDraft) { hoverTrack = ht; draw(); }
       return;
     }
     if (tool !== "pan" && !calPts) { cur = snap(l[0], l[1], e.shiftKey, e.altKey); draw(); }
@@ -1399,6 +1457,7 @@
   wrap.addEventListener("pointercancel", up);
   wrap.addEventListener("pointerleave", function () { cur = null; draw(); });
   wrap.addEventListener("dblclick", function (e) {
+    if (tool === "track" && runDraft) { e.preventDefault(); finishRun(); return; }
     if (e.target.closest("#bar, #menu, #log, #calbox, #zoom, #ref")) return;
     if (draft && (draft.type === "path" || draft.type === "area" || draft.type === "count" || draft.type === "cut")) commit();
   });
@@ -1412,8 +1471,9 @@
     var k = e.key.toLowerCase();
     if ((e.ctrlKey || e.metaKey) && k === "z") { undo(); e.preventDefault(); return; }
     if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (k === "escape" && runDraft) { runDraft = null; trackUI(); draw(); return; }
     if (k === "escape") { if (draft && draft.type === "count") commit(); else { draft = null; calPts = null; box_hide(); } toggleMenu(false); setTool("pan"); }
-    else if (k === "enter") { if (draft) commit(); }
+    else if (k === "enter") { if (runDraft) finishRun(); else if (draft) commit(); }
     else if (k === "backspace" || k === "delete") { if (draft) { undo(); e.preventDefault(); } }
     else if (k === "v") setTool("pan"); else if (k === "l") setTool("len"); else if (k === "p") setTool("path");
     else if (k === "a") setTool("area"); else if (k === "c") setTool("count"); else if (k === "k") setTool("cal"); else if (k === "x") setTool("cut"); else if (k === "s") setSplit(!splitOn); else if (k === "n") setTool("pin");
@@ -1423,9 +1483,14 @@
     else if (k === "-") zoomAt(vw() / 2, vh() / 2, 0.8);
   });
 
-  $("tlayer").onchange = function () { trackLayer = this.value; findA = null; trackUI(); draw(); };
+  $("tlayer").onchange = function () { trackLayer = this.value; findA = null; runDraft = null; trackUI(); hint(TRACK_HINTS[trackMode]); draw(); };
+  $("trunfin").onclick = function () { finishRun(); wrap.focus({ preventScroll: true }); };
   Array.prototype.forEach.call(document.querySelectorAll("#trackbar button[data-tm]"), function (b) {
-    b.onclick = function () { trackMode = b.getAttribute("data-tm"); findA = null; hoverTrack = null; trackUI(); hint(TRACK_HINTS[trackMode]); draw(); wrap.focus({ preventScroll: true }); };
+    b.onclick = function () {
+      if (runDraft) finishRun();
+      trackMode = b.getAttribute("data-tm"); findA = null; hoverTrack = null; trackUI();
+      hint(trackMode === "add" && isRun(layerOf(trackLayer)) ? TRACK_HINTS.run : TRACK_HINTS[trackMode]); draw(); wrap.focus({ preventScroll: true });
+    };
   });
   Array.prototype.forEach.call(document.querySelectorAll("button[data-tool]"), function (b) {
     b.onclick = function () { setTool(b.getAttribute("data-tool")); wrap.focus({ preventScroll: true }); };
@@ -1504,7 +1569,7 @@
       var st = args.state || {};
       S = { scale: st.scale || null, items: Array.isArray(st.items) ? st.items : [],
             track: Array.isArray(st.track) ? st.track : [] };
-      findA = null; hoverTrack = null;
+      findA = null; hoverTrack = null; runDraft = null;
       draft = null; calPts = null; cur = null; hot = null; tool = "pan"; scalesBusy = false; ops = []; hoverLink = null; hoverPin = null;
       wrap.classList.remove("link");
       box_hide(); toggleMenu(false); hint("");
@@ -1526,6 +1591,15 @@
       if (args.focus && args.focus.id !== lastFocusId && natW) { lastFocusId = args.focus.id; land(args.focus); }
     }
     if (args.ref) openRef(args.ref); else if (refOpen) closeRef(false);
+    if (stateRev !== null && args.state_rev !== stateRev && args.sheet_key === sheetKey) {
+      // e.g. an inspection passed and its markers were moved on. What is on
+      // screen is now out of date; and it must not be saved back over it.
+      clearTimeout(saveTimer); pending = null; runDraft = null; hoverTrack = null;
+      var ns = args.state || {};
+      S = { scale: ns.scale || null, items: Array.isArray(ns.items) ? ns.items : [], track: Array.isArray(ns.track) ? ns.track : [] };
+      refresh();
+    }
+    stateRev = args.state_rev;
     takeFound(args.found);
     if (tool === "track") trackUI();
     draw();
