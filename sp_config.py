@@ -96,7 +96,7 @@ COL_INSPECT = "inspections"   # inspections: requested, scheduled, passed or fai
 # new (a layer for fire alarm devices, say), add an entry: nothing else in
 # the app needs to change. Colours are the same for every layer on purpose --
 # yellow is always "in but not finished", green is always "done".
-_YELLOW, _BLUE, _GREEN = "#FAB005", "#1C7ED6", "#2F9E44"
+_YELLOW, _ORANGE, _BLUE, _GREEN = "#FAB005", "#F76707", "#1C7ED6", "#2F9E44"
 TRACK_LAYERS = [
     # "inspection" names the inspection that settles the stage called
     # "Inspected": when it passes, the roughed-in markers can be moved on together.
@@ -117,7 +117,16 @@ TRACK_LAYERS = [
     {"id": "duct", "name": "Ductwork", "unit": "ft", "shape": "circle", "kind": "run",
      "stages": [{"name": "Installed", "color": _YELLOW}, {"name": "Sealed and insulated", "color": _BLUE},
                 {"name": "Tested", "color": _GREEN}]},
+    # Walls are runs too. "find": "fill" means they can be found from the
+    # drawing: on a partition plan, new walls are drawn as a filled band, so
+    # one click on a wall finds every band filled the same way.
+    {"id": "wall", "name": "Walls (new partitions)", "unit": "ft", "shape": "circle", "kind": "run",
+     "find": "fill",
+     "stages": [{"name": "Framed", "color": _YELLOW},
+                {"name": "Roughed in, ready for inspection", "color": _ORANGE},
+                {"name": "Closed in", "color": _BLUE}, {"name": "Finished", "color": _GREEN}]},
 ]
+WALL_DPI = 100               # resolution filled walls are searched at
 MATCH_DPI = 130              # resolution look-alike symbols are searched at (100 confused a
                              # one-bar symbol with a two-bar one; 130 told them apart)
 

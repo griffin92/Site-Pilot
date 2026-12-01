@@ -362,19 +362,31 @@
     }
     if (!layerOf(trackLayer)) trackLayer = layers().length ? layers()[0].id : null;
     sel.value = trackLayer;
-    var run = isRun(layerOf(trackLayer));
-    if (run && trackMode === "find") trackMode = "add";
-    document.querySelector('#trackbar button[data-tm="find"]').style.display = run ? "none" : "";
-    document.querySelector('#trackbar button[data-tm="add"]').textContent = run ? "Draw a run" : "Add";
+    var run = isRun(layerOf(trackLayer)), fill = findsByFill(layerOf(trackLayer)), fb = document.querySelector('#trackbar button[data-tm="find"]');
+    if (run && !fill && trackMode === "find") trackMode = "add";
+    fb.style.display = (run && !fill) ? "none" : "";
+    fb.textContent = fill ? "Find walls" : "Find look-alikes";
+    fb.title = fill ? "Click inside ONE new wall; every wall filled the same way gets a run along it"
+                    : "Click two opposite corners around ONE symbol; every look-alike on the sheet gets a marker";
+    document.querySelector('#trackbar button[data-tm="add"]').textContent = run ? (fill ? "Draw a wall" : "Draw a run") : "Add";
     $("trunfin").style.display = (runDraft && runDraft.length >= 2) ? "" : "none";
     Array.prototype.forEach.call(document.querySelectorAll("#trackbar button[data-tm]"), function (b) { b.classList.toggle("on", b.getAttribute("data-tm") === trackMode); });
     trackLegend();
+  }
+  // What the current layer can be found by: "fill" = walls, drawn as a filled band
+  function findsByFill(L) { return !!L && L.find === "fill"; }
+  function trackHint() {
+    var L = layerOf(trackLayer);
+    if (trackMode === "find" && findsByFill(L)) return TRACK_HINTS.walls;
+    if (trackMode === "add" && isRun(L)) return TRACK_HINTS.run;
+    return TRACK_HINTS[trackMode];
   }
   var TRACK_HINTS = {
     mark: "Click a marker to move it to its next stage. Drag to pan.",
     back: "Click a marker to move it back one stage.",
     add: "Click the sheet wherever one is. It starts as not started.",
     run: "Click along the run, bend by bend. Double-click, Enter or Finish run to end it.",
+    walls: "Click inside the fill of ONE new wall. Every wall drawn the same way gets a run along it.",
     find: "Click one corner of a symbol, then the opposite corner. Every look-alike on the sheet gets a marker.",
     del: "Click a marker to remove it."
   };
@@ -428,6 +440,11 @@
     var q = toPaper(sx, sy), L = layerOf(trackLayer);
     if (!L || q[0] < 0 || q[1] < 0 || q[0] > A.page_w_in || q[1] > A.page_h_in) return;
     var r3 = function (v) { return Math.round(v * 1000) / 1000; };
+    if (trackMode === "find" && findsByFill(L)) {
+      if (!S.scale) { toggleMenu(true); hint("Set this sheet's scale first, so the walls have a length.", true); return; }
+      hint("Looking for walls drawn like that one…");
+      tell("track_walls", { point: [r3(q[0]), r3(q[1])], layer: trackLayer }); return;
+    }
     if (trackMode === "find") {
       if (!findA) { findA = q; hint("Now click the opposite corner of that one symbol."); draw(); return; }
       var bx = Math.min(findA[0], q[0]), by = Math.min(findA[1], q[1]), bw = Math.abs(q[0] - findA[0]), bh = Math.abs(q[1] - findA[1]);
@@ -461,12 +478,21 @@
     if (!f || f.id === lastFoundId || f.sheet_key !== sheetKey) return;
     lastFoundId = f.id;
     var added = 0;
+    // walls: each is a run along the wall's centre. One already drawn (either way round) is not added twice.
+    var same = function (a, b) { return dist(a[0], b[0]) < 0.15 && dist(a[a.length - 1], b[b.length - 1]) < 0.15; };
+    (f.runs || []).forEach(function (pts) {
+      if (!S.scale) return;
+      var rev = pts.slice().reverse();
+      var dup = (S.track || []).some(function (o) { return o.l === f.layer && o.pts && (same(o.pts, pts) || same(o.pts, rev)); });
+      if (!dup) S.track.push({ id: "t" + Date.now().toString(36) + (added++).toString(36), l: f.layer, pts: pts, k: S.scale.k, s: 0, ts: {} });
+    });
     (f.points || []).forEach(function (pt) {
       var dup = (S.track || []).some(function (o) { return o.l === f.layer && Math.hypot(o.x - pt[0], o.y - pt[1]) < 0.12; });
       if (!dup) { S.track.push({ id: "t" + Date.now().toString(36) + (added++).toString(36), l: f.layer, x: pt[0], y: pt[1], s: 0, ts: {} }); }
     });
     if (added) save(true);
-    hint(f.note || (added ? "Added " + added + " marker" + (added === 1 ? "" : "s") + ". Remove any that are wrong." : "No new look-alikes found."), true);
+    var what = f.runs ? "wall" : "marker";
+    hint(f.note || (added ? "Added " + added + " " + what + (added === 1 ? "" : "s") + ". Remove any that are wrong." : "Nothing new found."), true);
     trackLegend(); draw();
   }
   var tool = "pan";
@@ -1053,7 +1079,7 @@
     var h = $("hint"); clearTimeout(hintTimer);
     if (!text) { h.style.display = "none"; return; }
     h.textContent = text; h.className = flash ? "flash" : ""; h.style.display = "block";
-    if (flash) hintTimer = setTimeout(function () { hint(tool === "track" ? TRACK_HINTS[trackMode] : (HINTS[tool] || "")); }, 2600);
+    if (flash) hintTimer = setTimeout(function () { hint(tool === "track" ? trackHint() : (HINTS[tool] || "")); }, 2600);
   }
 
   // ---- persistence ----
@@ -1128,7 +1154,7 @@
     }
     if (runDraft) finishRun();
     tool = t; findA = null; hoverTrack = null; toggleMenu(false); refresh();
-    hint(t === "track" ? TRACK_HINTS[trackMode] : (HINTS[t] || ""));
+    hint(t === "track" ? trackHint() : (HINTS[t] || ""));
   }
   function refresh() {
     trackUI();
@@ -1483,13 +1509,13 @@
     else if (k === "-") zoomAt(vw() / 2, vh() / 2, 0.8);
   });
 
-  $("tlayer").onchange = function () { trackLayer = this.value; findA = null; runDraft = null; trackUI(); hint(TRACK_HINTS[trackMode]); draw(); };
+  $("tlayer").onchange = function () { trackLayer = this.value; findA = null; runDraft = null; trackUI(); hint(trackHint()); draw(); };
   $("trunfin").onclick = function () { finishRun(); wrap.focus({ preventScroll: true }); };
   Array.prototype.forEach.call(document.querySelectorAll("#trackbar button[data-tm]"), function (b) {
     b.onclick = function () {
       if (runDraft) finishRun();
       trackMode = b.getAttribute("data-tm"); findA = null; hoverTrack = null; trackUI();
-      hint(trackMode === "add" && isRun(layerOf(trackLayer)) ? TRACK_HINTS.run : TRACK_HINTS[trackMode]); draw(); wrap.focus({ preventScroll: true });
+      hint(trackHint()); draw(); wrap.focus({ preventScroll: true });
     };
   });
   Array.prototype.forEach.call(document.querySelectorAll("button[data-tool]"), function (b) {

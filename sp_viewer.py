@@ -737,6 +737,19 @@ def render(proj, file_bytes, page_num, sheet_label, drawing_index=None, pins=Non
                                          "points": points, "note": note}
         st.rerun()
 
+    if event.get("type") == "track_walls" and event.get("sheet_key") == sheet_key:
+        # The user clicked inside one wall; find every wall filled the same way.
+        try:
+            point = [float(v) for v in event.get("point")][:2]
+            with st.spinner("Looking for walls drawn like that one..."):
+                runs, note = match.find_walls(file_bytes, ev_page, point)
+        except Exception as e:
+            runs, note = [], f"Couldn't search this sheet ({type(e).__name__})."
+        st.session_state._track_found = {"id": event.get("seq"), "sheet_key": sheet_key,
+                                         "layer": str(event.get("layer"))[:12],
+                                         "runs": runs, "note": note}
+        st.rerun()
+
     if event.get("type") == "detect_scale" and event.get("sheet_key") == sheet_key:
         with st.spinner("Reading the scales printed on this sheet..."):
             scales, err = analysis.find_scales(file_bytes, ev_page, sheet_label)

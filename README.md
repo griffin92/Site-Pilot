@@ -52,7 +52,7 @@ The entry point calls into flat `sp_*` modules.
 | `sp_brief.py` | Today: the morning brief, counted from the project's own records (no AI) |
 | `sp_progress.py` | Progress: adds up what has been marked off on the sheets, by layer, sheet and day |
 | `sp_inspect.py` | Inspections: requested, scheduled, passed, failed; readiness read from the progress markers |
-| `sp_match.py` | Finds every look-alike of one boxed symbol on a sheet (numpy picture matching, no AI) |
+| `sp_match.py` | Finds every look-alike of one boxed symbol, and every wall filled like one clicked wall (numpy, no AI) |
 | `sp_revision.py` | Revision compare: pairs two issues of the set, finds every difference in text and linework, AI describes them on request |
 | `sp_estimator.py`, `sp_photos.py`, `sp_rfi_panel.py` | Their respective screens |
 | `sp_compat.py` | Streamlit version shim (`width="stretch"` vs `use_container_width`) |
@@ -221,6 +221,22 @@ gets the day's lines as a draft the user reads and saves.
 along the duct like a multi-point length, it keeps the scale it was drawn at
 and counts in feet wherever a point marker counts as one
 (`sp_progress.amount`). A run can't be drawn until the sheet has a scale.
+
+**New walls are found by their fill.** On a partition plan a new wall is a
+filled band (grey or black) and an existing wall is two lines with nothing
+between them, so the fill is what tells them apart. One click inside a wall
+gives its shade and thickness; `sp_match.find_walls` returns every straight
+band of that shade, about that thick, as a run along its centre. Four things
+were needed to make that hold up: small breaks along a row are closed first
+(a dimension line or a teeing wall's outline crossing the fill would
+otherwise split one wall into pieces), but only up to about a wall-and-a-half
+so a door opening still splits it; a band must be at least 85% actually
+filled, or lettering in the same grey gets closed up into something
+wall-shaped; too thick is a filled area and too thin is a line; and for a
+BLACK fill no breaks are closed at all, since the mask is then every dark
+line on the sheet. Horizontal and vertical walls only -- angled, hatched or
+unfilled walls are drawn by hand. Checked against the user's own partition
+plan screenshot: the four new walls, nothing else.
 
 **An inspection is tied to the markers that wait on it, and never moves them
 by itself.** A layer names the inspection that settles its "Inspected" stage
