@@ -22,6 +22,7 @@ import sp_notes as notes
 import sp_progress as progress
 import sp_punch as punch
 import sp_rfi_panel as rfi_panel
+import sp_submittals as submittals
 
 RFI_STALE_DAYS = 7          # an open RFI out this long is worth a phone call
 SHOW = 5                    # lines per section before "and N more"
@@ -105,6 +106,14 @@ def gather(proj, today=None):
                 "count": len(i_act) + len(i_watch), "lines": i_act + i_watch,
                 "clear": f"{i_open} still to do, none today or in the next three days."
                          if i_open else "No inspections on the list."})
+
+    # ---- submittals and long lead ---------------------------------------------
+    s_act, s_watch, s_open = submittals.brief(pid, today)
+    out.append({"title": "Submittals and long lead", "tab": "Submittals",
+                "tone": "act" if s_act else "watch" if s_watch else "info",
+                "count": len(s_act) + len(s_watch), "lines": s_act + s_watch,
+                "clear": f"{s_open} open, nothing late or due to order this week."
+                         if s_open else "No submittal or long-lead list yet."})
 
     # ---- punch ---------------------------------------------------------------
     items = punch._items(pid)

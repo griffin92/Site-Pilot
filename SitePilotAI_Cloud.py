@@ -45,7 +45,7 @@ st.set_page_config(page_title="Site Pilot", layout="wide",
 _MODULES = ["sp_config", "sp_compat", "sp_firebase", "sp_ai", "sp_projects", "sp_analysis",
             "sp_viewer", "sp_ai_panel", "sp_estimator", "sp_daily", "sp_photos", "sp_punch",
             "sp_rfi_panel", "sp_notes", "sp_blocking", "sp_brief", "sp_revision",
-            "sp_progress", "sp_inspect"]
+            "sp_progress", "sp_inspect", "sp_markup", "sp_submittals"]
 _IMPORT_LOCK = sys.__dict__.setdefault("_sitepilot_import_lock", threading.RLock())
 
 
@@ -101,6 +101,7 @@ estimator, daily, photos = _m["sp_estimator"], _m["sp_daily"], _m["sp_photos"]
 punch, rfi_panel, notes = _m["sp_punch"], _m["sp_rfi_panel"], _m["sp_notes"]
 blocking, brief, revision = _m["sp_blocking"], _m["sp_brief"], _m["sp_revision"]
 progress, inspect_ = _m["sp_progress"], _m["sp_inspect"]
+markup, submittals = _m["sp_markup"], _m["sp_submittals"]
 
 st.markdown(THEME_CSS, unsafe_allow_html=True)
 
@@ -535,7 +536,7 @@ drawing_index = _ensure_index(proj, file_bytes, total_pages)
 with st.sidebar:
     _section("The AI panel", ai_panel.render, proj, file_bytes, drawing_index)
 
-TABS = ["Today", "Plan Room", "Progress", "Inspections", "Revisions", "Daily Report", "Notes",
+TABS = ["Today", "Plan Room", "Progress", "Inspections", "Submittals", "Revisions", "Daily Report", "Notes",
         "Punch List", "Blocking", "Photos", "RFIs", "Estimator"]
 
 
@@ -559,7 +560,7 @@ def _main_tabs():
         return st.tabs(TABS)
 
 
-(tab_today, tab_plans, tab_prog, tab_insp, tab_rev, tab_daily, tab_notes, tab_punch,
+(tab_today, tab_plans, tab_prog, tab_insp, tab_subm, tab_rev, tab_daily, tab_notes, tab_punch,
  tab_block, tab_photos, tab_rfi, tab_est) = _main_tabs()
 
 
@@ -581,6 +582,7 @@ def _plan_room():
                       track={"gate": inspect_.cover_gate(proj["id"]),
                              "photo_ids": progress.photo_ids(proj["id"], proj.get("pdf_sig", ""), active)})
         progress.photo_panel(proj, active)
+        markup.panel(proj, file_bytes, active, drawing_index.get(str(active), f"Page {active}"))
         viewer.measurement_log(proj, drawing_index, active)
         with st.expander("Sheet thumbnails", expanded=False):
             viewer.thumbnail_rail(file_bytes, drawing_index, active)
@@ -597,6 +599,9 @@ with tab_prog:
 
 with tab_insp:
     _section("Inspections", inspect_.render, proj)
+
+with tab_subm:
+    _section("Submittals", submittals.render, proj)
 
 with tab_rev:
     _section("Revision compare", lambda: revision.render(

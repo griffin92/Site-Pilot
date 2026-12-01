@@ -96,7 +96,26 @@ def wall_area(item):
 def _clean_state(state):
     """Never trust what comes back from the browser with the data model."""
     state = state if isinstance(state, dict) else {}
-    out = {"scale": None, "items": [], "track": []}
+    out = {"scale": None, "items": [], "track": [], "mk": []}
+    # Markups: a cloud or an arrow is two points, a note is one. No scale, no
+    # quantity -- they are never part of a takeoff.
+    for m in (state.get("mk") or [])[:300]:
+        try:
+            kind = m.get("t")
+            if kind not in ("cloud", "arrow", "text"):
+                continue
+            pts = [[round(float(q[0]), 3), round(float(q[1]), 3)] for q in m["pts"][:2]]
+            text = " ".join(str(m.get("text") or "").split())[:90]
+            if len(pts) < (1 if kind == "text" else 2) or (kind == "text" and not text):
+                continue
+            clean = {"id": str(m.get("id", ""))[:24], "t": kind, "pts": pts, "d": str(m.get("d") or "")[:10]}
+            if text:
+                clean["text"] = text
+            if str(m.get("by") or "").strip():
+                clean["by"] = str(m["by"])[:40]
+            out["mk"].append(clean)
+        except (TypeError, ValueError, KeyError, AttributeError, IndexError):
+            continue
     # Tracked progress: a point, a layer, a stage, and the date each stage was
     # reached. A stage beyond the layer's last, or a date for a stage not yet
     # reached, is dropped rather than believed.
@@ -797,6 +816,11 @@ def render(proj, file_bytes, page_num, sheet_label, drawing_index=None, pins=Non
         st.session_state._track_found = {"id": event.get("seq"), "sheet_key": sheet_key,
                                          "layer": str(event.get("layer"))[:12],
                                          "points": points, "note": note}
+        st.rerun()
+
+    if event.get("type") == "mk_export" and event.get("sheet_key") == sheet_key:
+        # "Export PDF" in the markup palette; the panel under the viewer builds it.
+        st.session_state._mk_export = {"page": ev_page}
         st.rerun()
 
     if event.get("type") == "track_photo" and event.get("sheet_key") == sheet_key:

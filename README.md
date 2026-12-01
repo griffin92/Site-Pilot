@@ -406,6 +406,20 @@ Anything that needs the page under the drawing (the photo panel) leaves full
 screen first. The toolbar carries its own sheet list while full, fed the same
 filtered list the page's picker shows (`_sheet_nav`).
 
+**Markups are not measurements.** Clouds, arrows and notes live in their own
+list on a sheet's state (`mk`), never in `items`, so nothing drawn to make a
+point can turn up in a takeoff total. Their sizes (scallops, lettering, line
+weight) are in paper inches, and `sp_markup.py` draws them with the same
+numbers onto the sheet at print resolution, so the exported PDF is the screen.
+The PDF is only built when Export is pressed, and kept until the markups
+change.
+
+**The submittal log says where each line stands; it doesn't make you work it
+out.** `sp_submittals.standing()` turns the dates on a line into one plain
+sentence and a tone, and the table, the counts and the Today page all read
+that one function. Order-by is always needed-on-site less lead time; the seed
+list's lead times are typical and say so.
+
 **Contrast: never set a text colour on a background the stylesheet doesn't
 control.** The app follows the viewer's dark/light setting; anything on a
 Streamlit surface uses `var(--text-color)`.

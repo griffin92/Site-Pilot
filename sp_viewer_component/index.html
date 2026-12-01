@@ -101,6 +101,14 @@
   #trackbar select { background: var(--navy); color: var(--ink); border: 1px solid rgba(255,255,255,.24); border-radius: 4px; padding: 5px 6px; font: inherit; }
   #trackbar button { background: rgba(255,255,255,.06); color: var(--ink); border: 1px solid rgba(255,255,255,.24); border-radius: 4px; padding: 5px 9px; font: inherit; cursor: pointer; }
   #trackbar button.on { background: var(--accent, #E8590C); border-color: var(--accent, #E8590C); color: #fff; }
+  #mkbar { position: absolute; top: 10px; left: 10px; z-index: 5; display: none; flex-wrap: wrap; gap: 5px; align-items: center;
+           max-width: calc(100% - 20px); background: var(--navy2); border: 1px solid var(--line); border-radius: 6px; padding: 6px 7px;
+           box-shadow: 0 4px 14px rgba(0,0,0,.35); font: 500 11px ui-sans-serif, system-ui, sans-serif; color: var(--ink); }
+  #mkbar button { background: rgba(255,255,255,.06); color: var(--ink); border: 1px solid rgba(255,255,255,.24); border-radius: 4px; padding: 5px 9px; font: inherit; cursor: pointer; }
+  #mkbar button.on { background: #D0021B; border-color: #D0021B; color: #fff; }
+  #mkbar .gap { width: 1px; height: 18px; background: var(--line); margin: 0 3px; }
+  #mkcount { opacity: .8; margin-left: 4px; }
+  @media (pointer: coarse) { #mkbar button { padding: 9px 12px; } }
   #tlegend { display: flex; gap: 8px; flex-wrap: wrap; margin-left: 4px; opacity: .92; }
   /* A question asked inside the viewer (never a browser dialog: those freeze the page) */
   #ask { position: absolute; inset: 0; z-index: 9; display: none; align-items: center; justify-content: center; background: rgba(10,16,26,.55); }
@@ -188,6 +196,7 @@
     <button class="t" data-tool="count" title="Count: click each item (C)"><svg viewBox="0 0 16 16" fill="currentColor"><circle cx="4" cy="4" r="2"/><circle cx="12" cy="5" r="2"/><circle cx="7" cy="12" r="2"/></svg><span class="lbl">Count</span></button>
     <button class="t" data-tool="cut" title="Cutout: draw a shape inside an area to subtract it (X)"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 2h12v12H2z"/><path d="M6 6h4v4H6z" stroke-dasharray="2 1.5"/></svg><span class="lbl lbl2">Cutout</span></button>
     <button class="t" data-tool="track" title="Track progress: mark items on the sheet as roughed in, inspected, finished (T)"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="6"/><path d="M5 8.2l2.1 2.1L11.2 6"/></svg><span class="lbl">Track</span></button>
+    <button class="t" data-tool="mk" title="Mark up: clouds, arrows and notes on the sheet, saved with it and exported as a PDF (M)"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M4.5 12.5a2.5 2.5 0 0 1-.6-4.9 3 3 0 0 1 4.3-3.2 3 3 0 0 1 4.6 2.3 2.6 2.6 0 0 1-.6 5.1z"/></svg><span class="lbl">Markup</span></button>
     <button class="t" data-tool="pin" title="Punch item: click the spot on the drawing (N)"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M8 14.5s4.5-4.3 4.5-8A4.5 4.5 0 0 0 3.5 6.5c0 3.7 4.5 8 4.5 8z"/><circle cx="8" cy="6.3" r="1.6"/></svg><span class="lbl">Punch</span></button>
     <div class="sep"></div>
     <button class="t" id="scalebtn" title="Drawing scale for this sheet"></button>
@@ -242,6 +251,15 @@
     <button id="troom" style="display:none" title="Add one area for every room outlined on this sheet">Add every room</button>
     <button id="twho" title="The name recorded on what you mark, on this device">Marking as…</button>
     <span id="tlegend"></span>
+  </div>
+  <div id="mkbar">
+    <button data-mk="cloud" title="Click two opposite corners; a revision cloud goes around them">Cloud</button>
+    <button data-mk="arrow" title="Click where it starts, then what it points at">Arrow</button>
+    <button data-mk="text" title="Click where the note goes">Note</button>
+    <button data-mk="del" title="Click a markup to remove it">Remove</button>
+    <span class="gap"></span>
+    <button id="mkexport" title="This sheet with its markups on it, as a PDF to send">Export PDF</button>
+    <span id="mkcount"></span>
   </div>
   <div id="ask"><div id="askbox"><h4 id="askt"></h4><div id="askm"></div><ul id="askl"></ul><input id="aski" maxlength="60"><div class="row"><button id="askn">Cancel</button><button id="asky" class="go">OK</button></div></div></div>
   <div id="hint"></div>
@@ -337,7 +355,7 @@
   var sheetKey = null;
   var natW = 0, natH = 0, ppi = 150;          // image pixels per PAPER inch
   var V = { s: 1, x: 0, y: 0 };               // view: screen = img px * s + (x, y)
-  var S = { scale: null, items: [], track: [] };   // persisted markup for this sheet
+  var S = { scale: null, items: [], track: [], mk: [] };   // persisted markup for this sheet
   // ---- progress tracking ----
   // A tracked item is a point on the sheet with a stage: {id, l: layer, x, y
   // (paper inches), s: stage number (0 = not started), ts: {stage: date}}.
@@ -392,7 +410,7 @@
     $("askt").textContent = o.title || ""; $("askm").textContent = o.text || "";
     var ul = $("askl"); ul.textContent = ""; (o.lines || []).forEach(function (t) { var li = document.createElement("li"); li.textContent = t; ul.appendChild(li); });
     ul.style.display = (o.lines && o.lines.length) ? "" : "none";
-    var inp = $("aski"); inp.style.display = o.input ? "" : "none"; inp.value = o.value || ""; inp.placeholder = o.placeholder || "";
+    var inp = $("aski"); inp.style.display = o.input ? "" : "none"; inp.maxLength = o.max || 60; inp.value = o.value || ""; inp.placeholder = o.placeholder || "";
     $("asky").textContent = o.ok || "OK"; $("askn").textContent = o.cancel || "Cancel";
     askCb = cb; $("ask").style.display = "flex"; if (o.input) setTimeout(function () { inp.focus(); inp.select(); }, 30);
   }
@@ -1027,7 +1045,7 @@
                         : "Full screen. Esc or Exit takes you back.", true);
     wrap.focus({ preventScroll: true });
   }
-  function busy() { return !!(draft || runDraft || calPts || findA || askCb || menuOpen); }     // something half done
+  function busy() { return !!(draft || runDraft || calPts || findA || mkA || askCb || menuOpen); }     // something half done
   // Esc in the browser's full screen never reaches this page: the browser takes
   // it. So if a line or an outline is half drawn, Esc drops only the browser's
   // layer and the drawing stays filled -- the next Esc cancels the line, as
@@ -1078,6 +1096,115 @@
   $("fprev").onclick = function () { navStep(-1); }; $("fnext").onclick = function () { navStep(1); };
   $("fsel").onchange = function () { navTo(+this.value); wrap.focus({ preventScroll: true }); };
   ["pointerdown", "keydown", "wheel"].forEach(function (ev) { $("fsel").addEventListener(ev, function (e) { e.stopPropagation(); }); });
+
+  // ---- markups: clouds, arrows and notes ----
+  // Kept apart from measurements (S.items): a markup has no scale and no
+  // quantity, and must never turn up in a takeoff total. Points are paper
+  // inches like everything else, and so are the sizes of the scallops and the
+  // lettering, so the exported PDF looks like the screen.
+  var MK_RED = "#D0021B", mkMode = "cloud", mkA = null, pendingMk = null, hoverMk = null, mkBoxes = {};
+  var MK_HINTS = { cloud: "Click one corner of what you're clouding, then the opposite corner.",
+                   arrow: "Click where the arrow starts, then what it points at.",
+                   text: "Click where the note goes.", del: "Click a markup to remove it." };
+  function mkUI() {
+    var on = tool === "mk"; $("mkbar").style.display = on ? "flex" : "none";
+    if (!on) return;
+    $("mkbar").style.top = ($("bar").offsetHeight + 8) + "px";
+    Array.prototype.forEach.call(document.querySelectorAll("#mkbar button[data-mk]"), function (b) { b.classList.toggle("on", b.getAttribute("data-mk") === mkMode); });
+    var n = (S.mk || []).length; $("mkcount").textContent = n ? n + " on this sheet" : "";
+  }
+  function cloudPath(a, b) {
+    var x0 = Math.min(a[0], b[0]), x1 = Math.max(a[0], b[0]), y0 = Math.min(a[1], b[1]), y1 = Math.max(a[1], b[1]);
+    var w = Math.max(1, x1 - x0), h = Math.max(1, y1 - y0), r0 = Math.max(1.5, Math.min(0.13 * ppi * V.s, Math.min(w, h) / 4));
+    var nx = Math.max(2, Math.round(w / (2 * r0))), ny = Math.max(2, Math.round(h / (2 * r0))), rx = w / nx / 2, ry = h / ny / 2, i, PI = Math.PI;
+    ctx.beginPath();
+    for (i = 0; i < nx; i++) ctx.arc(x0 + rx * (2 * i + 1), y0, rx, PI, 2 * PI);
+    for (i = 0; i < ny; i++) ctx.arc(x1, y0 + ry * (2 * i + 1), ry, 1.5 * PI, 0.5 * PI);
+    for (i = 0; i < nx; i++) ctx.arc(x1 - rx * (2 * i + 1), y1, rx, 0, PI);
+    for (i = 0; i < ny; i++) ctx.arc(x0, y1 - ry * (2 * i + 1), ry, 0.5 * PI, 1.5 * PI);
+    ctx.closePath();
+  }
+  function mkNote(text, x, y) {              // top-left at x, y; -> its box
+    var px = Math.max(9, 0.15 * ppi * V.s), pad = px * 0.3;
+    ctx.font = "700 " + px + "px ui-sans-serif, system-ui, Arial, sans-serif";
+    var w = ctx.measureText(text).width;
+    ctx.fillStyle = "rgba(255,255,255,.93)"; ctx.fillRect(x - pad, y - pad, w + 2 * pad, px + 2 * pad);
+    ctx.fillStyle = MK_RED; ctx.textAlign = "left"; ctx.textBaseline = "top"; ctx.fillText(text, x, y);
+    return [x - pad, y - pad, w + 2 * pad, px + 2 * pad];
+  }
+  function mkDraw(m, on) {
+    var a = toScreen(m.pts[0]), b = m.pts[1] ? toScreen(m.pts[1]) : null, lw = Math.max(1.6, 0.022 * ppi * V.s) * (on ? 1.6 : 1), box = null;
+    var px = Math.max(9, 0.15 * ppi * V.s);
+    ctx.lineJoin = "round"; ctx.lineCap = "round";
+    if (m.t === "cloud" && b) {
+      cloudPath(a, b); ctx.lineWidth = lw + 2; ctx.strokeStyle = "rgba(255,255,255,.8)"; ctx.stroke();
+      ctx.lineWidth = lw; ctx.strokeStyle = MK_RED; ctx.stroke();
+      var x0 = Math.min(a[0], b[0]), y0 = Math.min(a[1], b[1]);
+      if (m.text) mkNote(m.text, x0, y0 - px * 1.9);
+      box = [x0, y0, Math.abs(b[0] - a[0]), Math.abs(b[1] - a[1])];
+    } else if (m.t === "arrow" && b) {
+      var ang = Math.atan2(b[1] - a[1], b[0] - a[0]), hl = Math.max(9, 0.16 * ppi * V.s);
+      ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]);
+      ctx.lineWidth = lw + 2; ctx.strokeStyle = "rgba(255,255,255,.8)"; ctx.stroke();
+      ctx.lineWidth = lw; ctx.strokeStyle = MK_RED; ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(b[0], b[1]);
+      ctx.lineTo(b[0] - hl * Math.cos(ang - 0.42), b[1] - hl * Math.sin(ang - 0.42));
+      ctx.lineTo(b[0] - hl * Math.cos(ang + 0.42), b[1] - hl * Math.sin(ang + 0.42));
+      ctx.closePath(); ctx.fillStyle = MK_RED; ctx.fill();
+      if (m.text) mkNote(m.text, a[0] + (b[0] < a[0] ? px * 0.4 : -px * 0.4 - (ctx.font = "700 " + px + "px ui-sans-serif, system-ui, Arial, sans-serif", ctx.measureText(m.text).width)), a[1] - px / 2);
+    } else if (m.t === "text") {
+      box = mkNote(m.text || "", a[0], a[1]);
+    }
+    if (m.id) mkBoxes[m.id] = box;
+  }
+  function drawMk() {
+    mkBoxes = {};
+    (S.mk || []).forEach(function (m) { mkDraw(m, m === hoverMk); });
+    if (pendingMk) mkDraw(pendingMk, true);
+    else if (tool === "mk" && mkA && cur) mkDraw({ t: mkMode, pts: [mkA, cur] }, false);
+  }
+  function mkAt(sx, sy) {
+    var L = S.mk || [];
+    for (var i = L.length - 1; i >= 0; i--) {
+      var m = L[i], bx = mkBoxes[m.id];
+      if (m.t === "arrow") { var a = toScreen(m.pts[0]), b = toScreen(m.pts[1]); if (segDist([sx, sy], a, b) < 9) return m; }
+      else if (bx && sx >= bx[0] - 6 && sx <= bx[0] + bx[2] + 6 && sy >= bx[1] - 6 && sy <= bx[1] + bx[3] + 6) return m;
+    }
+    return null;
+  }
+  function mkAsk(m, need) {
+    pendingMk = m; draw();
+    ask({ title: m.t === "text" ? "Note" : m.t === "cloud" ? "Cloud" : "Arrow",
+          text: need ? "What should it say?" : "Add a few words to it, or leave it blank.",
+          input: true, max: 90, placeholder: "Verify with architect before framing", ok: "Add", cancel: "Cancel" }, function (v) {
+      pendingMk = null;
+      if (v === null || (need && !v)) { draw(); return; }
+      m.id = newId(); m.d = todayISO(); if (v && v !== true) m.text = v; if (who) m.by = who;
+      (S.mk = S.mk || []).push(m); ops.push("mk"); save(); mkUI(); draw();
+    });
+  }
+  function mkClick(sx, sy) {
+    var p = toPaper(sx, sy), r3 = function (q) { return [Math.round(q[0] * 1000) / 1000, Math.round(q[1] * 1000) / 1000]; };
+    if (mkMode === "del") {
+      var h = mkAt(sx, sy);
+      if (!h) { hint("No markup there.", true); return; }
+      S.mk = S.mk.filter(function (o) { return o !== h; }); hoverMk = null; save(); mkUI(); draw(); return;
+    }
+    if (p[0] < 0 || p[1] < 0 || p[0] > A.page_w_in || p[1] > A.page_h_in) return;
+    if (mkMode === "text") { mkAsk({ t: "text", pts: [r3(p)] }, true); return; }
+    if (!mkA) { mkA = p; draw(); return; }
+    var a = mkA; mkA = null;
+    if (dist(a, p) * ppi * V.s < 8) { draw(); return; }           // a double-click, not a shape
+    mkAsk({ t: mkMode, pts: [r3(a), r3(p)] }, false);
+  }
+  Array.prototype.forEach.call(document.querySelectorAll("#mkbar button[data-mk]"), function (b) {
+    b.onclick = function () { mkMode = b.getAttribute("data-mk"); mkA = null; hoverMk = null; mkUI(); draw(); hint(MK_HINTS[mkMode]); };
+  });
+  $("mkexport").onclick = function () {
+    if (!(S.mk || []).length) { hint("Nothing is marked up on this sheet yet.", true); return; }
+    if (full) setFull(false, "Left full screen: the download is just under the drawing.");
+    tell("mk_export", {});
+  };
 
   // ---- drawing the overlay ----
   function tag(text, x, y, color) {
@@ -1263,6 +1390,7 @@
       }
     }
     drawTrack();
+    drawMk();
     if (A && A.pins) {
       A.pins.forEach(function (pn) {
         var t = toScreen([pn.x, pn.y]), on = pn === hoverPin, r = on ? 13 : 11, cy = t[1] - 20;
@@ -1439,7 +1567,7 @@
     var h = $("hint"); clearTimeout(hintTimer);
     if (!text) { h.style.display = "none"; return; }
     h.textContent = text; h.className = flash ? "flash" : ""; h.style.display = "block";
-    if (flash) hintTimer = setTimeout(function () { hint(tool === "track" ? trackHint() : (HINTS[tool] || "")); }, 2600);
+    if (flash) hintTimer = setTimeout(function () { hint(tool === "track" ? trackHint() : tool === "mk" ? MK_HINTS[mkMode] : (HINTS[tool] || "")); }, 2600);
   }
 
   // ---- persistence ----
@@ -1491,6 +1619,8 @@
   function undo() {
     if (calPts) { calPts = null; $("calbox").style.display = "none"; }
     else if (draft && draft.pts.length) { draft.pts.pop(); if (!draft.pts.length) draft = null; }
+    else if (mkA) mkA = null;
+    else if (ops.length && ops[ops.length - 1] === "mk") { ops.pop(); if (S.mk && S.mk.length) { S.mk.pop(); save(); } }
     else if (S.items.length) {
       var op = ops.pop(), host = null;
       if (op && op !== "item") host = S.items.filter(function (o) { return o.id === op; })[0];
@@ -1513,11 +1643,12 @@
       return;
     }
     if (runDraft) finishRun();
+    mkA = null; hoverMk = null;
     tool = t; findA = null; hoverTrack = null; toggleMenu(false); refresh();
-    hint(t === "track" ? trackHint() : (HINTS[t] || ""));
+    hint(t === "track" ? trackHint() : t === "mk" ? MK_HINTS[mkMode] : (HINTS[t] || ""));
   }
   function refresh() {
-    trackUI();
+    trackUI(); mkUI();
     Array.prototype.forEach.call(document.querySelectorAll("button[data-tool]"), function (b) {
       b.classList.toggle("on", b.getAttribute("data-tool") === tool);
     });
@@ -1531,7 +1662,7 @@
     } else { sb.textContent = "Set scale  ▾"; sb.classList.add("warn"); }
     $("logbtn").textContent = "Log (" + S.items.length + ")";
     $("logbtn").classList.toggle("on", logOpen);
-    $("undo").disabled = !(S.items.length || draft || calPts);
+    $("undo").disabled = !(S.items.length || draft || calPts || mkA || (ops.length && ops[ops.length - 1] === "mk"));
     renderLog(); draw();
   }
   function toggleLog(open) {
@@ -1759,6 +1890,7 @@
   }
   function click(sx, sy, shift, alt) {
     if (tool === "track") { trackClick(sx, sy); return; }
+    if (tool === "mk") { mkClick(sx, sy); return; }
     if (tool === "pin") {
       var q = toPaper(sx, sy);
       if (q[0] < 0 || q[1] < 0 || q[0] > A.page_w_in || q[1] > A.page_h_in) return;
@@ -1793,7 +1925,7 @@
     refresh();
   }
   wrap.addEventListener("pointerdown", function (e) {
-    if (e.target.closest("#bar, #menu, #log, #calbox, #zoom, #ref, #trackbar, #ask")) return;
+    if (e.target.closest("#bar, #menu, #log, #calbox, #zoom, #ref, #trackbar, #mkbar, #ask")) return;
     wrap.focus({ preventScroll: true });
     if (menuOpen) toggleMenu(false);
     try { wrap.setPointerCapture(e.pointerId); } catch (err) {}
@@ -1820,6 +1952,12 @@
       var ht = trackMode === "add" || trackMode === "find" ? null : trackAt(l[0], l[1], true);
       trackCur = l; cur = null;
       if (ht !== hoverTrack || findA || runDraft) { hoverTrack = ht; draw(); }
+      return;
+    }
+    if (tool === "mk") {
+      cur = toPaper(l[0], l[1]);
+      var hm = mkMode === "del" ? mkAt(l[0], l[1]) : null;
+      hoverMk = hm; draw();
       return;
     }
     if (tool !== "pan" && !calPts) { cur = snap(l[0], l[1], e.shiftKey, e.altKey); draw(); }
@@ -1858,6 +1996,7 @@
     if ((e.ctrlKey || e.metaKey) && k === "z") { undo(); e.preventDefault(); return; }
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (k === "escape" && runDraft) { runDraft = null; trackUI(); draw(); return; }
+    if (k === "escape" && mkA) { mkA = null; draw(); return; }
     if (k === "escape" && full && !busy()) { setFull(false); return; }
     if (k === "f" && e.shiftKey) { setFull(!full); return; }
     if (k === "pagedown") { navStep(1); e.preventDefault(); return; }
@@ -1867,7 +2006,7 @@
     else if (k === "backspace" || k === "delete") { if (draft) { undo(); e.preventDefault(); } }
     else if (k === "v") setTool("pan"); else if (k === "l") setTool("len"); else if (k === "p") setTool("path");
     else if (k === "a") setTool("area"); else if (k === "c") setTool("count"); else if (k === "k") setTool("cal"); else if (k === "x") setTool("cut"); else if (k === "s") setSplit(!splitOn); else if (k === "n") setTool("pin");
-    else if (k === "t") setTool("track");
+    else if (k === "t") setTool("track"); else if (k === "m") setTool("mk");
     else if (k === "f") fit();
     else if (k === "+" || k === "=") zoomAt(vw() / 2, vh() / 2, 1.25);
     else if (k === "-") zoomAt(vw() / 2, vh() / 2, 0.8);
@@ -1996,7 +2135,8 @@
       sheetKey = args.sheet_key;
       var st = args.state || {};
       S = { scale: st.scale || null, items: Array.isArray(st.items) ? st.items : [],
-            track: Array.isArray(st.track) ? st.track : [] };
+            track: Array.isArray(st.track) ? st.track : [], mk: Array.isArray(st.mk) ? st.mk : [] };
+      mkA = null; pendingMk = null; hoverMk = null;
       findA = null; hoverTrack = null; runDraft = null;
       draft = null; calPts = null; cur = null; hot = null; tool = "pan"; scalesBusy = false; ops = []; hoverLink = null; hoverPin = null;
       wrap.classList.remove("link");
@@ -2024,7 +2164,7 @@
       // screen is now out of date; and it must not be saved back over it.
       clearTimeout(saveTimer); pending = null; runDraft = null; hoverTrack = null;
       var ns = args.state || {};
-      S = { scale: ns.scale || null, items: Array.isArray(ns.items) ? ns.items : [], track: Array.isArray(ns.track) ? ns.track : [] };
+      S = { scale: ns.scale || null, items: Array.isArray(ns.items) ? ns.items : [], track: Array.isArray(ns.track) ? ns.track : [], mk: Array.isArray(ns.mk) ? ns.mk : [] };
       refresh();
     }
     stateRev = args.state_rev;
