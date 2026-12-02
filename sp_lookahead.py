@@ -36,6 +36,7 @@ import streamlit as st
 from fpdf.enums import XPos, YPos
 
 import sp_blocking as blocking
+import sp_changes as changes
 import sp_compat as compat
 import sp_firebase as firebase
 import sp_inspect as inspect_
@@ -175,6 +176,8 @@ def build(proj, today=None, weeks=3):
             insp.setdefault(base, []).append(i)
     open_notes = [n for n in notes.open_notes(pid) if _d(n.get("due"))]
     block = [i for i in blocking._items(pid) if i.get("status") in ("Needed", "Installed", "Checked")]
+    unsigned = [c for c in changes.open_changes(pid) if not c.get("proceed")]
+    notice_days = int(float(proj.get("change_notice_days") or 0))
     used = set()
 
     def when_here(i):
@@ -319,6 +322,16 @@ def build(proj, today=None, weeks=3):
             add({"key": f"rfi:{r.get('number')}", "tab": "RFIs", "who": (r.get("recipient") or {}).get("company", ""),
                  "tone": "act" if late or soon or (due and due >= t["start"]) else "watch", "text": text,
                  "why": "same word: " + ", ".join(sorted(words)) if words else "same trade, and overdue"})
+
+        # ---- a change that covers this work and isn't approved
+        for c in unsigned:
+            words = stems(c.get("title")) & mine
+            if words:
+                said, _ = changes.standing(c, today, notice_days)
+                price = f", {changes.money(c.get('price'))}" if float(c.get("price") or 0) else ""
+                add({"key": f"chg:{c.get('n')}", "tab": "Changes", "tone": "act" if soon else "watch",
+                     "text": f"Change {c.get('n')} ({str(c.get('title', ''))[:50]}{price}) is not approved. {said}",
+                     "why": "same word: " + ", ".join(sorted(words))})
 
         # ---- notes with a date
         for n in open_notes:

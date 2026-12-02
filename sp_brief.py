@@ -19,6 +19,7 @@ import sp_closeout as closeout
 import sp_compat as compat
 import sp_daily as daily
 import sp_directory as directory
+import sp_changes as changes
 import sp_inspect as inspect_
 import sp_lookahead as lookahead
 import sp_notes as notes
@@ -118,6 +119,22 @@ def gather(proj, today=None):
                 "count": len(s_act) + len(s_watch), "lines": s_act + s_watch,
                 "clear": f"{s_open} open, nothing late or due to order this week."
                          if s_open else "No submittal or long-lead list yet."})
+
+    # ---- changes and T&M (only once something has been logged) -------------------
+    try:
+        chg = changes.brief(proj, today)
+    except Exception:
+        chg = None
+    if chg:
+        roll = chg["roll"]
+        money_line = []
+        if roll["going_n"]:
+            money_line.append(f"{changes.money(roll['going'])} of work is going ahead on changes nobody has approved")
+        out.append({"title": "Changes", "tab": "Changes",
+                    "tone": "act" if chg["act"] or roll["going_n"] else "watch" if chg["watch"] else "info",
+                    "count": len(chg["act"]) + len(chg["watch"]), "lines": money_line + chg["act"] + chg["watch"],
+                    "clear": (f"{changes.money(roll['approved'])} approved, {changes.money(roll['sent'])} with the "
+                              f"owner, {changes.money(roll['desk'])} not yet sent. Nothing needs you today.")})
 
     # ---- closeout (only once there is a list: it is noise in month one) ---------
     c_act, c_watch, c_out, c_all = closeout.brief(pid, today)

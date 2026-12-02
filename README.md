@@ -38,6 +38,7 @@ The entry point calls into flat `sp_*` modules.
 | `sp_prompts.py` | Every system prompt, in one place |
 | `sp_analysis.py` | Sheet indexer, two-pass clash audit, watch list, takeoff, scale reader |
 | `sp_qa.py` | Ask-the-drawings, with smart sheet routing |
+| `sp_changes.py` | The change log in dollars and days, the notice clock, T&M tickets, the change order request and ticket PDFs |
 | `sp_carry.py` | A re-issued set: records the set that leaves, matches old sheets to new by number, moves the work across |
 | `sp_find.py` | Word search across the whole set, from the PDF's own text |
 | `sp_lookahead.py` | The look-ahead: each activity coming up, cross-checked against submittals, RFIs, inspections, blocking and progress |
@@ -478,6 +479,21 @@ One `pdftotext` pass per session gives a string of words per sheet; a search
 is a substring count over those. Opening a result boxes every hit on that
 sheet with the same word positions the sheet links use. A scanned set is
 reported as unsearchable, not as "no results".
+
+**The money on the Changes page is added up in Python, from one line per
+change** (`sp_changes.py`). A change is logged the day it is spotted, before
+it has a price, because the date it was FOUND is what a contract's notice
+deadline counts from; with the notice days entered once per project, every
+open change with no notice date shows its deadline and goes on Today as it
+nears. The roll-up keeps four numbers apart that are easy to blur: approved
+(in the contract), with the owner (asked for, not answered), not yet sent
+(still on the contractor's desk), and proceeding unsigned (work under way on
+a change nobody has approved -- the one that gets people hurt). A step
+implies its date and a date implies its step: marking Submitted stamps the
+sent date, typing a first price moves Potential to Priced. A dropped change
+is marked Void, not deleted, so the log shows it was looked at. A T&M ticket
+records hours and materials only; its signature line says it confirms
+quantities, not price or who pays. Nothing here calls the AI.
 
 **The look-ahead is worked out, not kept** (`sp_lookahead.py`). Each time it
 is opened, every activity in the next few weeks is set against the other

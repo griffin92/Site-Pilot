@@ -47,7 +47,7 @@ _MODULES = ["sp_config", "sp_compat", "sp_firebase", "sp_ai", "sp_projects", "sp
             "sp_rfi_panel", "sp_notes", "sp_blocking", "sp_brief", "sp_revision",
             "sp_progress", "sp_inspect", "sp_markup", "sp_submittals", "sp_closeout", "sp_directory",
             "sp_license", "sp_tutorial", "sp_schedule", "sp_schedule_import", "sp_schedule_panel",
-            "sp_find", "sp_carry", "sp_lookahead"]
+            "sp_find", "sp_carry", "sp_lookahead", "sp_changes"]
 _IMPORT_LOCK = sys.__dict__.setdefault("_sitepilot_import_lock", threading.RLock())
 
 
@@ -108,6 +108,7 @@ directory = _m["sp_directory"]
 license_, tutorial = _m["sp_license"], _m["sp_tutorial"]
 schedule_panel = _m["sp_schedule_panel"]
 carry = _m["sp_carry"]
+changes = _m["sp_changes"]
 
 st.markdown(THEME_CSS, unsafe_allow_html=True)
 
@@ -719,7 +720,7 @@ with st.sidebar:
     _section("The AI panel", ai_panel.render, proj, file_bytes, drawing_index)
 
 TABS = ["Today", "Plan Room", "Schedule", "Progress", "Inspections", "Submittals", "Revisions", "Daily Report", "Notes",
-        "Punch List", "Blocking", "Photos", "RFIs", "Closeout", "Directory", "Estimator"]
+        "Punch List", "Blocking", "Photos", "RFIs", "Changes", "Closeout", "Directory", "Estimator"]
 
 
 def _main_tabs():
@@ -751,7 +752,7 @@ if _tour_go:
 _section("The work from the previous set", carry.offer, proj, file_bytes, drawing_index)
 
 (tab_today, tab_plans, tab_sched, tab_prog, tab_insp, tab_subm, tab_rev, tab_daily, tab_notes, tab_punch,
- tab_block, tab_photos, tab_rfi, tab_close, tab_dir, tab_est) = _main_tabs()
+ tab_block, tab_photos, tab_rfi, tab_chg, tab_close, tab_dir, tab_est) = _main_tabs()
 
 
 def _showing(name):
@@ -796,6 +797,9 @@ with tab_insp:
 
 with tab_subm:
     _section("Submittals", submittals.render, proj)
+
+with tab_chg:
+    _section("Changes", changes.render, proj)
 
 with tab_close:
     _section("Closeout", closeout.render, proj)
