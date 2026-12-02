@@ -1,4 +1,4 @@
-"""Timeline generation and Gantt template fill.
+"""Timeline generation and the schedule workbook.
 
 DATE MATH LIVES IN PYTHON, NOT THE PROMPT. Language models are unreliable at
 business-day arithmetic -- they'll cheerfully put a task start on a Saturday
@@ -9,22 +9,20 @@ import io
 import math
 import os
 import re
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
-import openpyxl
 
 import sp_ai as ai
 import sp_prompts as prompts
-from sp_config import (GANTT_TEMPLATE_PATH, GANTT_TASK_START_ROW,
-                    GANTT_MAX_TASK_ROWS, DEEP_SCAN_BATCH, HOLIDAY_YEARS)
+from sp_config import DEEP_SCAN_BATCH, HOLIDAY_YEARS
 
 
 # ----------------------------------------------------------------- holidays
 # ONE source of truth, used both by the Python date math below and by the
-# Holidays sheet written into the workbook. They have to agree: Python writes
-# each task's Start, and the template's WORKDAY() computes End from it against
-# the `holidays` named range. If the two lists differ, the dates on screen and
-# the dates in the file quietly diverge.
+# Holidays sheet written into the workbook. They have to agree: Python works
+# out each task's dates, and the workbook's own WORKDAY() formulas work them
+# out again against the Holidays sheet. If the two lists differ, the dates on
+# screen and the dates in the file quietly diverge.
 
 def _nth_weekday(year, month, weekday, n):
     """n-th `weekday` of a month; n=-1 means the last one."""
@@ -132,7 +130,7 @@ def _is_workday(d, hols):
 
 
 def add_business_days(start, work_days, hols=frozenset()):
-    """Mirrors the template's WORKDAY(start, work_days-1, holidays)."""
+    """Mirrors the workbook's WORKDAY(start, work_days-1, holidays)."""
     if work_days <= 1:
         return start
     d, remaining = start, work_days - 1
@@ -463,67 +461,172 @@ def window_tasks(plan, today, days=14):
             "total": len(rows)}
 
 
-def _write_holidays(wb, first_year, years=HOLIDAY_YEARS, calendar=CAL_STANDARD):
-    """Rewrite the workbook's Holidays sheet for the project's own years.
+def _serial(d):
+    """A date as the number a spreadsheet stores for it."""
+    return (d - date(1899, 12, 30)).days
 
-    The shipped template listed 2012-2022 -- every date in the past, so
-    WORKDAY() excluded nothing and the exported schedule treated Christmas
-    and July 4th as ordinary work days. The `holidays` named range is an
-    OFFSET that runs from A11 down to the last populated cell, so old rows
-    below the new ones would still be picked up; they are cleared.
+
+TIMELINE_MAX_DAYS = 420          # past this the chart is drawn a week to a column
+
+
+def fill_gantt(project_start, tasks, calendar=CAL_STANDARD, project="", company=""):
+    """The schedule as a workbook, built from nothing: a task table whose
+    dates are live formulas, and a bar chart drawn by conditional formatting.
+
+    This replaces a third-party template the program used to fill in. That
+    template's own terms allow private use only -- it may not be distributed
+    or built into something sold -- so a copy of Site Pilot licensed to
+    another contractor cannot ship it. Nothing here is taken from it.
+
+    Start and Finish are formulas (WORKDAY over the Holidays sheet, and each
+    task's Start hangs off the Finish of the tasks it follows), so changing a
+    duration or the project start in the sheet moves everything after it.
+    Every formula is also written with the value Python worked out, so the
+    dates show in viewers that don't calculate, like a phone's mail preview.
+
+    Returns (xlsx_bytes, truncated, rows_written); truncated is always False
+    now -- there is no template to run out of rows.
     """
-    ws = wb["Holidays"]
-    for row in range(11, max(ws.max_row, 11) + 1):
-        ws.cell(row=row, column=1).value = None
-        ws.cell(row=row, column=2).value = None
-
-    for i, (d, name) in enumerate(holiday_calendar(first_year, years, calendar)):
-        cell = ws.cell(row=11 + i, column=1)
-        cell.value = d
-        cell.number_format = "mm/dd/yyyy"
-        ws.cell(row=11 + i, column=2).value = name
-
-
-def fill_gantt(project_start, tasks, calendar=CAL_STANDARD):
-    """Writes only the plain input cells of the Vertex42 template; every
-    locked formula (End, Cal Days, Days Done/Left) is left untouched so the
-    workbook behaves exactly as the original does.
-
-    Returns (xlsx_bytes, truncated_flag, rows_written) -- the caller needs
-    the count so it can say how many tasks were left out, and so the duration
-    summary describes the file rather than the full task list.
-    """
-    # Resolve beside this file, not the working directory
-    template = GANTT_TEMPLATE_PATH if os.path.isabs(GANTT_TEMPLATE_PATH) else \
-        os.path.join(os.path.dirname(os.path.abspath(__file__)), GANTT_TEMPLATE_PATH)
-    wb = openpyxl.load_workbook(template)
-    ws = wb["GanttChart"]
+    import xlsxwriter
 
     hols = holiday_set(project_start.year, calendar=calendar)
-    _write_holidays(wb, project_start.year, calendar=calendar)
-
     project_start = next_business_day(project_start, hols)
-    ws["G6"] = project_start
-
-    scheduled = schedule_tasks(project_start, [dict(t) for t in tasks], hols, calendar)
-    truncated = len(scheduled) > GANTT_MAX_TASK_ROWS
-    scheduled = scheduled[:GANTT_MAX_TASK_ROWS]
-
-    for i in range(GANTT_MAX_TASK_ROWS):
-        row = GANTT_TASK_START_ROW + i
-        if i < len(scheduled):
-            t = scheduled[i]
-            ws.cell(row=row, column=1).value = t["wbs"]
-            ws.cell(row=row, column=2).value = t["task"]
-            ws.cell(row=row, column=4).value = ",".join(str(p) for p in t.get("predecessors", [])) or None
-            ws.cell(row=row, column=7).value = t["start"]
-            ws.cell(row=row, column=9).value = max(1, int(t.get("work_days", 1)))
-            ws.cell(row=row, column=10).value = 0
-        else:
-            # openpyxl treats .cell(value=None) as a no-op, so clear via .value
-            for col in (1, 2, 4, 7, 9, 10):
-                ws.cell(row=row, column=col).value = None
+    rows = schedule_tasks(project_start, [dict(t) for t in tasks], hols, calendar)
+    hol_rows = holiday_calendar(project_start.year, HOLIDAY_YEARS, calendar)
+    hol_ref = f"Holidays!$A$2:$A${len(hol_rows) + 1}"
 
     buf = io.BytesIO()
-    wb.save(buf)
-    return buf.getvalue(), truncated, len(scheduled)
+    wb = xlsxwriter.Workbook(buf, {"in_memory": True})
+    wb.set_properties({"title": f"{project} schedule".strip(), "company": company or "",
+                       "comments": "Prepared with Site Pilot"})
+    ws, hs, how = wb.add_worksheet("Schedule"), wb.add_worksheet("Holidays"), wb.add_worksheet("How to use")
+
+    NAVY, ORANGE, INK = "#0E1B2E", "#E8590C", "#1F2937"
+    f = lambda **kw: wb.add_format({"font_name": "Calibri", "font_size": 10, "valign": "vcenter", **kw})
+    title = f(bold=True, font_size=16, font_color=NAVY)
+    sub = f(font_size=10, font_color="#4B5563")
+    label = f(bold=True, align="right", font_color="#4B5563")
+    head = f(bold=True, font_color="#FFFFFF", bg_color=NAVY, border=1, border_color=NAVY, align="center", text_wrap=True)
+    head_l = f(bold=True, font_color="#FFFFFF", bg_color=NAVY, border=1, border_color=NAVY)
+    cell = f(border=1, border_color="#D1D5DB", font_color=INK)
+    cell_c = f(border=1, border_color="#D1D5DB", font_color=INK, align="center")
+    dt = f(border=1, border_color="#D1D5DB", font_color=INK, align="center", num_format="mm/dd/yy")
+    yours = f(border=1, border_color="#D1D5DB", font_color=INK, align="center", bg_color="#FFF7D6")
+    yours_d = f(border=1, border_color="#D1D5DB", font_color=INK, align="center", bg_color="#FFF7D6", num_format="mm/dd/yyyy")
+    yours_p = f(border=1, border_color="#D1D5DB", font_color=INK, align="center", bg_color="#FFF7D6", num_format="0%")
+    big_d = f(bold=True, font_color=NAVY, align="center", num_format="mm/dd/yyyy")
+    wk = f(bold=True, font_size=8, font_color=NAVY, num_format="mmm d")
+    dy = f(font_size=7, font_color="#6B7280", align="center", num_format="d", bottom=1, bottom_color="#9CA3AF")
+    grid = f(left=4, left_color="#E5E7EB")
+
+    # ---- holidays
+    hs.write_row(0, 0, ["Date", "Holiday"], head_l)
+    for i, (d, name) in enumerate(hol_rows):
+        hs.write_datetime(i + 1, 0, datetime(d.year, d.month, d.day), f(num_format="mm/dd/yyyy", align="left"))
+        hs.write(i + 1, 1, name, f())
+    hs.set_column(0, 0, 13)
+    hs.set_column(1, 1, 34)
+
+    # ---- title block
+    C_WBS, C_TASK, C_AFTER, C_START, C_FIN, C_DAYS, C_CAL, C_PCT, C_GAP, C_T0 = range(10)
+    R_HEAD, R0 = 5, 6                              # header row and first task row (0-based)
+    last = R0 + max(1, len(rows)) - 1
+    ws.merge_range(0, 0, 0, C_PCT, project or "Project schedule", title)
+    ws.merge_range(1, 0, 1, C_PCT, " | ".join(x for x in (company, "Construction schedule",
+                                                           CALENDAR_LABELS.get(calendar, "")) if x), sub)
+    ws.write(2, C_TASK, "Project start", label)
+    ws.write_datetime(2, C_START, datetime(project_start.year, project_start.month, project_start.day), yours_d)
+    ws.write(3, C_TASK, "Projected finish", label)
+    finish = max((t["end"] for t in rows), default=project_start)
+    ws.write_formula(3, C_START, f"=MAX($E${R0 + 1}:$E${last + 1})", big_d, _serial(finish))
+    ws.write(2, C_DAYS, "Yellow cells are yours to change.", sub)
+    ws.set_row(0, 24)
+
+    # ---- task table
+    for c, text in ((C_WBS, "#"), (C_AFTER, "After"), (C_START, "Start"), (C_FIN, "Finish"),
+                    (C_DAYS, "Work days"), (C_CAL, "Cal. days"), (C_PCT, "Done")):
+        ws.write(R_HEAD, c, text, head)
+    ws.write(R_HEAD, C_TASK, "Task", head_l)
+    ws.set_row(R_HEAD, 26)
+    row_of = {t["wbs"]: R0 + i for i, t in enumerate(rows)}
+    for i, t in enumerate(rows):
+        r, x = R0 + i, R0 + i + 1                  # 0-based row, and the row number a formula uses
+        # Only links the schedule actually honoured (a loop's closing link is not one of them)
+        preds = [p for p in (t.get("predecessors") or [])
+                 if p in row_of and p != t["wbs"] and next(q for q in rows if q["wbs"] == p)["end"] < t["start"]]
+        ws.write(r, C_WBS, t["wbs"], cell_c)
+        ws.write(r, C_TASK, t["task"], cell)
+        ws.write(r, C_AFTER, ", ".join(str(p) for p in t.get("predecessors") or []), cell_c)
+        if preds:
+            ends = ",".join(f"E{row_of[p] + 1}" for p in preds)
+            ws.write_formula(r, C_START, f"=WORKDAY(MAX({ends}),1,{hol_ref})", dt, _serial(t["start"]))
+        else:
+            ws.write_formula(r, C_START, f"=WORKDAY($D$3-1,1,{hol_ref})", dt, _serial(t["start"]))
+        ws.write_formula(r, C_FIN, f"=WORKDAY(D{x},F{x}-1,{hol_ref})", dt, _serial(t["end"]))
+        ws.write_number(r, C_DAYS, max(1, int(t.get("work_days", 1))), yours)
+        ws.write_formula(r, C_CAL, f"=E{x}-D{x}+1", cell_c, (t["end"] - t["start"]).days + 1)
+        ws.write_number(r, C_PCT, 0, yours_p)
+
+    # ---- the chart: a date across the top, bars by conditional formatting
+    monday = project_start - timedelta(days=project_start.weekday())
+    span = (finish - monday).days + 15
+    step = 1 if span <= TIMELINE_MAX_DAYS else 7
+    weeks = -(-span // 7)                           # whole weeks, rounded up
+    cols = min(weeks * 7 if step == 1 else weeks, 520)
+    col = lambda k: xlsxwriter.utility.xl_col_to_name(C_T0 + k)
+    for k in range(cols):
+        d = monday + timedelta(days=k * step)
+        formula = f"=$D$3-WEEKDAY($D$3,2)+1" if k == 0 else f"={col(k - 1)}{R_HEAD + 1}+{step}"
+        ws.write_formula(R_HEAD, C_T0 + k, formula, wk if step == 7 else dy, _serial(d))
+        if step == 1 and d.weekday() == 0:
+            # as text, so the label can run over the narrow day columns beside it
+            ws.write_formula(R_HEAD - 1, C_T0 + k, f'=TEXT({col(k)}{R_HEAD + 1},"mmm d")', wk, f"{d:%b} {d.day}")
+    ws.set_column(C_T0, C_T0 + cols - 1, 2.3 if step == 1 else 6.5)
+    if step == 1:                                   # a faint line at the start of each week
+        for k in range(0, cols, 7):
+            for r in range(R0, last + 1):
+                ws.write_blank(r, C_T0 + k, None, grid)
+    area = f"{col(0)}{R0 + 1}:{col(cols - 1)}{last + 1}"
+    c0, top, reach = col(0), R_HEAD + 1, (f"+{step - 1}" if step > 1 else "")
+    x0 = R0 + 1
+    ws.conditional_format(area, {"type": "formula", "format": wb.add_format({"bg_color": NAVY}),
+                                 "criteria": f"=AND($H{x0}>0,{c0}${top}{reach}>=$D{x0},"
+                                             f"{c0}${top}<=$D{x0}+ROUND(($E{x0}-$D{x0}+1)*$H{x0},0)-1)"})
+    ws.conditional_format(area, {"type": "formula", "format": wb.add_format({"bg_color": ORANGE}),
+                                 "criteria": f"=AND({c0}${top}{reach}>=$D{x0},{c0}${top}<=$E{x0})"})
+    if step == 1:
+        ws.conditional_format(area, {"type": "formula", "format": wb.add_format({"bg_color": "#EEF0F3"}),
+                                     "criteria": f"=OR(WEEKDAY({c0}${top},2)>5,COUNTIF({hol_ref},{c0}${top})>0)"})
+    ws.conditional_format(f"{col(0)}{top}:{col(cols - 1)}{last + 1}",
+                          {"type": "formula", "format": wb.add_format({"left": 2, "left_color": "#C1121F"}),
+                           "criteria": (f"={c0}${top}=TODAY()" if step == 1
+                                        else f"=AND(TODAY()>={c0}${top},TODAY()<{c0}${top}+7)")})
+
+    ws.set_column(C_WBS, C_WBS, 5)
+    ws.set_column(C_TASK, C_TASK, 44)
+    ws.set_column(C_AFTER, C_AFTER, 8)
+    ws.set_column(C_START, C_FIN, 11)
+    ws.set_column(C_DAYS, C_PCT, 8)
+    ws.set_column(C_GAP, C_GAP, 1.2)
+    ws.freeze_panes(R0, C_T0)
+    ws.set_landscape()
+    ws.fit_to_pages(1, 0)
+    ws.repeat_rows(R_HEAD - 1, R_HEAD)
+    ws.set_margins(left=0.4, right=0.4, top=0.5, bottom=0.6)
+    ws.set_footer(f"&L&8{(company or '').replace('&', '&&')}&C&8Page &P of &N&R&8Prepared with Site Pilot")
+
+    # ---- how to use it
+    how.set_column(0, 0, 110)
+    for i, line in enumerate([
+            "How this schedule works",
+            "",
+            "Yellow cells are the ones to change: the project start, each task's work days, and how much of it is done.",
+            "Start and Finish are worked out. A task that follows others starts the next working day after the last of them finishes.",
+            "Working days skip weekends and the dates on the Holidays sheet. Add a date there and the schedule moves around it.",
+            "The After column shows which tasks each one follows. It is a label: to change what a task follows, change the row numbers inside its Start formula.",
+            "The bars: orange is the task, dark blue is the part marked done, grey is a weekend or holiday, the red line is today.",
+            "To add a task, copy a whole row and insert it, then check its Start formula points at the right rows."]):
+        how.write(i, 0, line, title if i == 0 else f(text_wrap=True))
+
+    wb.close()
+    return buf.getvalue(), False, len(rows)

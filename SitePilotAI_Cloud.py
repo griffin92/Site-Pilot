@@ -45,7 +45,8 @@ st.set_page_config(page_title="Site Pilot", layout="wide",
 _MODULES = ["sp_config", "sp_compat", "sp_firebase", "sp_ai", "sp_projects", "sp_analysis",
             "sp_viewer", "sp_ai_panel", "sp_estimator", "sp_daily", "sp_photos", "sp_punch",
             "sp_rfi_panel", "sp_notes", "sp_blocking", "sp_brief", "sp_revision",
-            "sp_progress", "sp_inspect", "sp_markup", "sp_submittals", "sp_closeout", "sp_directory"]
+            "sp_progress", "sp_inspect", "sp_markup", "sp_submittals", "sp_closeout", "sp_directory",
+            "sp_license", "sp_tutorial"]
 _IMPORT_LOCK = sys.__dict__.setdefault("_sitepilot_import_lock", threading.RLock())
 
 
@@ -103,6 +104,7 @@ blocking, brief, revision = _m["sp_blocking"], _m["sp_brief"], _m["sp_revision"]
 progress, inspect_ = _m["sp_progress"], _m["sp_inspect"]
 markup, submittals, closeout = _m["sp_markup"], _m["sp_submittals"], _m["sp_closeout"]
 directory = _m["sp_directory"]
+license_, tutorial = _m["sp_license"], _m["sp_tutorial"]
 
 st.markdown(THEME_CSS, unsafe_allow_html=True)
 
@@ -149,6 +151,10 @@ def _title_block(proj, sheet_count, live, protected):
     e = lambda v: html.escape(str(v))
     pill = ('<span class="pill pill-live">Cloud</span>' if live
             else '<span class="pill pill-local">Session</span>')
+    lic = license_.pill()
+    if lic:
+        who = license_.info()["licensee"]
+        pill += (f'<span class="pill pill-{lic[1]}" title="Licensed to {e(who)}">{e(lic[0])}</span>')
     if not protected:
         pill += '<span class="pill pill-warn" title="Add APP_PASSWORD to your Streamlit ' \
                 'secrets — anyone with the URL can open this app.">No password</span>'
@@ -547,9 +553,92 @@ def _require_password():
     st.stop()
 
 
+def _require_terms():
+    """On a licensed copy that asks for it, the terms are accepted once, by a
+    named person, before anything else opens. The record is kept with the
+    copy, and changed terms are asked for again."""
+    lic = license_.info()
+    if not lic["terms"]:
+        return
+    text = license_.terms_text(lic)
+    if not text:
+        return
+    version = license_.terms_version(text)
+    rec = license_.acceptance(firebase)
+    if rec and rec.get("version") == version:
+        return
+    st.markdown("""
+        <div style="text-align:center;padding:36px 20px 8px;">
+            <div class="hero-eyebrow">Before you start</div>
+            <h1 class="hero-title">Site Pilot</h1>
+        </div>
+    """, unsafe_allow_html=True)
+    _, mid, _ = st.columns([1, 3.2, 1])
+    with mid:
+        if rec:
+            st.info("The terms have changed since they were last accepted, so they need accepting again.")
+        with st.container(border=True, height=420):
+            st.markdown(text)
+        with st.form("terms"):
+            c1, c2 = st.columns(2)
+            name = c1.text_input("Your full name")
+            title = c2.text_input("Your title", placeholder="Owner, Vice President, Project Manager")
+            ok = st.checkbox(f"I have authority to accept these terms for {lic['licensee'] or 'my company'}, "
+                             f"and I accept them.")
+            if st.form_submit_button("Accept and continue", type="primary"):
+                if not name.strip() or not ok:
+                    st.warning("Enter your name and tick the box to continue.")
+                else:
+                    license_.accept(firebase, name, title, version, lic["licensee"])
+                    st.rerun()
+        st.caption(f"Terms version {version}. Your name and today's date are recorded with this copy.")
+    st.stop()
+
+
+def _license_settings():
+    """In Settings: what this copy is licensed for, in plain words."""
+    lic = license_.info()
+    if lic["state"] == "unset":
+        return
+    st.divider()
+    st.markdown("**License**")
+    until = (f"through {lic['expires']:%B} {lic['expires'].day}, {lic['expires'].year}" if lic["expires"]
+             else "with no end date")
+    st.caption(f"Licensed to {lic['licensee'] or 'this company'}, {until}."
+               + (f" To renew: {lic['contact']}." if lic["contact"] else ""))
+    rec = license_.acceptance(firebase) if lic["terms"] else None
+    if rec:
+        st.caption(f"Terms accepted by {rec.get('name', '')}"
+                   + (f", {rec['title']}" if rec.get("title") else "")
+                   + f" on {str(rec.get('accepted_at', ''))[:10]} (version {rec.get('version', '')}).")
+
+
+def _tutorial_auto_off():
+    """'Don't show this when the program opens', for everyone on this copy."""
+    st.session_state._tour_auto = False
+    if firebase.is_live():
+        firebase.doc_set("license", "tutorial", {"auto": False})
+
+
+def _tutorial_auto():
+    """Offer the tutorial by itself only on a licensed copy (a customer's),
+    and only until someone there says not to."""
+    if license_.info()["state"] == "unset":
+        return False
+    if "_tour_auto" not in st.session_state:
+        rec = firebase.doc_get("license", "tutorial") if firebase.is_live() else None
+        st.session_state._tour_auto = (rec or {}).get("auto", True) is not False
+    return st.session_state._tour_auto
+
+
 # --------------------------------------------------------------------- main
 
 protected = _require_password()
+_require_terms()
+_notice = license_.notice()
+if _notice:
+    getattr(st, _notice[0])(_notice[1])
+tutorial.welcome(auto=_tutorial_auto(), on_no_auto=_tutorial_auto_off)
 proj = st.session_state.get("active_project")
 
 if not proj:
@@ -558,13 +647,18 @@ if not proj:
             "**This app has no password and is publicly reachable.** Anyone with the "
             "URL can read your projects and spend your API quota. Add `APP_PASSWORD` "
             "to your Streamlit secrets to switch on the login.", icon="⚠️")
+    tutorial.panel(False)
     _project_gate()
+    _, _c_tut, _ = st.columns([3, 1, 3])
+    _c_tut.button("Tutorial", key="tour_btn_gate", on_click=tutorial.open_welcome, **compat.stretch())
     st.stop()
 
 file_bytes = st.session_state.get("file_bytes")
 
 # Top bar
-c_tb, c_set, c_sw = st.columns([7.2, 1.15, 1.15], vertical_alignment="center")
+c_tb, c_tut, c_set, c_sw = st.columns([6.5, 1.0, 1.15, 1.15], vertical_alignment="center")
+c_tut.button("Tutorial", key="tour_btn", on_click=tutorial.open_welcome, **compat.stretch(),
+             help="A guided walk through the program, in English or Spanish.")
 with c_tb:
     _title_block(proj, proj.get("sheet_count", 0), firebase.is_live(), protected)
 with c_set:
@@ -588,6 +682,7 @@ with c_set:
                 else:
                     st.warning("The project needs a name.")
         _drawings_settings(proj, bool(file_bytes))
+        _license_settings()
 with c_sw:
     if st.button("Projects", key="switch", help="Close this project and open another",
                  **compat.stretch()):
@@ -597,6 +692,7 @@ with c_sw:
 _show_flashes()
 
 if not file_bytes:
+    tutorial.panel(False)
     _drawing_setup(proj)
     st.stop()
 
@@ -636,6 +732,12 @@ def _main_tabs():
             _flash("info", f"Open the **{want}** tab — it's ready for you there.")
         return st.tabs(TABS)
 
+
+# The tutorial's lesson card sits above the tabs; its "Take me to" button
+# picks the tab the same way "Show on drawing" does.
+_tour_go = tutorial.panel(True, TABS)
+if _tour_go:
+    st.session_state._goto_tab = _tour_go
 
 (tab_today, tab_plans, tab_prog, tab_insp, tab_subm, tab_rev, tab_daily, tab_notes, tab_punch,
  tab_block, tab_photos, tab_rfi, tab_close, tab_dir, tab_est) = _main_tabs()

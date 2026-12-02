@@ -758,11 +758,14 @@ def _plan_view(proj, plan, start, cal):
         st.markdown(plan.get("text", ""))
 
     # Gantt: built once per plan and kept, so the download is one click.
-    key = (plan.get("start"), p_cal, len(plan["tasks"]), hash(plan.get("text", "")))
+    key = (plan.get("start"), p_cal, len(plan["tasks"]), hash(plan.get("text", "")),
+           proj.get("name"), projects.company(proj))
     cache = st.session_state.get("gantt_cache")
     if not cache or cache.get("key") != key:
         try:
-            data, truncated, kept = schedule.fill_gantt(p_start, plan["tasks"], calendar=p_cal)
+            data, truncated, kept = schedule.fill_gantt(p_start, plan["tasks"], calendar=p_cal,
+                                                        project=proj.get("name", ""),
+                                                        company=projects.company(proj))
             cache = {"key": key, "data": data, "truncated": truncated, "kept": kept, "err": None}
         except Exception as e:
             cache = {"key": key, "data": None, "err": str(e)}
@@ -771,8 +774,8 @@ def _plan_view(proj, plan, start, cal):
         st.error(f"Gantt build failed: {cache['err']}")
     else:
         if cache["truncated"]:
-            st.warning(f"The timeline has **{len(plan['tasks'])} tasks** but the Gantt "
-                       f"template holds {cache['kept']} rows; the last "
+            st.warning(f"The timeline has **{len(plan['tasks'])} tasks** but the schedule "
+                       f"workbook holds {cache['kept']} rows; the last "
                        f"{len(plan['tasks']) - cache['kept']} are left out of the file.")
         st.download_button(
             "Download Gantt (.xlsx)", cache["data"],

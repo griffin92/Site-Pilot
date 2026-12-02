@@ -8,6 +8,7 @@ on with no code changes.
 
 Call is_live() if you need to tell the user which mode they're in.
 """
+import functools
 import json
 import streamlit as st
 
@@ -228,3 +229,36 @@ def delete_blob(path):
     except Exception as e:
         _fail(e)
         return False
+
+
+# ------------------------------------------------------------ view-only copies
+# When a copy's license has ended (sp_license), it can still be read, exported
+# and printed, but nothing new is saved. That is enforced here, at the one
+# place every save passes through, rather than by greying out a hundred
+# buttons: a button somebody forgets to grey out would still write.
+
+VIEW_ONLY = "This copy is view only because its license has ended; the change was not saved."
+
+
+def _view_only():
+    try:
+        import sp_license
+        return sp_license.read_only()
+    except Exception:
+        return False
+
+
+def guard(fn, refused=False):
+    """Wrap a function that writes so it refuses on a view-only copy."""
+    @functools.wraps(fn)
+    def inner(*args, **kwargs):
+        if _view_only():
+            _fail(VIEW_ONLY)
+            return refused
+        return fn(*args, **kwargs)
+    inner._guarded = True
+    return inner
+
+
+doc_set, doc_update, doc_delete = guard(doc_set), guard(doc_update), guard(doc_delete)
+upload_bytes, delete_blob = guard(upload_bytes, None), guard(delete_blob)

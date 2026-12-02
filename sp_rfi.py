@@ -155,7 +155,7 @@ def _section(pdf, title, body):
     pdf.multi_cell(188, 5.6, _clean(body) or "-")
 
 
-def build_pdf(rfi, project, recipient, company="SCK Contractors"):
+def build_pdf(rfi, project, recipient, company=""):
     """rfi: dict from draft() plus the user's metadata. Returns PDF bytes."""
     pdf = _RFIDoc(company, rfi.get("number", "---"))
     pdf.add_page()

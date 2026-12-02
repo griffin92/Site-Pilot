@@ -21,6 +21,7 @@ from datetime import datetime
 import streamlit as st
 
 import sp_firebase as firebase
+import sp_license as license_
 from sp_config import COL_PROJECTS, COL_ARTIFACTS
 
 # Session keys that must survive a project switch. Everything else is
@@ -28,7 +29,10 @@ from sp_config import COL_PROJECTS, COL_ARTIFACTS
 # "keys to clear" went stale every time a feature added one, and the last
 # project's results then showed up under the next one.
 KEEP_ON_SWITCH = {"_authed", "_local_projects", "_local_artifacts",
-                  "_session_photos", "_session_rfis", "_local_docs"}
+                  "_session_photos", "_session_rfis", "_local_docs",
+                  # about the person and the copy, not the project: the tutorial
+                  # they are part-way through, and the accepted terms
+                  "_tour", "_tour_offered", "_tour_auto", "_terms_rec"}
 
 
 def close_project():
@@ -120,10 +124,12 @@ def update_project(pid, **fields):
 
 
 def company(proj):
-    """Whose name goes on the PDFs this project issues. Set per project, so
-    a demo project can carry a different name from a live job."""
+    """Whose name goes on what this project issues: the project's own company
+    if it has one, otherwise the company this copy is licensed to, otherwise
+    nothing. No name is ever assumed -- a copy in another contractor's hands
+    must never print the author's employer on their paperwork."""
     return (proj or {}).get("company") or st.session_state.get("rfi_company") \
-        or "SCK Contractors"
+        or license_.company()
 
 
 def delete_project(pid):
@@ -247,6 +253,8 @@ SAVE_NOTES = {
 
 def save_note(status):
     """Warning text for a save status, or None when it landed in the cloud."""
+    if status == "lost" and license_.read_only():
+        return firebase.VIEW_ONLY
     if status == "lost":
         err = firebase.last_error()
         return SAVE_NOTES["lost"] + (f" ({err[:140]})" if err else "")

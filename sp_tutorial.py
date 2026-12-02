@@ -1,0 +1,553 @@
+"""The guided tutorial, in English and Spanish, fitted to who is taking it.
+
+A welcome pop-up asks five things: language, role, where the program will mostly be
+used, what kind of drawings the job has, and what the person wants out of it
+first. From the answers it lays out a set of short lessons:
+the ones that role lives in come first, the ones they named come before
+those, and the rest are still there at the end for anyone curious.
+
+A lesson is a card at the top of the page: why it matters, a few numbered
+steps, and a button that goes to the tab where the steps happen, so the
+person does the thing on their own project rather than reading about it.
+
+The program's buttons are in English, so both languages show button names
+exactly as they appear on screen. There is no AI here and nothing is stored
+about the person: the answers live in the browser session and are gone when
+it ends. Any lesson can be opened from the list, so nothing is lost by that.
+"""
+import streamlit as st
+
+import sp_compat as compat
+
+LANGS = {"en": "English", "es": "Español"}
+
+ROLES = {"contractor": {"en": "Contractor / owner", "es": "Contratista / dueño"},
+         "super": {"en": "Superintendent", "es": "Superintendente"},
+         "pm": {"en": "Project manager", "es": "Gerente de proyecto"},
+         "other": {"en": "A bit of everything", "es": "Un poco de todo"}}
+DEVICES = {"computer": {"en": "Computer", "es": "Computadora"},
+           "tablet": {"en": "Tablet", "es": "Tableta"},
+           "phone": {"en": "Phone", "es": "Teléfono"}}
+SETS = {"full": {"en": "A full drawing set", "es": "Un juego completo de planos"},
+        "partial": {"en": "Renderings or partial plans", "es": "Renders o planos parciales"}}
+GOALS = {"track": {"en": "See progress on the drawings", "es": "Ver el avance sobre los planos"},
+         "subs": {"en": "Keep subs moving: emails, punch list", "es": "Mantener a los subcontratistas al día: correos, lista de pendientes"},
+         "paper": {"en": "Paperwork: RFIs, submittals, daily reports", "es": "Papeleo: RFIs, submittals, reportes diarios"},
+         "check": {"en": "Catch problems in the drawings early", "es": "Detectar problemas en los planos a tiempo"},
+         "money": {"en": "Takeoffs, estimates and the schedule", "es": "Cuantificaciones, presupuestos y el programa de obra"}}
+
+# Words on the tutorial's own controls.
+T = {
+    "pick_lang": {"en": "Language", "es": "Idioma"},
+    "welcome": {"en": "A few quick questions and the tutorial is fitted to how you'll use Site Pilot. It takes about ten minutes, and you can stop and come back from the **Tutorial** button at any time.",
+                "es": "Unas preguntas rápidas y el tutorial se ajusta a cómo vas a usar Site Pilot. Toma unos diez minutos, y puedes detenerte y volver cuando quieras con el botón **Tutorial**."},
+    "english_ui": {"en": "", "es": "Los botones del programa están en inglés. En las lecciones aparecen en **negritas**, tal como se ven en pantalla."},
+    "q_role": {"en": "What is your role?", "es": "¿Cuál es tu puesto?"},
+    "q_device": {"en": "Where will you use it most?", "es": "¿Dónde lo vas a usar más?"},
+    "q_set": {"en": "What does this job have to work from?", "es": "¿Con qué cuenta esta obra para trabajar?"},
+    "q_goals": {"en": "What do you want out of it first? Tap any that apply, or none.",
+                "es": "¿Qué quieres lograr primero? Toca los que apliquen, o ninguno."},
+    "start": {"en": "Start the tutorial", "es": "Comenzar el tutorial"},
+    "later": {"en": "Not now", "es": "Ahora no"},
+    "no_auto": {"en": "Don't show this when the program opens", "es": "No mostrar esto al abrir el programa"},
+    "lesson": {"en": "Lesson", "es": "Lección"},
+    "of": {"en": "of", "es": "de"},
+    "extra": {"en": "extra", "es": "extra"},
+    "why": {"en": "Why", "es": "Para qué"},
+    "tip": {"en": "Tip", "es": "Consejo"},
+    "for_you": {"en": "For you", "es": "Para ti"},
+    "back": {"en": "Back", "es": "Atrás"},
+    "next": {"en": "Done, next", "es": "Listo, siguiente"},
+    "finish": {"en": "Finish", "es": "Terminar"},
+    "go": {"en": "Take me to", "es": "Llévame a"},
+    "close": {"en": "Close tutorial", "es": "Cerrar tutorial"},
+    "jump": {"en": "Go to a lesson", "es": "Ir a una lección"},
+    "need_project": {"en": "This one needs a project with its drawings loaded. Do lesson 1 first.",
+                     "es": "Esta necesita un proyecto con sus planos cargados. Haz primero la lección 1."},
+    "side_panel": {"en": "This one is in the panel on the left side of the screen.",
+                   "es": "Esta está en el panel del lado izquierdo de la pantalla."},
+    "done_title": {"en": "That's the tutorial.", "es": "Ese es el tutorial."},
+    "done_body": {"en": "Every lesson stays available from the **Tutorial** button. The fastest way to learn the rest is to run one real day of your job through it.",
+                  "es": "Todas las lecciones siguen disponibles con el botón **Tutorial**. La forma más rápida de aprender el resto es pasar un día real de tu obra por el programa."},
+    "again": {"en": "Start over with different answers", "es": "Empezar de nuevo con otras respuestas"},
+    "button": {"en": "Tutorial", "es": "Tutorial"},
+}
+
+# tab: the main tab the steps happen on (None = not on a tab). side: it lives
+# in the AI panel at the left. Each text is {"en": ..., "es": ...}.
+LESSONS = {
+    "start": {
+        "tab": None,
+        "title": {"en": "Start a project and load the drawings", "es": "Crea un proyecto y carga los planos"},
+        "why": {"en": "Everything else hangs off a project and its drawing set.",
+                "es": "Todo lo demás depende de un proyecto y de su juego de planos."},
+        "steps": {"en": ["On the opening page, type the job's name under **New Project** and click **Create**.",
+                         "Under **Load Drawings**, upload the set as one PDF (200 MB at most).",
+                         "Click the **Index sheets** button (it shows how many sheets you have). The program reads every title block and names the sheets. It only has to do this once per set.",
+                         "If a sheet comes in without a name, open **Name sheets manually** and type it.",
+                         "To swap in a newer set later, use **Settings**, then **Drawings**."],
+                  "es": ["En la página inicial, escribe el nombre de la obra en **New Project** y haz clic en **Create**.",
+                         "En **Load Drawings**, sube el juego de planos como un solo PDF (máximo 200 MB).",
+                         "Haz clic en el botón **Index sheets** (muestra cuántas hojas tienes). El programa lee cada cuadro de título y nombra las hojas. Solo se hace una vez por juego.",
+                         "Si una hoja queda sin nombre, abre **Name sheets manually** y escríbelo.",
+                         "Para cambiar a un juego más reciente después, usa **Settings** y luego **Drawings**."]},
+        "set": {"partial": {"en": "Renderings have no title blocks, so the pages will come in with plain page names. Everything that doesn't read the drawings still works.",
+                            "es": "Los renders no tienen cuadro de título, así que las páginas quedan con nombres genéricos. Todo lo que no depende de leer los planos sigue funcionando."}},
+    },
+    "planroom": {
+        "tab": "Plan Room",
+        "title": {"en": "Find your way around the Plan Room", "es": "Muévete por el Plan Room"},
+        "why": {"en": "This is where the drawings live. Most of the other tools start from a spot on a sheet.",
+                "es": "Aquí viven los planos. Casi todas las demás herramientas parten de un punto en una hoja."},
+        "steps": {"en": ["Pick a sheet from the list above the drawing, or step through with the arrows. The trade buttons (A, E, P...) narrow the list.",
+                         "Scroll to zoom and drag to move. **Fit** shows the whole sheet again.",
+                         "Blue references on a sheet are links. Click one to jump to that detail, section or sheet.",
+                         "**Split** opens a second pane beside the sheet. Pick any sheet in it, or **Pop out** to put it on another screen.",
+                         "**Full screen** gives the drawing the whole screen. Esc brings you back."],
+                  "es": ["Elige una hoja en la lista arriba del plano, o avanza con las flechas. Los botones por especialidad (A, E, P...) reducen la lista.",
+                         "Usa la rueda del ratón para acercar y arrastra para mover. **Fit** vuelve a mostrar la hoja completa.",
+                         "Las referencias en azul son enlaces. Haz clic en una para ir a ese detalle, corte u hoja.",
+                         "**Split** abre un segundo panel junto a la hoja. Elige cualquier hoja ahí, o usa **Pop out** para pasarla a otra pantalla.",
+                         "**Full screen** le da toda la pantalla al plano. Con Esc regresas."]},
+        "device": {"tablet": {"en": "On a tablet, pinch to zoom and drag with one finger. Full screen is worth using every time.",
+                              "es": "En tableta, pellizca para acercar y arrastra con un dedo. Vale la pena usar Full screen siempre."},
+                   "phone": {"en": "On a phone the toolbar wraps onto a few rows. Turn the phone sideways for drawings.",
+                             "es": "En teléfono la barra de herramientas ocupa varias filas. Gira el teléfono para ver planos."}},
+    },
+    "today": {
+        "tab": "Today",
+        "title": {"en": "Start the day on the Today page", "es": "Empieza el día en la página Today"},
+        "why": {"en": "One page that says what is late or waiting on you, counted from the project's own records.",
+                "es": "Una sola página que dice qué está atrasado o esperando por ti, contado de los registros del propio proyecto."},
+        "steps": {"en": ["Open **Today**. Red means late or waiting on you, orange means coming up.",
+                         "Each box has a button that opens the tab its numbers come from.",
+                         "**As text, for the morning huddle or a message** gives the same list to read out or paste.",
+                         "It fills in as you use the rest: notes with dates, inspections, submittals, punch items, RFIs."],
+                  "es": ["Abre **Today**. Rojo significa atrasado o esperando por ti; naranja, que ya viene.",
+                         "Cada cuadro tiene un botón que abre la pestaña de donde salen sus números.",
+                         "**As text, for the morning huddle or a message** da la misma lista para leerla en la junta o pegarla en un mensaje.",
+                         "Se va llenando conforme usas lo demás: notas con fecha, inspecciones, submittals, pendientes, RFIs."]},
+        "role": {"contractor": {"en": "This is the page to check each morning without opening anything else.",
+                                "es": "Esta es la página para revisar cada mañana sin abrir nada más."}},
+    },
+    "measure": {
+        "tab": "Plan Room",
+        "title": {"en": "Measure on a sheet", "es": "Mide sobre una hoja"},
+        "why": {"en": "Lengths, areas and counts straight off the drawing, kept with the sheet.",
+                "es": "Longitudes, áreas y conteos directo del plano, guardados con la hoja."},
+        "steps": {"en": ["Click **Set scale** and pick the sheet's scale. If it isn't printed, use the calibrate button beside it: click both ends of a dimension on the sheet and type its length.",
+                         "**Length**: click the start, then the end. **Run**: click each bend, then press Enter.",
+                         "**Area**: click each corner, then press Enter. **Count**: click each item, then press Enter.",
+                         "**Log** lists every measurement on the sheet with totals. Click a name to rename it.",
+                         "**Undo** takes back the last one."],
+                  "es": ["Haz clic en **Set scale** y elige la escala de la hoja. Si no está impresa, usa el botón de calibrar que está al lado: haz clic en los dos extremos de una cota de la hoja y escribe su medida.",
+                         "**Length**: clic al inicio y luego al final. **Run**: clic en cada quiebre y luego Enter.",
+                         "**Area**: clic en cada esquina y luego Enter. **Count**: clic en cada elemento y luego Enter.",
+                         "**Log** lista todas las medidas de la hoja con sus totales. Haz clic en un nombre para cambiarlo.",
+                         "**Undo** deshace la última."]},
+        "set": {"partial": {"en": "A rendering is a perspective view with no scale, so lengths and areas on it mean nothing. Counts are fine.",
+                            "es": "Un render es una vista en perspectiva sin escala, así que las longitudes y áreas no significan nada. Los conteos sí sirven."}},
+    },
+    "markup": {
+        "tab": "Plan Room",
+        "title": {"en": "Mark up a sheet and send it", "es": "Anota una hoja y envíala"},
+        "why": {"en": "A cloud and a few words on the actual sheet settles what a paragraph can't.",
+                "es": "Una nube y unas palabras sobre la hoja aclaran lo que un párrafo no puede."},
+        "steps": {"en": ["Click **Markup**. Choose **Cloud**, **Arrow** or **Note** and click on the sheet.",
+                         "**Move** drags a markup, **Edit text** changes its words, **Remove** deletes it.",
+                         "**Export PDF** gives you the sheet at full size with the markups on it, ready to send.",
+                         "**To RFI** starts an RFI from a markup, with the note and the sheet filled in."],
+                  "es": ["Haz clic en **Markup**. Elige **Cloud**, **Arrow** o **Note** y haz clic sobre la hoja.",
+                         "**Move** arrastra una anotación, **Edit text** cambia su texto, **Remove** la borra.",
+                         "**Export PDF** te da la hoja a tamaño real con las anotaciones, lista para enviar.",
+                         "**To RFI** inicia un RFI desde una anotación, con la nota y la hoja ya llenas."]},
+    },
+    "track": {
+        "tab": "Plan Room",
+        "title": {"en": "Track progress on the drawings", "es": "Lleva el avance sobre los planos"},
+        "why": {"en": "Tap things off on the sheet as they get done, and the drawing becomes the record of where the job stands.",
+                "es": "Marca las cosas en la hoja conforme se terminan, y el plano se vuelve el registro de cómo va la obra."},
+        "steps": {"en": ["Click **Track** and pick what you are tracking in the first list: devices, fixtures, walls, finishes and more.",
+                         "**Add** places a marker. **Find look-alikes** marks every matching symbol at once: click two corners around one of them.",
+                         "**Mark done** moves a marker to its next stage each time you click it. The colour shows the stage.",
+                         "For walls and finishes, **Add** draws along the wall or around the area.",
+                         "Open the **Progress** tab for totals by stage, the pace, and **Build the report** for a PDF."],
+                  "es": ["Haz clic en **Track** y elige en la primera lista qué vas a seguir: dispositivos, muebles, muros, acabados y más.",
+                         "**Add** coloca un marcador. **Find look-alikes** marca de una vez todos los símbolos iguales: haz clic en dos esquinas alrededor de uno.",
+                         "**Mark done** pasa un marcador a su siguiente etapa cada vez que le haces clic. El color indica la etapa.",
+                         "En muros y acabados, **Add** dibuja a lo largo del muro o alrededor del área.",
+                         "Abre la pestaña **Progress** para ver totales por etapa, el ritmo, y **Build the report** para un PDF."]},
+        "role": {"contractor": {"en": "You don't have to place the markers yourself. The Progress tab and its report are where you read what the field marked.",
+                                "es": "No tienes que poner los marcadores tú. En la pestaña Progress y su reporte lees lo que marcó el personal de campo."},
+                 "pm": {"en": "The Progress report is the page to send an owner: counts by stage, pace and a projected finish.",
+                        "es": "El reporte de Progress es la página para enviarle al cliente: cantidades por etapa, ritmo y fecha estimada de término."}},
+        "device": {"tablet": {"en": "This is the tool a tablet is best at: walk the floor and tap things off as you see them.",
+                              "es": "Para esto es ideal la tableta: recorre la obra y marca lo que vas viendo."}},
+        "set": {"partial": {"en": "On renderings you can still place markers by hand. Find look-alikes and the footage totals need real plans.",
+                            "es": "En renders puedes colocar marcadores a mano. Find look-alikes y los totales de medidas necesitan planos reales."}},
+    },
+    "punch": {
+        "tab": "Punch List",
+        "title": {"en": "Run the punch list", "es": "Lleva la lista de pendientes (punch list)"},
+        "why": {"en": "Each item is pinned to its spot on a sheet, with who owns it and when it's due.",
+                "es": "Cada pendiente queda fijado en su lugar en la hoja, con quién es responsable y para cuándo."},
+        "steps": {"en": ["In the **Plan Room**, click **Punch** and click the exact spot. Describe the item, who is responsible and the date.",
+                         "Or add one from the **Punch List** tab with **Add item**.",
+                         "An item goes **Open**, then **Ready for review** when the sub says it's done, then **Closed** after you walk it.",
+                         "Add a photo as found and another as corrected.",
+                         "Download the list as a PDF or a CSV."],
+                  "es": ["En **Plan Room**, haz clic en **Punch** y luego en el punto exacto. Describe el pendiente, quién es responsable y la fecha.",
+                         "O agrégalo desde la pestaña **Punch List** con **Add item**.",
+                         "Un pendiente pasa de **Open** a **Ready for review** cuando el subcontratista avisa que terminó, y a **Closed** cuando lo revisas en sitio.",
+                         "Agrega una foto de cómo se encontró y otra de cómo quedó.",
+                         "Descarga la lista en PDF o en CSV."]},
+    },
+    "inspect": {
+        "tab": "Inspections",
+        "title": {"en": "Keep the inspections straight", "es": "Controla las inspecciones"},
+        "why": {"en": "A missed inspection stops the trade behind it. This keeps the list, the dates and the results in one place.",
+                "es": "Una inspección que se pasa detiene a la especialidad que sigue. Aquí están la lista, las fechas y los resultados en un solo lugar."},
+        "steps": {"en": ["Open **Inspections** and click **Add the usual list for a restaurant build-out**, or add your own.",
+                         "Give each one a date and a time window when it's scheduled. Today shows the ones coming.",
+                         "Record the result. A pass offers to move the matching tracked items to Inspected.",
+                         "A failed inspection offers a re-inspection line so it isn't forgotten.",
+                         "When you mark a wall closed in on the drawings, the program checks what is behind it first."],
+                  "es": ["Abre **Inspections** y haz clic en **Add the usual list for a restaurant build-out**, o agrega las tuyas.",
+                         "Ponle fecha y horario a cada una cuando esté programada. Today muestra las que vienen.",
+                         "Registra el resultado. Si pasa, ofrece mover los elementos relacionados a Inspected.",
+                         "Si no pasa, ofrece una línea de reinspección para que no se olvide.",
+                         "Cuando marcas un muro como cerrado en los planos, el programa revisa primero lo que hay detrás."]},
+    },
+    "daily": {
+        "tab": "Daily Report",
+        "title": {"en": "Write the daily report", "es": "Escribe el reporte diario"},
+        "why": {"en": "Five minutes at the end of the day, and it is the record you'll want in a dispute.",
+                "es": "Cinco minutos al final del día, y es el registro que vas a querer si hay una disputa."},
+        "steps": {"en": ["Open **Daily Report** and pick the date.",
+                         "**Get weather** fills in the day's conditions for the jobsite.",
+                         "Type the work done, or use **Talk it instead of typing** and file the recording.",
+                         "**Tidy wording with AI** cleans up your notes without adding anything.",
+                         "**Save report**, then **Download PDF**. Progress you marked on the drawings can be added as lines."],
+                  "es": ["Abre **Daily Report** y elige la fecha.",
+                         "**Get weather** llena las condiciones del día para la obra.",
+                         "Escribe el trabajo realizado, o usa **Talk it instead of typing** y guarda la grabación.",
+                         "**Tidy wording with AI** ordena tus notas sin agregar nada.",
+                         "**Save report** y luego **Download PDF**. El avance que marcaste en los planos se puede agregar como renglones."]},
+        "role": {"pm": {"en": "You'll mostly read these. Today flags a workday with no report on file.",
+                        "es": "Tú sobre todo los vas a leer. Today avisa si un día hábil quedó sin reporte."}},
+        "device": {"phone": {"en": "Talking the report into a phone from the truck is the quickest way to get it done.",
+                             "es": "Dictar el reporte en el teléfono desde la camioneta es la forma más rápida de terminarlo."}},
+    },
+    "submittals": {
+        "tab": "Submittals",
+        "title": {"en": "Submittals and long-lead items", "es": "Submittals y materiales de entrega tardada"},
+        "why": {"en": "It works out the last day to order each item, and tells you when one is late.",
+                "es": "Calcula el último día para pedir cada material y te avisa cuando uno va tarde."},
+        "steps": {"en": ["Open **Submittals** and click **Add the usual long-lead items for a restaurant build-out**, or add your own.",
+                         "Give a line its lead time in weeks and the date it's needed on site. **Order by** is worked out from those.",
+                         "Fill in the dates as things happen: sent, back, ordered, expected, delivered.",
+                         "**Standing** says in plain words where each line is. Red needs you now.",
+                         "The seeded lead times are typical. Replace them with your supplier's quote."],
+                  "es": ["Abre **Submittals** y haz clic en **Add the usual long-lead items for a restaurant build-out**, o agrega los tuyos.",
+                         "Ponle a cada renglón su tiempo de entrega en semanas y la fecha en que se necesita en obra. **Order by** se calcula con eso.",
+                         "Llena las fechas conforme pasan las cosas: enviado, devuelto, pedido, esperado, entregado.",
+                         "**Standing** dice en palabras sencillas cómo va cada renglón. Rojo te necesita ya.",
+                         "Los tiempos de entrega precargados son típicos. Cámbialos por la cotización de tu proveedor."]},
+    },
+    "rfi": {
+        "tab": "RFIs",
+        "title": {"en": "Write and track RFIs", "es": "Escribe y da seguimiento a los RFIs"},
+        "why": {"en": "Say the problem the way you'd say it out loud; the program writes it up and keeps the log.",
+                "es": "Di el problema como lo dirías en voz alta; el programa lo redacta y lleva el registro."},
+        "steps": {"en": ["Open **RFIs**. Describe the issue in your own words and pick the sheets it refers to.",
+                         "Click **Draft RFI**. Read the draft and correct it: it is yours, not the AI's.",
+                         "**Issue** it and download the PDF to send.",
+                         "When the answer comes back, open the RFI's **Update** section and record it.",
+                         "The log shows days out, and Today flags the late ones."],
+                  "es": ["Abre **RFIs**. Describe el problema con tus palabras y elige las hojas a las que se refiere.",
+                         "Haz clic en **Draft RFI**. Lee el borrador y corrígelo: es tuyo, no de la IA.",
+                         "Emítelo con **Issue** y descarga el PDF para enviarlo.",
+                         "Cuando llegue la respuesta, abre la sección **Update** del RFI y regístrala.",
+                         "El registro muestra los días que lleva abierto, y Today marca los atrasados."]},
+    },
+    "directory": {
+        "tab": "Directory",
+        "title": {"en": "The directory and email drafts", "es": "El directorio y los borradores de correo"},
+        "why": {"en": "The weekly emails to subs, written from the project's records instead of from memory.",
+                "es": "Los correos semanales a los subcontratistas, escritos con los registros del proyecto y no de memoria."},
+        "steps": {"en": ["Open **Directory** and add each sub, supplier and the architect, with a trade and an email.",
+                         "Under **How drafts open, and your sign-off**, enter your name and choose your mail program.",
+                         "Pick who it's **To** and **What** it's about: look-ahead, inspection reminder, punch list and more.",
+                         "Tick the lines that go in, fix the wording, and open it in your mail to send. The program never sends anything itself.",
+                         "**Worth sending now** lists the emails the records suggest today."],
+                  "es": ["Abre **Directory** y agrega a cada subcontratista, proveedor y al arquitecto, con su especialidad y correo.",
+                         "En **How drafts open, and your sign-off**, escribe tu nombre y elige tu programa de correo.",
+                         "Elige para quién es en **To** y de qué trata en **What**: look-ahead, recordatorio de inspección, lista de pendientes y más.",
+                         "Marca los renglones que van, ajusta la redacción y ábrelo en tu correo para enviarlo. El programa nunca envía nada por sí solo.",
+                         "**Worth sending now** lista los correos que los registros sugieren hoy."]},
+    },
+    "ai": {
+        "tab": None, "side": True,
+        "title": {"en": "Ask the drawings and run the audits", "es": "Pregúntale a los planos y corre las auditorías"},
+        "why": {"en": "A second set of eyes on the set. It points; you decide.",
+                "es": "Un segundo par de ojos sobre los planos. El programa señala; tú decides."},
+        "steps": {"en": ["In the left panel, choose the scope: the current sheet, chosen sheets or the entire set.",
+                         "**Ask**: type a question and click **Ask the drawings**. Answers show the spot on the sheet they came from.",
+                         "**Scan**: **Clash Audit** looks for conflicts between trades, **Watch List** for things easy to overlook.",
+                         "If a finding is wrong, **Dismiss** it and say why. Later audits are told what you said.",
+                         "**Note** sends a finding to the Notes tab so it isn't lost."],
+                  "es": ["En el panel izquierdo, elige el alcance: la hoja actual, hojas escogidas o todo el juego.",
+                         "**Ask**: escribe una pregunta y haz clic en **Ask the drawings**. Las respuestas muestran el punto de la hoja de donde salieron.",
+                         "**Scan**: **Clash Audit** busca conflictos entre especialidades, **Watch List** busca cosas fáciles de pasar por alto.",
+                         "Si un hallazgo está mal, usa **Dismiss** y di por qué. Las siguientes auditorías toman en cuenta lo que dijiste.",
+                         "**Note** envía un hallazgo a la pestaña Notes para que no se pierda."]},
+        "all": {"en": "The AI can be wrong or miss things. Check what it finds against the drawings before acting on it.",
+                "es": "La IA puede equivocarse u omitir cosas. Revisa contra los planos lo que encuentre antes de actuar."},
+        "set": {"partial": {"en": "These tools are built for plans and specs. On renderings they have little to go on.",
+                            "es": "Estas herramientas están hechas para planos y especificaciones. Con renders tienen poco de dónde partir."}},
+    },
+    "blocking": {
+        "tab": "Blocking",
+        "title": {"en": "Find the blocking before the walls close", "es": "Encuentra los refuerzos (blocking) antes de cerrar muros"},
+        "why": {"en": "Blocking is rarely drawn. This reads the set for everything that will hang on a wall or ceiling.",
+                "es": "El blocking casi nunca viene dibujado. Aquí se leen los planos para encontrar todo lo que irá colgado de un muro o plafón."},
+        "steps": {"en": ["Open **Blocking** and scan the sheets it suggests.",
+                         "Each item gets a typical height and backing. Typical is labeled typical: check it against the product.",
+                         "The items show as marks on their sheets in the Plan Room.",
+                         "Set each one to Installed, then Checked, before the wall is closed.",
+                         "Download the blocking schedule as a PDF for the framer."],
+                  "es": ["Abre **Blocking** y escanea las hojas que sugiere.",
+                         "Cada elemento recibe una altura y un refuerzo típicos. Lo típico viene marcado como típico: verifícalo con el producto.",
+                         "Los elementos aparecen como marcas en sus hojas en el Plan Room.",
+                         "Pon cada uno en Installed y luego en Checked antes de cerrar el muro.",
+                         "Descarga el programa de blocking en PDF para el instalador de bastidores."]},
+    },
+    "money": {
+        "tab": "Estimator",
+        "title": {"en": "Takeoff, estimate and schedule", "es": "Cuantificación, presupuesto y programa de obra"},
+        "why": {"en": "A first pass at quantities, cost and a schedule from the drawings, for you to correct.",
+                "es": "Una primera pasada de cantidades, costo y programa a partir de los planos, para que tú la corrijas."},
+        "steps": {"en": ["In the left panel, **Scan**, then **Material Takeoff** lists quantities found on the sheets in scope.",
+                         "Open **Estimator** and click **Seed from Takeoff**. Unit costs start at zero: yours go in.",
+                         "**Save to project**, and **Download Estimate (.xlsx)** for the spreadsheet.",
+                         "In the left panel, **Plan**: **Generate Timeline**, then **Build schedule from this timeline**.",
+                         "**Download Gantt (.xlsx)** gives a schedule you can keep editing. **Build Look-Ahead** gives the next weeks."],
+                  "es": ["En el panel izquierdo, **Scan** y luego **Material Takeoff** lista las cantidades encontradas en las hojas del alcance.",
+                         "Abre **Estimator** y haz clic en **Seed from Takeoff**. Los costos unitarios empiezan en cero: van los tuyos.",
+                         "**Save to project**, y **Download Estimate (.xlsx)** para la hoja de cálculo.",
+                         "En el panel izquierdo, **Plan**: **Generate Timeline** y luego **Build schedule from this timeline**.",
+                         "**Download Gantt (.xlsx)** te da un programa que puedes seguir editando. **Build Look-Ahead** da las próximas semanas."]},
+        "all": {"en": "Treat every quantity and duration as a draft. Price and schedule from your own check of the drawings.",
+                "es": "Toma cada cantidad y duración como borrador. Cotiza y programa con tu propia revisión de los planos."},
+    },
+    "revisions": {
+        "tab": "Revisions",
+        "title": {"en": "Compare a revised set", "es": "Compara un juego revisado"},
+        "why": {"en": "When the architect re-issues, see what moved without flipping sheet by sheet.",
+                "es": "Cuando el arquitecto reemite planos, ve qué cambió sin revisar hoja por hoja."},
+        "steps": {"en": ["Open **Revisions** and upload the re-issued set.",
+                         "Click **Compare**. Sheets are paired by number and the changes are outlined.",
+                         "**Send to notes** keeps a change on your list.",
+                         "Download the change list as a PDF.",
+                         "When you're ready to work from the new set, switch to it in **Settings**, **Drawings**."],
+                  "es": ["Abre **Revisions** y sube el juego reemitido.",
+                         "Haz clic en **Compare**. Las hojas se emparejan por número y los cambios quedan señalados.",
+                         "**Send to notes** guarda un cambio en tu lista.",
+                         "Descarga la lista de cambios en PDF.",
+                         "Cuando vayas a trabajar con el juego nuevo, cámbialo en **Settings**, **Drawings**."]},
+    },
+    "closeout": {
+        "tab": "Closeout",
+        "title": {"en": "Close the job out", "es": "Cierra la obra"},
+        "why": {"en": "Manuals, warranties and as-builts are easiest to collect before the subs leave.",
+                "es": "Los manuales, garantías y planos as-built se juntan más fácil antes de que se vayan los subcontratistas."},
+        "steps": {"en": ["Open **Closeout** and click **Add the usual closeout list for a restaurant build-out**.",
+                         "Say who each item comes from and when it's due.",
+                         "Move each one from Requested to Received to Turned over.",
+                         "The Directory can draft the email asking each sub for what they still owe."],
+                  "es": ["Abre **Closeout** y haz clic en **Add the usual closeout list for a restaurant build-out**.",
+                         "Indica de quién viene cada documento y para cuándo.",
+                         "Pasa cada uno de Requested a Received y a Turned over.",
+                         "El Directory puede redactar el correo pidiéndole a cada subcontratista lo que aún debe."]},
+    },
+    "notes": {
+        "tab": "Notes",
+        "title": {"en": "Notes and photos", "es": "Notas y fotos"},
+        "why": {"en": "For the things that only live in your head, and the pictures that prove what was there.",
+                "es": "Para lo que solo traes en la cabeza, y las fotos que prueban lo que había."},
+        "steps": {"en": ["Open **Notes**, type the note and give it a due date if it has one. Today shows it when it's close.",
+                         "Tick a note when it's done. It is kept, not deleted.",
+                         "Open **Photos** and **Add photos** to file jobsite pictures with the project.",
+                         "In the Plan Room, **Track**, then **Photo**, attaches a picture to a wall or item before it gets covered."],
+                  "es": ["Abre **Notes**, escribe la nota y ponle fecha si la tiene. Today la muestra cuando se acerca.",
+                         "Marca la nota cuando esté hecha. Se conserva, no se borra.",
+                         "Abre **Photos** y usa **Add photos** para guardar fotos de la obra con el proyecto.",
+                         "En el Plan Room, **Track** y luego **Photo** adjunta una foto a un muro o elemento antes de que se cubra."]},
+        "device": {"phone": {"en": "On a phone, the photo buttons let you take a picture or pick one from your library.",
+                             "es": "En teléfono, los botones de foto te dejan tomar una foto o elegir una de tu galería."}},
+    },
+}
+
+# The lessons each role lives in, in the order that suits them. Anything not
+# listed is still offered at the end, marked extra.
+CORE = {
+    "super": ["start", "planroom", "today", "track", "punch", "inspect", "daily", "markup", "blocking",
+              "directory", "notes"],
+    "pm": ["start", "planroom", "today", "submittals", "rfi", "directory", "markup", "revisions", "ai",
+           "money", "closeout"],
+    "contractor": ["start", "today", "track", "directory", "submittals", "money", "punch", "closeout"],
+    "other": ["start", "planroom", "today", "measure", "markup", "track", "punch", "inspect", "daily",
+              "submittals", "rfi", "directory", "ai", "blocking", "money", "revisions", "closeout", "notes"],
+}
+BY_GOAL = {"track": ["track", "inspect"], "subs": ["directory", "punch"],
+           "paper": ["rfi", "submittals", "daily"], "check": ["ai", "blocking", "revisions"],
+           "money": ["measure", "money"]}
+
+
+def plan(profile):
+    """-> (lesson ids in order, how many of them are the core for this person)."""
+    role = profile.get("role") if profile.get("role") in CORE else "other"
+    core = list(CORE[role])
+    lead = [x for x in ("start", "planroom") if x in core] or ["start"]
+    wanted = []
+    for g in profile.get("goals") or []:
+        for x in BY_GOAL.get(g, []):
+            if x not in wanted and x not in lead:
+                wanted.append(x)
+    order = lead + wanted + [x for x in core if x not in lead and x not in wanted]
+    n_core = len(order)
+    order += [x for x in LESSONS if x not in order]
+    return order, n_core
+
+
+def _t(key, lang):
+    return T[key].get(lang) or T[key]["en"]
+
+
+def tips(lesson, profile, lang):
+    """The extra lines this person gets on this lesson -> [(label, text)]."""
+    out = []
+    for field, key, label in (("role", profile.get("role"), "for_you"), ("device", profile.get("device"), "tip"),
+                              ("set", profile.get("set"), "tip")):
+        text = (lesson.get(field) or {}).get(key)
+        if text:
+            out.append((_t(label, lang), text[lang]))
+    if lesson.get("all"):
+        out.append((_t("tip", lang), lesson["all"][lang]))
+    return out
+
+
+def active():
+    return bool(st.session_state.get("_tour"))
+
+
+def open_welcome():
+    st.session_state._tour_open = True
+
+
+@st.dialog("Site Pilot", width="large")
+def _welcome(auto, on_no_auto):
+    prev = st.session_state.get("_tour") or {}
+    lang = st.radio(f"{T['pick_lang']['en']} / {T['pick_lang']['es']}", list(LANGS), format_func=LANGS.get,
+                    index=list(LANGS).index(prev.get("lang", "en")), horizontal=True, key="tour_lang")
+    st.markdown(_t("welcome", lang))
+    if _t("english_ui", lang):
+        st.caption(_t("english_ui", lang))
+    pick = lambda d: (lambda k: d[k][lang])
+    c1, c2 = st.columns(2)
+    role = c1.radio(_t("q_role", lang), list(ROLES), format_func=pick(ROLES), key="tour_role",
+                    index=list(ROLES).index(prev.get("role", "super")))
+    device = c2.radio(_t("q_device", lang), list(DEVICES), format_func=pick(DEVICES), key="tour_device",
+                      index=list(DEVICES).index(prev.get("device", "computer")))
+    kind = c2.radio(_t("q_set", lang), list(SETS), format_func=pick(SETS), key="tour_set",
+                    index=list(SETS).index(prev.get("set", "full")))
+    goals = st.pills(_t("q_goals", lang), list(GOALS), format_func=pick(GOALS), selection_mode="multi",
+                     default=[g for g in prev.get("goals", []) if g in GOALS], key="tour_goals") or []
+    off = st.checkbox(_t("no_auto", lang), key="tour_off") if auto else False
+    b1, b2, _ = st.columns([2, 1.2, 3])
+    if b1.button(_t("start", lang), type="primary", key="tour_go", **compat.stretch()):
+        st.session_state._tour = {"lang": lang, "role": role, "device": device, "set": kind,
+                                  "goals": list(goals), "i": 0}
+        if off and on_no_auto:
+            on_no_auto()
+        st.rerun()
+    if b2.button(_t("later", lang), key="tour_later", **compat.stretch()):
+        if off and on_no_auto:
+            on_no_auto()
+        st.rerun()
+
+
+def welcome(auto=False, on_no_auto=None):
+    """Show the pop-up if it was asked for (the Tutorial button) or is due
+    (auto: the first open of a licensed copy this session)."""
+    asked = st.session_state.pop("_tour_open", False)
+    due = auto and not st.session_state.get("_tour_offered") and not active()
+    if asked or due:
+        st.session_state._tour_offered = True
+        _welcome(due and not asked, on_no_auto)
+
+
+def panel(has_drawings, tabs=()):
+    """The lesson card. Returns the name of a tab to go to, or None."""
+    tour = st.session_state.get("_tour")
+    if not tour:
+        return None
+    lang = tour.get("lang", "en")
+    order, n_core = plan(tour)
+    i = max(0, min(int(tour.get("i", 0)), len(order)))
+    go = None
+    with st.container(border=True, key="tour_card"):
+        if i >= len(order):
+            st.markdown(f"### {_t('done_title', lang)}")
+            st.markdown(_t("done_body", lang))
+            c1, c2, _ = st.columns([1.6, 2.6, 4])
+            if c1.button(_t("close", lang), type="primary", key="tour_close_end", **compat.stretch()):
+                st.session_state.pop("_tour", None)
+                st.rerun()
+            if c2.button(_t("again", lang), key="tour_again", **compat.stretch()):
+                open_welcome()
+                st.rerun()
+            return None
+        lid = order[i]
+        lesson = LESSONS[lid]
+        extra = f" · {_t('extra', lang)}" if i >= n_core else ""
+        head, pick = st.columns([5, 2.4], vertical_alignment="center")
+        head.markdown(f":orange[**TUTORIAL · {_t('lesson', lang).upper()} {i + 1} {_t('of', lang).upper()} "
+                      f"{len(order)}{extra.upper()}**]")
+        head.markdown(f"### {lesson['title'][lang]}")
+        jump = pick.selectbox(_t("jump", lang), range(len(order)), index=i, key=f"tour_jump_{i}_{lang}",
+                              format_func=lambda k: f"{k + 1}. {LESSONS[order[k]]['title'][lang]}",
+                              label_visibility="collapsed")
+        if jump != i:
+            tour["i"] = jump
+            st.rerun()
+        st.progress((i + 1) / len(order))
+        st.markdown(f"**{_t('why', lang)}:** {lesson['why'][lang]}")
+        st.markdown("\n".join(f"{k + 1}. {s}" for k, s in enumerate(lesson["steps"][lang])))
+        for label, text in tips(lesson, tour, lang):
+            st.info(f"**{label}:** {text}")
+        tab = lesson.get("tab")
+        needs = bool(tab or lesson.get("side"))
+        if needs and not has_drawings:
+            st.caption(_t("need_project", lang))
+        elif lesson.get("side"):
+            st.caption(_t("side_panel", lang))
+        b1, b2, b3, _, b5, b6 = st.columns([1, 2.2, 1.7, 1.2, 1.3, 1.5], vertical_alignment="center")
+        if b1.button(_t("back", lang), key="tour_back", disabled=i == 0, **compat.stretch()):
+            tour["i"] = i - 1
+            st.rerun()
+        if tab and tab in tabs and has_drawings:
+            if b2.button(f"{_t('go', lang)} {tab}", key="tour_goto", **compat.stretch()):
+                go = tab
+        last = i == len(order) - 1
+        if b3.button(_t("finish" if last else "next", lang), type="primary", key="tour_next", **compat.stretch()):
+            tour["i"] = i + 1
+            st.rerun()
+        other = "es" if lang == "en" else "en"
+        if b5.button(LANGS[other], key="tour_lang_swap", **compat.stretch()):
+            tour["lang"] = other
+            st.rerun()
+        if b6.button(_t("close", lang), key="tour_close", **compat.stretch()):
+            st.session_state.pop("_tour", None)
+            st.rerun()
+    return go

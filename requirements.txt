@@ -6,4 +6,5 @@ pillow>=10.0
 pillow-heif>=0.16
 fpdf2>=2.7
 openpyxl>=3.1
+xlsxwriter>=3.1
 firebase-admin>=6.5

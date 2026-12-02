@@ -72,10 +72,6 @@ VIEWER_TILE_PX = 1024        # edge of one full-resolution tile
 VIEWER_OVERVIEW_PX = 2000    # width of the whole-sheet overview
 VIEWER_OVERVIEW_QUALITY = 82
 
-# ---- Gantt template ----
-GANTT_TEMPLATE_PATH = "gantt_template.xlsx"
-GANTT_TASK_START_ROW = 14
-GANTT_MAX_TASK_ROWS = 150  # template extended to WBS rows 14-163
 
 # ---- Firestore collections ----
 COL_PROJECTS = "projects"
@@ -416,7 +412,6 @@ div[data-testid="stTabs"] button[aria-selected="true"] { color: var(--text-color
 """
 
 # ---- Schedule holidays ----
-# How many years of holidays to write into the Gantt workbook, starting from
-# the project's start year. The shipped Vertex42 template listed 2012-2022,
-# all in the past, so WORKDAY() excluded nothing.
+# How many years of holidays to write into the schedule workbook, starting
+# from the project's start year, so WORKDAY() has dates to skip for the whole job.
 HOLIDAY_YEARS = 8

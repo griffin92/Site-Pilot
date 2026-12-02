@@ -49,6 +49,13 @@ _client = None
 
 def client():
     global _client
+    # A copy whose license has ended is view only: nothing new is saved, so
+    # nothing new is worked out either. Checked on every call, not only the
+    # first, because the client is kept once built.
+    import sp_license
+    if sp_license.read_only():
+        st.error((sp_license.notice() or ("", "The AI tools are off: this copy is view only."))[1])
+        st.stop()
     if _client is None:
         try:
             key = st.secrets["GEMINI_API_KEY"]

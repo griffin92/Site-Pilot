@@ -439,6 +439,24 @@ numbers onto the sheet at print resolution, so the exported PDF is the screen.
 The PDF is only built when Export is pressed, and kept until the markups
 change.
 
+**One copy per customer; the license lives in that copy's Secrets.**
+(`sp_license.py`, `LICENSING.md`.) A lapsed license makes a copy view-only, it
+does not lock it: a contractor's records are theirs. View-only is enforced
+where every save passes (`sp_firebase.guard`), not by disabling buttons, so a
+forgotten button cannot write. No company name is built in: outputs carry the
+project's company, else the license's, else none.
+
+**The schedule workbook is built from nothing** (`sp_schedule.fill_gantt`,
+xlsxwriter). It used to fill in a third-party template whose terms allow
+private use only; a licensed product cannot ship that. Dates are live
+formulas written together with the values Python worked out, so they show in
+viewers that do not calculate.
+
+**The tutorial is text and buttons, in two languages, fitted to the person**
+(`sp_tutorial.py`). Lessons name buttons exactly as they appear on screen, in
+English, in both languages. Change a button's label and its lesson must
+change with it. Nothing about the person is stored.
+
 **The Directory drafts email; it never sends it, and it never invents.**
 (`sp_directory.py`.) A draft is assembled in plain words from the project's
 own records, for one contact. A record is offered ticked when it names the
