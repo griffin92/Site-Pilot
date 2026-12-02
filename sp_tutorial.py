@@ -82,15 +82,41 @@ LESSONS = {
         "why": {"en": "Everything else hangs off a project and its drawing set.",
                 "es": "Todo lo demás depende de un proyecto y de su juego de planos."},
         "steps": {"en": ["On the opening page, type the job's name under **New Project** and click **Create**.",
-                         "Under **Load Drawings**, upload the set as one PDF (200 MB at most).",
+                         "Under **Load Drawings**, upload the set as one PDF. The limit is 200 MB; if yours is bigger, open **If the drawing set is too big to upload** under these steps.",
                          "Click the **Index sheets** button (it shows how many sheets you have). The program reads every title block and names the sheets. It only has to do this once per set.",
                          "If a sheet comes in without a name, open **Name sheets manually** and type it.",
                          "To swap in a newer set later, use **Settings**, then **Drawings**."],
                   "es": ["En la página inicial, escribe el nombre de la obra en **New Project** y haz clic en **Create**.",
-                         "En **Load Drawings**, sube el juego de planos como un solo PDF (máximo 200 MB).",
+                         "En **Load Drawings**, sube el juego de planos como un solo PDF. El límite es 200 MB; si el tuyo pesa más, abre **Si el juego de planos es demasiado grande para subirlo** debajo de estos pasos.",
                          "Haz clic en el botón **Index sheets** (muestra cuántas hojas tienes). El programa lee cada cuadro de título y nombra las hojas. Solo se hace una vez por juego.",
                          "Si una hoja queda sin nombre, abre **Name sheets manually** y escríbelo.",
                          "Para cambiar a un juego más reciente después, usa **Settings** y luego **Drawings**."]},
+        # A sub-section, folded shut under the steps: only the people who hit the limit need it.
+        "more": [{
+            "title": {"en": "If the drawing set is too big to upload",
+                      "es": "Si el juego de planos es demasiado grande para subirlo"},
+            "intro": {"en": "The upload limit is 200 MB, and the program runs best with a set under about 50 MB. "
+                            "A set that is far bigger than its page count suggests is usually carrying data nobody sees. "
+                            "Keep the original file and do all of this on a copy.",
+                      "es": "El límite para subir es 200 MB, y el programa trabaja mejor con un juego de menos de unos 50 MB. "
+                            "Un juego que pesa mucho más de lo que sugiere su número de hojas casi siempre trae datos que nadie ve. "
+                            "Conserva el archivo original y haz todo esto en una copia."},
+            "steps": {
+                "en": ["**Remove hidden editing data first.** Drawings and renderings saved from design programs such as Adobe Illustrator often carry a second, hidden copy of the artwork so the designer can reopen and edit it. It doesn't show on the page, it can be most of the file, and removing it changes nothing you can see.",
+                       "In **Adobe Acrobat Pro**: **File**, **Save As Other**, **Optimized PDF**. In the list on the left open **Discard User Data**, tick **Discard private data of other applications**, click OK and save under a new name. Menu names vary a little between versions.",
+                       "In **Bluebeam Revu**: **Document**, **Reduce File Size**. Choose **Custom Preset**, click **Edit**, and under **Miscellaneous** tick **Drop Private Data**. Click OK and run it.",
+                       "**Still too big? Shrink the pictures.** In the same Acrobat window open **Images** and downsample to 150 ppi, JPEG, medium quality. In Bluebeam, move the **Quality/Compression** slider to the right. Drawings stay sharp on screen at that setting.",
+                       "Acrobat's plain **Reduced Size PDF** usually does very little for this kind of file, and the free Acrobat Reader can't shrink a PDF at all.",
+                       "No Acrobat Pro or Bluebeam? Ask whoever made the drawings to export them again for on-screen viewing, without editing data. In Illustrator that means saving with **Preserve Illustrator Editing Capabilities** unticked.",
+                       "The smaller copy can no longer be reopened for editing in the design program. That is what the original is for."],
+                "es": ["**Primero quita los datos de edición ocultos.** Los planos y renders guardados desde programas de diseño como Adobe Illustrator suelen traer una segunda copia oculta del dibujo para que el diseñador pueda volver a abrirlo y editarlo. No se ve en la hoja, puede ser la mayor parte del archivo, y quitarla no cambia nada de lo que ves.",
+                       "En **Adobe Acrobat Pro**: **File**, **Save As Other**, **Optimized PDF**. En la lista de la izquierda abre **Discard User Data**, marca **Discard private data of other applications**, haz clic en OK y guarda con otro nombre. Los nombres de los menús cambian un poco según la versión (en Acrobat en español: Archivo, Guardar como otro, PDF optimizado).",
+                       "En **Bluebeam Revu**: **Document**, **Reduce File Size**. Elige **Custom Preset**, haz clic en **Edit** y, en **Miscellaneous**, marca **Drop Private Data**. Haz clic en OK y ejecútalo.",
+                       "**¿Sigue muy grande? Reduce las imágenes.** En la misma ventana de Acrobat abre **Images** y reduce a 150 ppi, JPEG, calidad media. En Bluebeam, mueve el control **Quality/Compression** hacia la derecha. Con ese ajuste los planos se siguen viendo nítidos en pantalla.",
+                       "La opción sencilla **Reduced Size PDF** de Acrobat casi no ayuda con este tipo de archivo, y el Acrobat Reader gratuito no puede reducir un PDF.",
+                       "¿No tienes Acrobat Pro ni Bluebeam? Pídele a quien hizo los planos que los exporte de nuevo para verlos en pantalla, sin datos de edición. En Illustrator eso es guardar con **Preserve Illustrator Editing Capabilities** desmarcado.",
+                       "La copia reducida ya no se puede volver a abrir para editar en el programa de diseño. Para eso es el original."]},
+        }],
         "set": {"partial": {"en": "Renderings have no title blocks, so the pages will come in with plain page names. Everything that doesn't read the drawings still works.",
                             "es": "Los renders no tienen cuadro de título, así que las páginas quedan con nombres genéricos. Todo lo que no depende de leer los planos sigue funcionando."}},
     },
@@ -524,6 +550,10 @@ def panel(has_drawings, tabs=()):
         st.progress((i + 1) / len(order))
         st.markdown(f"**{_t('why', lang)}:** {lesson['why'][lang]}")
         st.markdown("\n".join(f"{k + 1}. {s}" for k, s in enumerate(lesson["steps"][lang])))
+        for more in lesson.get("more", []):
+            with st.expander(more["title"][lang]):
+                st.markdown(more["intro"][lang])
+                st.markdown("\n".join(f"{k + 1}. {x}" for k, x in enumerate(more["steps"][lang])))
         for label, text in tips(lesson, tour, lang):
             st.info(f"**{label}:** {text}")
         tab = lesson.get("tab")
