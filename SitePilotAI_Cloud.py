@@ -45,7 +45,7 @@ st.set_page_config(page_title="Site Pilot", layout="wide",
 _MODULES = ["sp_config", "sp_compat", "sp_firebase", "sp_ai", "sp_projects", "sp_analysis",
             "sp_viewer", "sp_ai_panel", "sp_estimator", "sp_daily", "sp_photos", "sp_punch",
             "sp_rfi_panel", "sp_notes", "sp_blocking", "sp_brief", "sp_revision",
-            "sp_progress", "sp_inspect", "sp_markup", "sp_submittals", "sp_closeout"]
+            "sp_progress", "sp_inspect", "sp_markup", "sp_submittals", "sp_closeout", "sp_directory"]
 _IMPORT_LOCK = sys.__dict__.setdefault("_sitepilot_import_lock", threading.RLock())
 
 
@@ -102,6 +102,7 @@ punch, rfi_panel, notes = _m["sp_punch"], _m["sp_rfi_panel"], _m["sp_notes"]
 blocking, brief, revision = _m["sp_blocking"], _m["sp_brief"], _m["sp_revision"]
 progress, inspect_ = _m["sp_progress"], _m["sp_inspect"]
 markup, submittals, closeout = _m["sp_markup"], _m["sp_submittals"], _m["sp_closeout"]
+directory = _m["sp_directory"]
 
 st.markdown(THEME_CSS, unsafe_allow_html=True)
 
@@ -613,7 +614,7 @@ with st.sidebar:
     _section("The AI panel", ai_panel.render, proj, file_bytes, drawing_index)
 
 TABS = ["Today", "Plan Room", "Progress", "Inspections", "Submittals", "Revisions", "Daily Report", "Notes",
-        "Punch List", "Blocking", "Photos", "RFIs", "Closeout", "Estimator"]
+        "Punch List", "Blocking", "Photos", "RFIs", "Closeout", "Directory", "Estimator"]
 
 
 def _main_tabs():
@@ -637,7 +638,7 @@ def _main_tabs():
 
 
 (tab_today, tab_plans, tab_prog, tab_insp, tab_subm, tab_rev, tab_daily, tab_notes, tab_punch,
- tab_block, tab_photos, tab_rfi, tab_close, tab_est) = _main_tabs()
+ tab_block, tab_photos, tab_rfi, tab_close, tab_dir, tab_est) = _main_tabs()
 
 
 def _showing(name):
@@ -681,6 +682,9 @@ with tab_subm:
 
 with tab_close:
     _section("Closeout", closeout.render, proj)
+
+with tab_dir:
+    _section("Directory", directory.render, proj, drawing_index)
 
 with tab_rev:
     _section("Revision compare", lambda: revision.render(

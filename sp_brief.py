@@ -18,6 +18,7 @@ import sp_blocking as blocking
 import sp_closeout as closeout
 import sp_compat as compat
 import sp_daily as daily
+import sp_directory as directory
 import sp_inspect as inspect_
 import sp_notes as notes
 import sp_progress as progress
@@ -124,6 +125,12 @@ def gather(proj, today=None):
                     "count": len(c_act) + len(c_watch), "lines": c_act + c_watch,
                     "clear": f"{c_out} of {c_all} still outstanding, none past due or due this week."
                              if c_out else f"All {c_all} items are in hand."})
+
+    # ---- emails worth sending (only once there is a directory) -----------------
+    e_lines, e_contacts = directory.brief(pid, today)
+    if e_contacts and e_lines:
+        out.append({"title": "Emails to send", "tab": "Directory", "tone": "watch",
+                    "count": len(e_lines), "lines": e_lines, "clear": ""})
 
     # ---- punch ---------------------------------------------------------------
     items = punch._items(pid)

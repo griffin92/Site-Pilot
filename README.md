@@ -427,6 +427,16 @@ numbers onto the sheet at print resolution, so the exported PDF is the screen.
 The PDF is only built when Export is pressed, and kept until the markups
 change.
 
+**The Directory drafts email; it never sends it, and it never invents.**
+(`sp_directory.py`.) A draft is assembled in plain words from the project's
+own records, for one contact. A record is offered ticked when it names the
+contact or its words fit the contact's trade (`TRADES`); everything else is
+there, unticked. The person ticks, edits, and the draft is handed to their
+own mail program through a link, or as an unsent `.eml` when it needs an
+attachment or is too long for a link. Generated wording uses plain dashes
+and quotes: long ones arrive as garbage in some mail programs. "I sent it"
+is a log line on the contact, and it quiets that suggestion for a few days.
+
 **A markup can start an RFI, but it does not write one.** "To RFI" hands the
 RFI form the markup's words and the sheet's name (`_rfi_seed`); the person
 still describes the issue and presses Draft.
