@@ -735,6 +735,17 @@ def render(proj, file_bytes, page_num, sheet_label, drawing_index=None, pins=Non
         except Exception:
             ref_args = None
 
+    # A sheet asked for by the second window (see "the pane as a window of its
+    # own" in the viewer). Its pictures are heavy, so they ride along only
+    # until the viewer says it has passed them on.
+    pop_args, pop = None, st.session_state.get("_pop_send")
+    if pop and str(pop.get("page")) in index:
+        try:
+            pop_args = {"sheet": ai.page_pieces(file_bytes, pop["page"]), "page": pop["page"],
+                        "label": str(index.get(str(pop["page"]), "")), "id": pop.get("id")}
+        except Exception:
+            st.session_state.pop("_pop_send", None)
+
     links, orphans = sheet_links(file_bytes, page_num, index)
     st.session_state._link_orphans = orphans
 
@@ -749,6 +760,7 @@ def render(proj, file_bytes, page_num, sheet_label, drawing_index=None, pins=Non
         scales_found=(found or {}).get("scales"), scales_note=(found or {}).get("note", ""),
         scales_for=sheet_key if found else None,
         links=links, nav=st.session_state.get("_sheet_nav") or [],
+        all_sheets=st.session_state.get("_sheet_all") or [], pop=pop_args,
         focus=focus, ref=ref_args, pins=pins or [], marks=marks or [],
         chrome=st.session_state.get("_viewer_chrome", 262),
         key="plan_viewer", default=None,
@@ -779,6 +791,27 @@ def render(proj, file_bytes, page_num, sheet_label, drawing_index=None, pins=Non
         return
     if event.get("type") == "punch_open":
         st.session_state._punch_req = {"id": str(event.get("id"))}
+        return
+
+    if event.get("type") in ("ref_pick", "pop_pick") and event.get("sheet_key") == sheet_key:
+        # A sheet chosen from the pane's own list (any sheet, this one
+        # included), or from the list in the second window.
+        try:
+            target = int(event.get("to"))
+        except (TypeError, ValueError):
+            return
+        if str(target) not in index:
+            return
+        if event["type"] == "ref_pick":
+            st.session_state._ref = {"page": target, "focus": None, "id": event.get("seq")}
+        else:
+            st.session_state._pop_send = {"page": target, "id": event.get("seq")}
+        st.rerun()
+
+    if event.get("type") == "pop_ack":
+        if (st.session_state.get("_pop_send") or {}).get("id") == event.get("id"):
+            st.session_state.pop("_pop_send", None)
+            st.rerun()          # so the next runs stop carrying that sheet
         return
 
     if event.get("type") == "ref_close":
@@ -1066,6 +1099,7 @@ def sheet_picker(drawing_index, key="active_sheet"):
     st.session_state[f"{key}_sel"] = labels[pos]
     # The same list, for the viewer's own toolbar: in full screen it covers this one.
     st.session_state._sheet_nav = [[label_to_page[l], l] for l in labels]
+    st.session_state._sheet_all = [[label_to_page[l], l] for l in all_labels]
     trail = st.session_state.get("sheet_trail") or []
 
     widths = [0.6, 7, 0.6, 1.1] + ([1.6] if trail else [])

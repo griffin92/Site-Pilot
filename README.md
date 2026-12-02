@@ -392,6 +392,18 @@ field whole; a merge left sheets 41–100 behind when a 40-sheet index was saved
 signature (content hash + page count). A different PDF resets the index, and
 measurements stay with the set they were taken on.
 
+**The side pane shows any sheet, the open one included; popped out, it is a
+window the viewer writes itself.** Split opens the pane on the current sheet,
+so one sheet can be seen at two zooms; its own list picks any other
+(`ref_pick`), and blue references still open in it. Pop out turns the pane
+into a second browser window for another screen. That window is a page made
+by the viewer from pictures it already holds (`popHtml`, `popMain`), so it
+opens, pans and zooms with no server at all. Only choosing a different sheet
+in it comes back through the viewer to Python, which sends that sheet's
+pictures once (`_pop_send`, `args.pop`) and drops them when the viewer
+acknowledges -- they are too heavy to ride along on every rerun. It is a
+reference window: no measuring, no markups.
+
 **Full screen is the viewer laid over the page, not a second viewer.** The
 button sets an attribute on the viewer's own frame, and a rule the viewer
 adds to the page's stylesheet makes that frame fixed and edge to edge. Nothing

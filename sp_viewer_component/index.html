@@ -140,6 +140,9 @@
   #refbar { background: var(--navy); color: #fff; display: flex; align-items: center; gap: 4px; padding: 4px 6px 4px 10px;
             font: 600 10.5px var(--mono); letter-spacing: .06em; text-transform: uppercase; }
   #reflabel { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #refsel { height: 26px; max-width: 46%; min-width: 0; background: #16263D; color: #fff; border: 1px solid rgba(255,255,255,.22);
+            border-radius: 3px; font: 600 11px var(--mono); padding: 0 4px; }
+  @media (pointer: coarse) { #refsel { height: 34px; } }
   #refview { position: relative; flex: 1 1 auto; overflow: hidden; cursor: grab; touch-action: none; }
   #refring { position: absolute; width: 46px; height: 46px; margin: -23px 0 0 -23px; border: 3px solid var(--orange);
              border-radius: 50%; pointer-events: none; display: none; box-shadow: 0 0 0 2px rgba(255,255,255,.85), inset 0 0 0 2px rgba(255,255,255,.85); }
@@ -210,11 +213,13 @@
 
   <div id="ref">
     <div id="refbar">
+      <select id="refsel" title="Show a different sheet in this pane"></select>
       <span id="reflabel"></span>
       <button class="t" id="refout" title="Zoom out">&minus;</button>
       <button class="t" id="refin" title="Zoom in">+</button>
       <button class="t" id="reffit" title="Fit sheet">Fit</button>
       <button class="t" id="refopen" title="Make this the main sheet">Open</button>
+      <button class="t" id="refpop" title="Open this pane in its own window, to drag onto another screen"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M9 2.5h4.5V7M13.5 2.5L8 8M6.5 4H2.5v9.5H12V9.5"/></svg><span class="lbl">Pop out</span></button>
       <button class="t" id="refclose" title="Close the reference pane">&times;</button>
     </div>
     <div id="refview"><div id="refstage"></div><div id="refring"></div></div>
@@ -1438,8 +1443,9 @@
     refOpen = true; wrap.classList.add("split"); $("ref").style.display = "flex";
     if (!was) fitHeight();
     placeRef();
-    $("reflabel").textContent = (r.focus && r.focus.view ? r.focus.view + " / " : "") + (r.label || "");
-    $("reflabel").title = $("reflabel").textContent;
+    $("reflabel").textContent = r.focus && r.focus.view ? "View " + r.focus.view : "";
+    $("reflabel").title = (r.focus && r.focus.view ? r.focus.view + " / " : "") + (r.label || "");
+    refList(r);
     if (!was) fit();
     if (r.id === refId) return;
     refId = r.id;
@@ -1448,6 +1454,148 @@
     refNat = [r.sheet.w, r.sheet.h]; refPpi = refNat[0] / (r.page_w_in || 36); refFit();
     if (r.focus && r.focus.missing) hint("Couldn't find view " + r.focus.view + " by its title — showing the whole sheet alongside.", true);
   }
+  // The pane's own sheet list: every sheet in the set, the open one included,
+  // so the same sheet can sit on both sides at two different zooms.
+  function allSheets() { return (A && A.all_sheets) || []; }
+  function fillSheets(sel, list, page, label) {
+    var sig = JSON.stringify(list);
+    if (sel.getAttribute("data-sig") !== sig) {
+      sel.setAttribute("data-sig", sig); sel.textContent = "";
+      list.forEach(function (r) { var o = sel.ownerDocument.createElement("option"); o.value = r[0]; o.textContent = r[1]; sel.appendChild(o); });
+    }
+    if (!list.some(function (r) { return r[0] === page; })) {
+      var x = sel.ownerDocument.createElement("option"); x.value = page; x.textContent = label || ("Page " + page); sel.insertBefore(x, sel.firstChild); sel.removeAttribute("data-sig");
+    }
+    sel.value = page;
+  }
+  function refList(r) { fillSheets($("refsel"), allSheets(), r.page, r.label); }
+  function refPick(page) {
+    clearTimeout(saveTimer); pending = null;
+    setValue({ seq: Date.now(), type: "ref_pick", page: A.page, sheet_key: sheetKey, to: page, state: JSON.parse(JSON.stringify(S)) });
+  }
+  $("refsel").onchange = function () { refPick(+this.value); wrap.focus({ preventScroll: true }); };
+  ["pointerdown", "keydown", "wheel"].forEach(function (ev) { $("refsel").addEventListener(ev, function (e) { e.stopPropagation(); }); });
+
+  // ---- the pane as a window of its own ----
+  // A second browser window showing one sheet, to drag onto another screen.
+  // It is a page this viewer writes itself: the sheet's pictures are already
+  // here, so the window needs nothing from the server to open, pan or zoom.
+  // Only choosing a DIFFERENT sheet in it goes through here to Python, which
+  // sends that sheet back once (args.pop) for this viewer to hand across.
+  var popWin = null, popInit = null, popSent = null;
+  function popHtml() {
+    return '<!doctype html><html><head><meta charset="utf-8"><title>Site Pilot</title>' +
+      '<meta name="viewport" content="width=device-width, initial-scale=1"><style>' +
+      'html,body{margin:0;height:100%;background:#5A6472;overflow:hidden;font:500 12px ui-sans-serif,system-ui,sans-serif}' +
+      '#bar{position:absolute;top:0;left:0;right:0;height:40px;background:#0E1B2E;color:#fff;display:flex;align-items:center;gap:6px;padding:0 8px;box-sizing:border-box;z-index:2}' +
+      '#bar b{font:700 11px ui-monospace,Menlo,monospace;letter-spacing:.08em;color:#F2A65A;margin-right:4px}' +
+      'select,button{height:28px;background:#16263D;color:#fff;border:1px solid rgba(255,255,255,.22);border-radius:3px;font:600 11px ui-monospace,Menlo,monospace;padding:0 8px;cursor:pointer}' +
+      'select{max-width:46vw}#note{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#C9D3E0;padding:0 6px}' +
+      '#view{position:absolute;top:40px;left:0;right:0;bottom:0;overflow:hidden;cursor:grab;touch-action:none;user-select:none;-webkit-user-select:none}' +
+      '#view.drag{cursor:grabbing}#stage{position:absolute;left:0;top:0;transform-origin:0 0;background:#fff}' +
+      '#stage img{position:absolute;display:block;max-width:none;-webkit-user-drag:none;user-select:none}' +
+      '@media (pointer:coarse){select,button{height:36px}#bar{height:48px}#view{top:48px}}' +
+      '</style></head><body><div id="bar"><b>SITE PILOT</b><select id="sel" title="Show a different sheet in this window"></select><span id="note"></span>' +
+      '<button id="zo" title="Zoom out">&minus;</button><button id="zi" title="Zoom in">+</button><button id="fit" title="Fit the sheet (F)">Fit</button></div>' +
+      '<div id="view"><div id="stage"></div></div><script>var makeSheet=' + makeSheet.toString() + ';(' + popMain.toString() + ')();<\/script></body></html>';
+  }
+  // Runs INSIDE the second window (it is turned to text and written there),
+  // so it can use nothing from this file but makeSheet.
+  function popMain() {
+    var view = document.getElementById("view"), stage = document.getElementById("stage"), sel = document.getElementById("sel");
+    var sheet = makeSheet(stage), V = { s: 1, x: 0, y: 0 }, nat = [0, 0], page = null, waitT = null, ptrs = {}, pinch = 0, down = null;
+    function note(t) { document.getElementById("note").textContent = t || ""; }
+    function apply() { stage.style.transform = "translate(" + V.x + "px," + V.y + "px) scale(" + V.s + ")"; sheet.show(V, view.clientWidth, view.clientHeight); }
+    function fit(at) {
+      var w = view.clientWidth, h = view.clientHeight; if (!nat[0] || !w) return;
+      var f = Math.min(w / nat[0], h / nat[1]) * 0.985;
+      if (at && at.rel) { V.s = Math.min(12, Math.max(0.03, f * at.rel)); V.x = w / 2 - at.cx * nat[0] * V.s; V.y = h / 2 - at.cy * nat[1] * V.s; }
+      else { V.s = f; V.x = (w - nat[0] * f) / 2; V.y = (h - nat[1] * f) / 2; }
+      apply();
+    }
+    function zoom(sx, sy, k) { var ix = (sx - V.x) / V.s, iy = (sy - V.y) / V.s; V.s = Math.min(12, Math.max(0.03, V.s * k)); V.x = sx - ix * V.s; V.y = sy - iy * V.s; apply(); }
+    function load(d) {
+      clearTimeout(waitT); note("");
+      sheet.load(d.sheet); nat = [d.sheet.w, d.sheet.h]; page = d.page;
+      document.title = (d.label || "Sheet") + " - Site Pilot";
+      if (d.sheets) { sel.textContent = ""; d.sheets.forEach(function (r) { var o = document.createElement("option"); o.value = r[0]; o.textContent = r[1]; sel.appendChild(o); }); }
+      sel.value = d.page; lastW = view.clientWidth; lastH = view.clientHeight; fit(d.view);
+    }
+    function local(e) { var r = view.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; }
+    view.addEventListener("pointerdown", function (e) {
+      try { view.setPointerCapture(e.pointerId); } catch (x) {}
+      var l = local(e); ptrs[e.pointerId] = l; var ids = Object.keys(ptrs);
+      if (ids.length === 2) { down = null; pinch = Math.hypot(ptrs[ids[0]][0] - ptrs[ids[1]][0], ptrs[ids[0]][1] - ptrs[ids[1]][1]); return; }
+      down = { x: l[0], y: l[1], vx: V.x, vy: V.y }; view.classList.add("drag");
+    });
+    view.addEventListener("pointermove", function (e) {
+      var l = local(e); if (ptrs[e.pointerId]) ptrs[e.pointerId] = l; var ids = Object.keys(ptrs);
+      if (ids.length === 2 && pinch) {
+        var d = Math.hypot(ptrs[ids[0]][0] - ptrs[ids[1]][0], ptrs[ids[0]][1] - ptrs[ids[1]][1]);
+        zoom((ptrs[ids[0]][0] + ptrs[ids[1]][0]) / 2, (ptrs[ids[0]][1] + ptrs[ids[1]][1]) / 2, d / pinch); pinch = d; return;
+      }
+      if (down) { V.x = down.vx + l[0] - down.x; V.y = down.vy + l[1] - down.y; apply(); }
+    });
+    function up(e) { delete ptrs[e.pointerId]; if (Object.keys(ptrs).length < 2) pinch = 0; down = null; view.classList.remove("drag"); }
+    view.addEventListener("pointerup", up); view.addEventListener("pointercancel", up);
+    view.addEventListener("wheel", function (e) { e.preventDefault(); var l = local(e); zoom(l[0], l[1], e.deltaY < 0 ? 1.14 : 0.877); }, { passive: false });
+    view.addEventListener("dblclick", function (e) { var l = local(e); zoom(l[0], l[1], 1.6); });
+    document.getElementById("zi").onclick = function () { zoom(view.clientWidth / 2, view.clientHeight / 2, 1.3); };
+    document.getElementById("zo").onclick = function () { zoom(view.clientWidth / 2, view.clientHeight / 2, 0.77); };
+    document.getElementById("fit").onclick = function () { fit(); };
+    window.addEventListener("keydown", function (e) {
+      if (e.target === sel) return;
+      var k = e.key.toLowerCase();
+      if (k === "f" || k === "0") fit(); else if (k === "+" || k === "=") zoom(view.clientWidth / 2, view.clientHeight / 2, 1.3);
+      else if (k === "-") zoom(view.clientWidth / 2, view.clientHeight / 2, 0.77);
+    });
+    // dragged to another screen or maximised: what was in the middle stays in the middle
+    var lastW = view.clientWidth, lastH = view.clientHeight;
+    window.addEventListener("resize", function () {
+      var w = view.clientWidth, h = view.clientHeight;
+      V.x += (w - lastW) / 2; V.y += (h - lastH) / 2; lastW = w; lastH = h; apply();
+    });
+    sel.onchange = function () {
+      var want = +sel.value, home = window.opener;
+      if (want === page) return;
+      if (!home || home.closed) { sel.value = page; note("The main Site Pilot window is closed. Pop this out again from the Plan Room to change sheets."); return; }
+      note("Loading " + sel.options[sel.selectedIndex].textContent + "...");
+      try { home.postMessage({ sp_pop: "want", page: want }, "*"); } catch (x) {}
+      clearTimeout(waitT);
+      waitT = setTimeout(function () { sel.value = page; note("No answer from the main window. Pop this out again from the Plan Room."); }, 25000);
+    };
+    window.addEventListener("message", function (e) {
+      var d = e.data || {};
+      if (d.sp_pop === "sheet") load(d);
+      else if (d.sp_pop === "sorry") { clearTimeout(waitT); sel.value = page; note(d.text || ""); }
+    });
+    if (window.opener) { try { window.opener.postMessage({ sp_pop: "ready" }, "*"); } catch (x) {} }
+    else note("Open this from the Plan Room: Split, then Pop out.");
+  }
+  function popOut() {
+    if (!A || !A.ref || !refNat[0]) return;
+    var el = $("refview"), w = el.clientWidth, h = el.clientHeight, f = Math.min(w / refNat[0], h / refNat[1]) * 0.985;
+    // carry the view across: the same spot in the middle, at the same zoom relative to "fit"
+    popInit = { sp_pop: "sheet", sheet: A.ref.sheet, label: A.ref.label, page: A.ref.page, sheets: allSheets(),
+                view: { rel: RV.s / f, cx: (w / 2 - RV.x) / RV.s / refNat[0], cy: (h / 2 - RV.y) / RV.s / refNat[1] } };
+    var url = URL.createObjectURL(new Blob([popHtml()], { type: "text/html" }));
+    var sw = (window.screen && screen.availWidth) || 1400, sh = (window.screen && screen.availHeight) || 900;
+    var win = null;
+    try { win = window.open(url, "sitepilot_second", "popup=yes,width=" + Math.round(Math.min(1500, sw * 0.8)) + ",height=" + Math.round(Math.min(1000, sh * 0.85))); } catch (e) {}
+    setTimeout(function () { try { URL.revokeObjectURL(url); } catch (e) {} }, 60000);
+    if (!win) { popInit = null; hint("The browser blocked the new window. Allow pop-ups for this site, then try again.", true); return; }
+    popWin = win;
+    setSplit(false);
+    hint("Opened in its own window. Drag it to your other screen.", true);
+  }
+  $("refpop").onclick = popOut;
+  window.addEventListener("message", function (e) {
+    var d = e.data || {};
+    if (!d.sp_pop || !popWin || e.source !== popWin) return;
+    if (d.sp_pop === "ready" && popInit) { popWin.postMessage(popInit, "*"); popInit = null; }
+    else if (d.sp_pop === "want") tell("pop_pick", { to: d.page });
+  });
+
   function closeRef(tellPython) {
     if (!refOpen) return;
     refOpen = false; refId = null; refFocus = null; refSheet.clear(); refNat = [0, 0];
@@ -2177,12 +2325,15 @@
   $("undo").onclick = undo;
   function setSplit(on) {
     splitOn = on; $("splitbtn").classList.toggle("on", on);
-    if (on) hint("Side by side is on — click a blue sheet reference to open it next to this sheet.", true);
-    else closeRef(true);
+    if (on && !refOpen && A) {
+      refPick(A.page);
+      hint("Side by side: this sheet is open twice. Pick another in the right-hand list, or click a blue reference.", true);
+    }
+    else if (!on) closeRef(true);
     draw();
   }
   $("splitbtn").onclick = function () { setSplit(!splitOn); };
-  $("refclose").onclick = function () { closeRef(true); };
+  $("refclose").onclick = function () { setSplit(false); };
   $("refin").onclick = function () { var el = $("refview"); refZoom(el.clientWidth / 2, el.clientHeight / 2, 1.3); };
   $("refout").onclick = function () { var el = $("refview"); refZoom(el.clientWidth / 2, el.clientHeight / 2, 0.77); };
   $("reffit").onclick = function () { refFit(true); };
@@ -2273,6 +2424,11 @@
       if (args.focus && args.focus.id !== lastFocusId && natW) { lastFocusId = args.focus.id; land(args.focus); }
     }
     if (args.ref) openRef(args.ref); else if (refOpen) closeRef(false);
+    if (args.pop && args.pop.id !== popSent) {
+      popSent = args.pop.id;
+      if (popWin && !popWin.closed) popWin.postMessage({ sp_pop: "sheet", sheet: args.pop.sheet, label: args.pop.label, page: args.pop.page }, "*");
+      setTimeout(function () { tell("pop_ack", { id: args.pop.id }); }, 0);
+    }
     if (stateRev !== null && args.state_rev !== stateRev && args.sheet_key === sheetKey) {
       // e.g. an inspection passed and its markers were moved on. What is on
       // screen is now out of date; and it must not be saved back over it.
