@@ -245,6 +245,7 @@
     <button data-tm="back" title="Click a marker to move it back a stage">Step back</button>
     <button data-tm="add" title="Click the sheet to place a marker">Add</button>
     <button data-tm="find" title="Click two opposite corners around ONE symbol; every look-alike on the sheet gets a marker">Find look-alikes</button>
+    <button data-tm="label" title="Click a finish area to change its label">Edit label</button>
     <button data-tm="del" title="Click a marker to remove it">Remove</button>
     <button data-tm="photo" title="Click a marker, wall or area to add or see its photos">Photo</button>
     <button id="trunfin" style="display:none" title="Finish what you are drawing (Enter, or double-click)">Finish</button>
@@ -256,6 +257,7 @@
     <button data-mk="cloud" title="Click two opposite corners; a revision cloud goes around them">Cloud</button>
     <button data-mk="arrow" title="Click where it starts, then what it points at">Arrow</button>
     <button data-mk="text" title="Click where the note goes">Note</button>
+    <button data-mk="edit" title="Click a cloud, an arrow or a note to change its words">Edit text</button>
     <button data-mk="del" title="Click a markup to remove it">Remove</button>
     <button data-mk="rfi" title="Click a markup to start an RFI from it, with this sheet named">To RFI</button>
     <span class="gap"></span>
@@ -540,6 +542,8 @@
     if (area) fb.style.display = "none";
     document.querySelector('#trackbar button[data-tm="add"]').textContent = room ? "Outline a room" : typed(LL) ? "Outline a finish" : area ? "Draw an area" : run ? (fill ? "Draw a wall" : "Draw a run") : "Add";
     document.querySelector('#trackbar button[data-tm="mark"]').textContent = room ? "Rename" : "Mark done";
+    if (trackMode === "label" && !typed(LL)) trackMode = "mark";
+    document.querySelector('#trackbar button[data-tm="label"]').style.display = typed(LL) ? "" : "none";
     document.querySelector('#trackbar button[data-tm="back"]').style.display = room ? "none" : "";
     document.querySelector('#trackbar button[data-tm="photo"]').style.display = room ? "none" : "";
     $("trunfin").style.display = (runDraft && runDraft.length >= (area ? 3 : 2)) ? "" : "none";
@@ -567,6 +571,7 @@
     if (trackMode === "add" && isArea(L)) return TRACK_HINTS.area;
     if (trackMode === "add" && isRun(L)) return TRACK_HINTS.run;
     if (trackMode === "mark" && isRoom(L)) return "Click a room to rename it.";
+    if (trackMode === "label") return "Click a finish area to change its label.";
     return TRACK_HINTS[trackMode];
   }
   var TRACK_HINTS = {
@@ -693,6 +698,16 @@
       if (!it) { hint("Nothing tracked there.", true); return; }
       if (full) setFull(false, "Left full screen: the photos are just under the drawing.");
       tell("track_photo", { id: it.id, label: L.name.split(" (")[0] + (it.s > 0 ? ", " + stageName(it).toLowerCase() : "") }); return;
+    }
+    if (trackMode === "label") {
+      if (!it || !typed(layerOf(it.l))) { hint("Click inside a finish area.", true); return; }
+      ask({ title: typeInfo(layerOf(it.l), typeKey(it)).name + ": label", text: "The finish tag or where it is. Leave it blank for no label.",
+            input: true, value: it.tag || "", placeholder: "T-2", ok: "Save", cancel: "Cancel" }, function (v) {
+        if (v === null) return;
+        if (v) it.tag = String(v).slice(0, 60); else delete it.tag;
+        save(); trackUI(); draw();
+      });
+      return;
     }
     if (trackMode === "mark" && isRoom(L)) {
       if (it) ask({ title: "Rename this room", input: true, value: it.name || "", ok: "Save" }, function (name) { if (name) { it.name = name.slice(0, 60); save(); trackUI(); draw(); } });
@@ -1107,7 +1122,8 @@
   var MK_HINTS = { cloud: "Click one corner of what you're clouding, then the opposite corner.",
                    arrow: "Click where the arrow starts, then what it points at.",
                    text: "Click where the note goes.", del: "Click a markup to remove it.",
-                   rfi: "Click the markup the RFI is about." };
+                   rfi: "Click the markup the RFI is about.",
+                   edit: "Click a cloud, an arrow or a note to change its words." };
   function mkUI() {
     var on = tool === "mk"; $("mkbar").style.display = on ? "flex" : "none";
     if (!on) return;
@@ -1191,6 +1207,22 @@
       var h = mkAt(sx, sy);
       if (!h) { hint("No markup there.", true); return; }
       S.mk = S.mk.filter(function (o) { return o !== h; }); hoverMk = null; save(); mkUI(); draw(); return;
+    }
+    if (mkMode === "edit") {
+      var he = mkAt(sx, sy);
+      if (!he) { hint("Click a cloud, an arrow or a note.", true); return; }
+      var isNote = he.t === "text";
+      hoverMk = he; draw();
+      ask({ title: isNote ? "Edit the note" : he.t === "cloud" ? "Edit the cloud's words" : "Edit the arrow's words",
+            text: isNote ? "" : "Leave it blank to take the words off.", input: true, max: 90, value: he.text || "",
+            ok: "Save", cancel: "Cancel" }, function (v) {
+        hoverMk = null;
+        if (v === null) { draw(); return; }
+        if (isNote && !v) { hint("A note needs words. Use Remove to take it off.", true); draw(); return; }
+        if (v) he.text = v; else delete he.text;
+        save(); draw();
+      });
+      return;
     }
     if (mkMode === "rfi") {
       var hr = mkAt(sx, sy);
@@ -1964,7 +1996,7 @@
     }
     if (tool === "mk") {
       cur = toPaper(l[0], l[1]);
-      var hm = (mkMode === "del" || mkMode === "rfi") ? mkAt(l[0], l[1]) : null;
+      var hm = (mkMode === "del" || mkMode === "rfi" || mkMode === "edit") ? mkAt(l[0], l[1]) : null;
       hoverMk = hm; draw();
       return;
     }
