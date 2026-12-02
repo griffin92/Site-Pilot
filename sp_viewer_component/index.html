@@ -1386,6 +1386,11 @@
       ctx.lineWidth = 5; ctx.strokeStyle = "rgba(255,255,255,.9)"; ctx.strokeRect(mx, my, mw, mh);
       ctx.lineWidth = 2.5; ctx.strokeStyle = "#E8590C"; ctx.strokeRect(mx, my, mw, mh);
       tag(mark.tag || "FROM THE ANSWER", mx + mw / 2, my - 14, "#E8590C");
+      for (var mi = 0; mi < (mark.more || []).length; mi++) {      // the other places the same words are printed
+        var q = mark.more[mi], q0 = toScreen([q[0], q[1]]), q1 = toScreen([q[0] + q[2], q[1] + q[3]]);
+        ctx.fillStyle = "rgba(232,89,12,.13)"; ctx.fillRect(q0[0] - 4, q0[1] - 4, q1[0] - q0[0] + 8, q1[1] - q0[1] + 8);
+        ctx.lineWidth = 1.5; ctx.strokeStyle = "#E8590C"; ctx.strokeRect(q0[0] - 4, q0[1] - 4, q1[0] - q0[0] + 8, q1[1] - q0[1] + 8);
+      }
     }
     if (pulse) {
       var left = pulse.until - Date.now();
@@ -1406,7 +1411,7 @@
       if (f.missing) hint("Couldn't find view " + f.view + " by its title on this sheet — showing the whole sheet.", true);
       return;
     }
-    mark = f.box ? { box: f.box, note: f.note || "", tag: f.tag || "" } : null;
+    mark = f.box ? { box: f.box, note: f.note || "", tag: f.tag || "", more: f.more || [] } : null;
     V = aim(vw(), vh(), barH(), ppi, natW, f); apply();
     appliedW = wrap.clientWidth; appliedH = wrap.clientHeight;
     pulse = { p: [f.x, f.y], until: Date.now() + 2800 }; draw();

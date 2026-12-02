@@ -475,9 +475,10 @@ def locate_evidence(file_bytes, evidence, drawing_index):
     return out
 
 
-def show_evidence(item, label=None):
+def show_evidence(item, label=None, more=None):
     """Open the sheet at the quoted text and box it. `label` is what the box
-    is captioned with (default: "FROM THE ANSWER")."""
+    is captioned with (default: "FROM THE ANSWER"). `more`: other boxes to
+    draw on the same sheet (every other place a searched word is printed)."""
     cur = st.session_state.get("active_sheet")
     if cur and cur != item["page"]:
         trail = st.session_state.setdefault("sheet_trail", [])
@@ -488,7 +489,7 @@ def show_evidence(item, label=None):
         "page": int(item["page"]), "view": "", "missing": False, "id": int(time.time() * 1000),
         "x": item["x"] + item["w"] / 2, "y": item["y"] + item["h"] / 2,
         "box": [item["x"], item["y"], item["w"], item["h"]], "span": 9.0, "center": True,
-        "note": item["quote"], "tag": label or ""}
+        "note": item["quote"], "tag": label or "", "more": [list(b) for b in (more or [])[:200]]}
     st.session_state._clear_disc = True
     st.session_state._goto_tab = "Plan Room"
 

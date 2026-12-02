@@ -559,6 +559,9 @@ def render(proj, file_bytes, drawing_index, showing=True):
         getattr(st, level, st.info)(text)
 
     up = st.file_uploader("The re-issued set (PDF)", type=["pdf"], key="rev_upload")
+    st.caption("Comparing doesn't change the project's drawings. To work from the new issue, switch to "
+               "it under **Settings**, **Drawings**: your measurements, progress, markups and pins are "
+               "then offered across, sheet number for sheet number.")
     # Keep ONE copy of the upload. getvalue() hands back a fresh copy of the
     # whole file each time it is called, which would be every click.
     stash = st.session_state.get("_rev_new")

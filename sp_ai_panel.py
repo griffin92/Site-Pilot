@@ -18,6 +18,7 @@ import streamlit as st
 import sp_ai as ai
 import sp_analysis as analysis
 import sp_compat as compat
+import sp_find as find
 import sp_notes as notes
 import sp_projects as projects
 import sp_qa as qa
@@ -93,7 +94,11 @@ def render(proj, file_bytes, drawing_index):
     else:
         st.caption(f"{len(scope)} sheets in scope")
 
-    tab_ask, tab_scan, tab_plan = st.tabs(["Ask", "Scan", "Plan"])
+    tab_ask, tab_find, tab_scan, tab_plan = st.tabs(["Ask", "Find", "Scan", "Plan"])
+
+    # --------------------------------------------------------------- FIND
+    with tab_find:
+        find.render(file_bytes, drawing_index)
 
     # ---------------------------------------------------------------- ASK
     with tab_ask:

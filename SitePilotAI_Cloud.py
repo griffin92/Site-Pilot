@@ -46,7 +46,8 @@ _MODULES = ["sp_config", "sp_compat", "sp_firebase", "sp_ai", "sp_projects", "sp
             "sp_viewer", "sp_ai_panel", "sp_estimator", "sp_daily", "sp_photos", "sp_punch",
             "sp_rfi_panel", "sp_notes", "sp_blocking", "sp_brief", "sp_revision",
             "sp_progress", "sp_inspect", "sp_markup", "sp_submittals", "sp_closeout", "sp_directory",
-            "sp_license", "sp_tutorial", "sp_schedule", "sp_schedule_import", "sp_schedule_panel"]
+            "sp_license", "sp_tutorial", "sp_schedule", "sp_schedule_import", "sp_schedule_panel",
+            "sp_find", "sp_carry"]
 _IMPORT_LOCK = sys.__dict__.setdefault("_sitepilot_import_lock", threading.RLock())
 
 
@@ -106,6 +107,7 @@ markup, submittals, closeout = _m["sp_markup"], _m["sp_submittals"], _m["sp_clos
 directory = _m["sp_directory"]
 license_, tutorial = _m["sp_license"], _m["sp_tutorial"]
 schedule_panel = _m["sp_schedule_panel"]
+carry = _m["sp_carry"]
 
 st.markdown(THEME_CSS, unsafe_allow_html=True)
 
@@ -265,13 +267,14 @@ def _accept_drawings(proj, data, filename, save, quiet=False):
     different = bool(index) and ((old_sig and old_sig != sig) or
                                  (not old_sig and len(index) != pages))
     if different:
+        carry.snapshot(proj)                      # what was on the set that is leaving
         projects.save_drawing_index(pid, {})
     if different and not quiet:
         _flash("warning",
                f"**This is a different drawing set from the one this project was indexed "
                f"on** ({pages} sheets). The sheet index has been reset so names can't be "
-               f"attached to the wrong sheets — run the Sheet Indexer again. Measurements "
-               f"taken on the previous set are kept with that set.")
+               f"attached to the wrong sheets — run the Sheet Indexer again. Work done on "
+               f"the previous set is kept, and is offered back once these sheets have their names.")
 
     if save:
         status = projects.save_pdf(pid, data, filename, sig)
@@ -308,6 +311,7 @@ def _swap_drawings(proj, data, filename):
         st.info("That's the set this project already has.")
         return
     old_path, old_name = proj.get("pdf_path"), proj.get("pdf_name")
+    kept = carry.snapshot(proj, st.session_state.get("file_bytes"))   # while the old PDF is still in hand
     proj = _fresh_session(proj)
     if not _accept_drawings(proj, data, filename, save=True, quiet=True):
         return
@@ -317,13 +321,16 @@ def _swap_drawings(proj, data, filename):
         firebase.delete_blob(old_path)
     _flash("success", f"**Switched to {filename}** ({pages} sheets)"
                       + (f", replacing {old_name}. " if old_name else ". ")
-                      + "Run the Sheet Indexer below to name its sheets.")
+                      + "Run the Sheet Indexer below to name its sheets."
+                      + (" Once they are named, the work on the old set is offered back sheet for sheet."
+                         if kept else ""))
     st.rerun()
 
 
 def _remove_drawings(proj):
     """Take the drawing set off the project. Everything else stays."""
     pid, old_path, old_name = proj["id"], proj.get("pdf_path"), proj.get("pdf_name")
+    carry.snapshot(proj, st.session_state.get("file_bytes"))
     status = projects.update_project(pid, pdf_name="", pdf_path="", pdf_sig="",
                                      drawing_index={}, sheet_count=0)
     if old_path and status == "cloud":
@@ -355,8 +362,9 @@ def _drawings_settings(proj, loaded):
         _remove_drawings(proj)
     st.caption("Notes, daily reports, RFIs, the punch list, inspections, submittals, closeout "
                "and photos stay as they are. Measurements, markups, tracked progress, pins and "
-               "blocking marks belong to the set they were made on: they are kept, and come "
-               "back if that set is loaded again.")
+               "blocking marks belong to the set they were made on. When a new set is loaded and "
+               "its sheets are named, they are offered back, sheet number for sheet number.")
+    carry.settings(proj, proj.get("drawing_index") or {})
 
 
 def _drawing_setup(proj):
@@ -739,6 +747,8 @@ def _main_tabs():
 _tour_go = tutorial.panel(True, TABS)
 if _tour_go:
     st.session_state._goto_tab = _tour_go
+# Work left on a previous issue of the drawings, offered once the new sheets are named.
+_section("The work from the previous set", carry.offer, proj, file_bytes, drawing_index)
 
 (tab_today, tab_plans, tab_sched, tab_prog, tab_insp, tab_subm, tab_rev, tab_daily, tab_notes, tab_punch,
  tab_block, tab_photos, tab_rfi, tab_close, tab_dir, tab_est) = _main_tabs()
@@ -763,6 +773,7 @@ def _plan_room():
                              "photo_ids": progress.photo_ids(proj["id"], proj.get("pdf_sig", ""), active)})
         progress.photo_panel(proj, active)
         markup.panel(proj, file_bytes, active, drawing_index.get(str(active), f"Page {active}"))
+        carry.sheet_note(proj, active)
         viewer.measurement_log(proj, drawing_index, active)
         with st.expander("Sheet thumbnails", expanded=False):
             viewer.thumbnail_rail(file_bytes, drawing_index, active)

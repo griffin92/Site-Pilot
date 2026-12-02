@@ -38,6 +38,8 @@ The entry point calls into flat `sp_*` modules.
 | `sp_prompts.py` | Every system prompt, in one place |
 | `sp_analysis.py` | Sheet indexer, two-pass clash audit, watch list, takeoff, scale reader |
 | `sp_qa.py` | Ask-the-drawings, with smart sheet routing |
+| `sp_carry.py` | A re-issued set: records the set that leaves, matches old sheets to new by number, moves the work across |
+| `sp_find.py` | Word search across the whole set, from the PDF's own text |
 | `sp_schedule.py` | The schedule's date maths: plan, actual dates, the update date, baseline; holiday calendars; the AI's first draft; the Gantt workbook |
 | `sp_schedule_import.py` | Reads a schedule that already exists: Excel, CSV, Microsoft Project XML |
 | `sp_schedule_panel.py` | The Schedule tab: edit, update, import, baseline, earlier versions |
@@ -453,6 +455,28 @@ xlsxwriter). It used to fill in a third-party template whose terms allow
 private use only; a licensed product cannot ship that. Dates are live
 formulas written together with the values Python worked out, so they show in
 viewers that do not calculate.
+
+**Work follows the sheet NUMBER to a re-issued set, and moves with the drawing**
+(`sp_carry.py`). What is drawn on a sheet belongs to one drawing set, so a
+new issue comes up clean; the work is then offered back, old sheet against new
+sheet by number, with the pairing on screen to correct first. A record of the
+old set is taken at the moment it leaves, while its PDF is still in hand:
+which sheets had work, their sizes, and a few hundred words from each with
+where they were printed. On the new sheet each mark is moved by the middle
+displacement of the words nearest it -- text positions from the PDF, no AI --
+so a plan that shifted on its sheet, or one detail that moved among others,
+takes its marks along. Where the nearby words disagree, or there is no text
+(a scan), the mark comes over where it sat and is COUNTED as one to check;
+the sheet says so until someone presses "Looks right". A resized sheet scales
+the marks and divides each scale factor, so feet and inches do not change.
+Nothing is removed from the old set, and carrying twice does not double it.
+Records that Firestore stores must not hold a list inside a list.
+
+**Find reads the set's text once and searches plain strings** (`sp_find.py`).
+One `pdftotext` pass per session gives a string of words per sheet; a search
+is a substring count over those. Opening a result boxes every hit on that
+sheet with the same word positions the sheet links use. A scanned set is
+reported as unsearchable, not as "no results".
 
 **The schedule is the job's, and it only moves when it is told something.**
 The AI's draft, or an imported file, is where it starts; after that it is

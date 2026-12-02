@@ -88,6 +88,8 @@ COL_CONTACTS = "contacts"      # the job directory: subs, suppliers, architect, 
 COL_CLOSEOUT = "closeout"      # closeout documents and stock owed to the owner
 COL_SUBMITTALS = "submittals"  # submittals and long-lead items: approved, ordered, delivered
 COL_INSPECT = "inspections"   # inspections: requested, scheduled, passed or failed
+COL_SETS = "past_sets"          # a drawing set that left the project with work on it
+COL_SET_PAGES = "past_set_pages"  # where the words sat on each of its sheets, to line the work up again
 COL_TRACK_PHOTOS = "track_photos"   # photos attached to tracked items (pre-cover records)
 
 # ---- progress tracking -------------------------------------------------------
