@@ -38,7 +38,9 @@ The entry point calls into flat `sp_*` modules.
 | `sp_prompts.py` | Every system prompt, in one place |
 | `sp_analysis.py` | Sheet indexer, two-pass clash audit, watch list, takeoff, scale reader |
 | `sp_qa.py` | Ask-the-drawings, with smart sheet routing |
-| `sp_schedule.py` | Timeline, holiday calendars, dependency-order date math, Gantt fill |
+| `sp_schedule.py` | The schedule's date maths: plan, actual dates, the update date, baseline; holiday calendars; the AI's first draft; the Gantt workbook |
+| `sp_schedule_import.py` | Reads a schedule that already exists: Excel, CSV, Microsoft Project XML |
+| `sp_schedule_panel.py` | The Schedule tab: edit, update, import, baseline, earlier versions |
 | `sp_estimate.py` | Cost math and xlsx export |
 | `sp_rfi.py` | RFI drafting and PDF generation |
 | `sp_suggestions.py` | Photo analysis, two-week look-ahead |
@@ -56,7 +58,7 @@ The entry point calls into flat `sp_*` modules.
 | `sp_revision.py` | Revision compare: pairs two issues of the set, finds every difference in text and linework, AI describes them on request |
 | `sp_estimator.py`, `sp_photos.py`, `sp_rfi_panel.py` | Their respective screens |
 | `sp_compat.py` | Streamlit version shim (`width="stretch"` vs `use_container_width`) |
-| `gantt_template.xlsx` | Vertex42 Gantt template, extended to 150 task rows |
+| `tests/` | The scripts each push is checked with (see `tests/README.md`) |
 
 ---
 
@@ -452,6 +454,36 @@ private use only; a licensed product cannot ship that. Dates are live
 formulas written together with the values Python worked out, so they show in
 viewers that do not calculate.
 
+**The schedule is the job's, and it only moves when it is told something.**
+The AI's draft, or an imported file, is where it starts; after that it is
+edited and updated on the Schedule tab (`sp_schedule_panel.py`). Each task has
+its PLAN dates (durations, links, "not before" dates) and its FORECAST, which
+is the plan moved by what actually happened and by the "updated through"
+date: work not started cannot start before that date, and work under way
+cannot have finished before it. That rule is what makes a slip push the work
+behind it, and it is applied only from the date a person saved -- a schedule
+nobody updates still reads as planned, and the page says what is waiting on
+an answer instead of guessing. Every other page reads the forecast
+(`sp_schedule.scheduled`); progress against the schedule is measured against
+the plan or the baseline, never the forecast, which would always agree.
+
+**A task keeps an id; its number is only its place in the list.** Rows get
+added, removed and re-sorted, and the links are remapped each time
+(`sp_schedule.normalize_tasks`). The baseline is kept against ids, so it
+follows its task through any renumbering.
+
+**Each save of the schedule is a version, and nothing is saved until Save is
+pressed.** The table's rows are built from the saved schedule and nothing
+else, and the table gets a new key after each save (see the note on editable
+tables). Versions are the `timeline` artifacts; an earlier one is brought
+back by saving it again as the newest, so nothing is ever overwritten.
+
+**An import keeps the file's dates, and only the links those dates agree
+with** (`sp_schedule_import.py`). A link the file's own dates contradict (a
+start-to-start, a lag, an overlap) is not kept as a link; the task's date is
+held as "not before" instead, and every such case is counted and said.
+Reading a file never calls the AI.
+
 **The tutorial is text and buttons, in two languages, fitted to the person**
 (`sp_tutorial.py`). Lessons name buttons exactly as they appear on screen, in
 English, in both languages. Change a button's label and its lesson must
@@ -519,7 +551,9 @@ is where the old viewer went wrong, and a screenshot never showed it.
   should have printed — that's an RFI.
 - Tile sizing for AI reads is a judgement about how Gemini samples images, not
   something measured against the live API.
-- The Gantt template holds 150 task rows; longer schedules are truncated with
-  a warning.
+- The schedule knows one kind of link (starts after that one finishes) and
+  one working week (Monday to Friday, less the holidays). An imported
+  schedule's start-to-start links, lags and six-day weeks are held as dates,
+  not as logic, and the import says how many.
 - Estimator output is ROM planning only. No live cost database behind it.
 - Streamlit Community Cloud has about 1 GB of memory.

@@ -8,7 +8,7 @@ def serve(license_block):
     subprocess.run("pkill -f 'streamlit run'", shell=True); time.sleep(1)
     open(SEC, "w").write(ORIG + ("\n" + license_block if license_block else ""))
     env = dict(os.environ, SP_FAKE_FB="1", SP_TIMING="1")
-    subprocess.Popen("nohup streamlit run app.py --server.port 8599 --server.headless true --server.runOnSave false > server.log 2>&1 &", shell=True, env=env, cwd=f"{S}/harness"); time.sleep(7)
+    subprocess.Popen("nohup streamlit run app.py --server.port 8599 --server.headless true --server.runOnSave false > server.log 2>&1 &", shell=True, env=env, cwd=HERE); time.sleep(7)
 def exc(pg, tag):
     if pg.locator('[data-testid="stException"]').count(): print(f"!! EXCEPTION at {tag}:", pg.locator('[data-testid="stException"]').first.inner_text()[:1800])
     if pg.get_by_text("hit a problem").count(): print(f"!! SECTION PROBLEM at {tag}:", pg.locator("code").first.inner_text()[-1500:])

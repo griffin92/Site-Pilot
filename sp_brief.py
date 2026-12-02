@@ -24,6 +24,7 @@ import sp_notes as notes
 import sp_progress as progress
 import sp_punch as punch
 import sp_rfi_panel as rfi_panel
+import sp_schedule_panel as schedule_panel
 import sp_submittals as submittals
 
 RFI_STALE_DAYS = 7          # an open RFI out this long is worth a phone call
@@ -176,12 +177,17 @@ def gather(proj, today=None):
 
     # ---- schedule ------------------------------------------------------------
     try:
-        tasks = daily.scheduled_on(pid, today)
+        sched = schedule_panel.brief(pid, today)
     except Exception:
-        tasks = []
-    out.append({"title": "On the schedule today", "tab": None, "tone": "info",
-                "count": len(tasks), "lines": [_clip(t, 80) for t in tasks],
-                "clear": "No schedule built yet (AI panel, Plan tab)." if not tasks else ""})
+        sched = None
+    if not sched:
+        out.append({"title": "Schedule", "tab": "Schedule", "tone": "info", "count": 0, "lines": [],
+                    "clear": "No schedule yet. Bring yours in, or have one drafted, on the Schedule tab."})
+    else:
+        on = [("Today: " if t["state"] == "todo" else "Under way: ") + _clip(t["task"], 70) for t in sched["on"]]
+        out.append({"title": "Schedule", "tab": "Schedule", "tone": "watch" if sched["need"] else "info",
+                    "count": len(sched["need"]) or len(on), "lines": sched["need"] + on,
+                    "clear": "Nothing on the schedule for today."})
 
     # ---- yesterday's report --------------------------------------------------
     reports = daily._reports(pid)

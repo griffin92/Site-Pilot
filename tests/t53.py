@@ -60,5 +60,5 @@ with sync_playwright() as p:
     bad += [(k, "steps") for k, L in t.LESSONS.items() if len(L["steps"]["en"]) != len(L["steps"]["es"])]
     bad += [(k, "more", f) for k, L in t.LESSONS.items() for m in L.get("more", []) for f in ("title", "intro") if not (m[f].get("en") and m[f].get("es"))]
     bad += [(k, "more steps") for k, L in t.LESSONS.items() for m in L.get("more", []) if len(m["steps"]["en"]) != len(m["steps"]["es"])]
-    print("lessons:", len(t.LESSONS), "| missing or uneven translations:", bad, "| tabs named that don't exist:", [L["tab"] for L in t.LESSONS.values() if L["tab"] and L["tab"] not in ["Today","Plan Room","Progress","Inspections","Submittals","Revisions","Daily Report","Notes","Punch List","Blocking","Photos","RFIs","Closeout","Directory","Estimator"]])
+    print("lessons:", len(t.LESSONS), "| missing or uneven translations:", bad, "| tabs named that don't exist:", [L["tab"] for L in t.LESSONS.values() if L["tab"] and L["tab"] not in ["Today","Plan Room","Schedule","Progress","Inspections","Submittals","Revisions","Daily Report","Notes","Punch List","Blocking","Photos","RFIs","Closeout","Directory","Estimator"]])
     print("errors", errs[:3]); b.close()

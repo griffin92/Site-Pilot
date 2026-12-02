@@ -23,6 +23,7 @@ import sp_projects as projects
 import sp_qa as qa
 import sp_rfi_panel as rfi_panel
 import sp_schedule as schedule
+import sp_schedule_panel as schedule_panel
 import sp_suggestions as suggestions
 import sp_viewer as viewer
 from sp_config import DETAIL_BATCH
@@ -536,26 +537,14 @@ def _coverage(payload):
     return f" on {len(sheets)} sheets ({sheets[0]} … {sheets[-1]})"
 
 
-def _current_plan(pid):
-    plan = st.session_state.get("last_plan")
-    if plan is None:
-        plan = schedule.read_plan(projects.latest_payload(pid, "timeline"))
-        st.session_state.last_plan = plan or False
-    return plan or None
-
-
-def _store_plan(pid, plan, label):
-    st.session_state.last_plan = plan
-    for k in ("gantt_cache",):
-        st.session_state.pop(k, None)
-    return projects.save_artifact(pid, "timeline", plan, label)
+# The schedule itself is kept by the Schedule tab (sp_schedule_panel); this
+# panel only drafts one from the drawings and hands it over.
+_current_plan = schedule_panel.current_plan
+_store_plan = schedule_panel.store_plan
 
 
 def _plan_label(plan):
-    start = schedule.plan_start(plan)
-    return (start.strftime("%m/%d/%Y")
-            + (f" · {plan['target_weeks']}wk target" if plan.get("target_weeks") else "")
-            + (" · DC" if plan.get("calendar") == schedule.CAL_DC else ""))
+    return schedule_panel.plan_label(plan, "AI draft")
 
 
 def _plan_tab(proj, file_bytes, scope, label_fn):
@@ -565,6 +554,11 @@ def _plan_tab(proj, file_bytes, scope, label_fn):
     st.markdown("**Timeline**")
     default_start = schedule.plan_start(plan) if plan and plan.get("start") \
         else datetime.now().date()
+    if st.session_state.pop("_plan_sync", None) and plan:
+        # The schedule was saved elsewhere (the Schedule tab): show ITS start
+        # and calendar here, or this panel would offer to "re-date" it back.
+        st.session_state.sched_start = default_start
+        st.session_state.dc_calendar = plan.get("calendar") == schedule.CAL_DC
     if "sched_start" not in st.session_state:
         st.session_state.sched_start = default_start
         if plan:
@@ -605,7 +599,14 @@ def _plan_tab(proj, file_bytes, scope, label_fn):
                                           int(target_weeks), hols)
         st.caption(f"Finish by {finish_by.strftime('%a %b %d, %Y')}")
 
-    if st.button("Generate Timeline", key="run_timeline", type="primary"):
+    kept = schedule.kept_by_hand(plan)
+    sure = True
+    if kept:
+        sure = st.checkbox("Replace the schedule this project is being run from",
+                           key=f"plan_replace_{st.session_state.get('_sch_ver', 0)}",   # asked afresh each time
+                           help="A new draft takes the place of the schedule you have been editing "
+                                "and updating. That one stays under Schedule, Earlier versions.")
+    if st.button("Generate Timeline", key="run_timeline", type="primary", disabled=not sure):
         if not scope:
             _set_msgs("plan", [("warning", "Choose sheets first.")])
         else:
@@ -705,13 +706,18 @@ def _plan_view(proj, plan, start, cal):
             st.rerun()
         return
 
-    summary = schedule.duration_summary(p_start, plan["tasks"], p_cal)
+    summary = schedule.duration_summary(p_start, plan["tasks"], p_cal,
+                                        status=schedule.as_date(plan.get("status_date")))
+    through = schedule.as_date(plan.get("status_date"))
     st.markdown(
-        f'<div class="kv">Baseline start <b>{summary["start"].strftime("%a %b %d, %Y")}</b><br>'
+        f'<div class="kv">Start <b>{summary["start"].strftime("%a %b %d, %Y")}</b><br>'
         f'Finish <b>{summary["finish"].strftime("%a %b %d, %Y")}</b><br>'
         f'{summary["work_days"]} working days · {summary["task_count"]} tasks · '
-        f'{schedule.CALENDAR_LABELS[p_cal].split(" — ")[0]}</div>',
-        unsafe_allow_html=True)
+        f'{schedule.CALENDAR_LABELS[p_cal].split(" — ")[0]}'
+        + (f'<br>Updated through <b>{through.strftime("%a %b %d")}</b>' if through else "")
+        + '</div>', unsafe_allow_html=True)
+    st.caption("To change tasks, record what actually started and finished, or bring in your own "
+               "schedule, open the **Schedule** tab.")
 
     tgt = plan.get("target_weeks")
     if tgt:
@@ -725,8 +731,9 @@ def _plan_view(proj, plan, start, cal):
                      f"the {tgt}-week target ({by}). Check the timeline for a SCHEDULE "
                      f"FEASIBILITY note.")
 
-    for n in plan.get("notes") or []:
-        st.warning(n)
+    if str(plan.get("source") or "ai") == "ai":       # an import's notes are shown where it was imported
+        for n in plan.get("notes") or []:
+            st.warning(n)
     if summary["cycles"]:
         st.warning(f"{summary['cycles']} task(s) depend on each other in a loop; the link "
                    f"that closes each loop was ignored. Check those dates.")
@@ -736,12 +743,11 @@ def _plan_view(proj, plan, start, cal):
 
     # Start date or calendar changed above? Re-date without another AI call.
     if (start != p_start or cal != p_cal):
-        st.caption("The inputs above differ from this schedule's baseline.")
+        st.caption("The start date or calendar above differs from this schedule's.")
         if st.button(f"Re-date to start {start.strftime('%b %d, %Y')}", key="plan_redate",
                      help="Keeps every task, duration and link; recalculates the dates for "
                           "the start date and holiday calendar set above. No AI call."):
-            new_plan = schedule.build_plan(plan.get("text", ""), plan["tasks"], start, cal,
-                                           plan.get("target_weeks"), plan.get("notes"))
+            new_plan = schedule.revise(plan, start=start.isoformat(), calendar=cal)
             _set_msgs("plan", [("success", "Schedule re-dated.")]
                       + _saved(_store_plan(pid, new_plan, _plan_label(new_plan))))
             st.rerun()
@@ -754,31 +760,8 @@ def _plan_view(proj, plan, start, cal):
             "Days": t["work_days"],
             "After": ", ".join(str(p) for p in t.get("predecessors") or []),
         } for t in rows]), hide_index=True, **compat.stretch())
-    with st.expander("Narrative", expanded=False):
-        st.markdown(plan.get("text", ""))
+    if str(plan.get("text") or "").strip():
+        with st.expander("Narrative", expanded=False):
+            st.markdown(plan.get("text", ""))
 
-    # Gantt: built once per plan and kept, so the download is one click.
-    key = (plan.get("start"), p_cal, len(plan["tasks"]), hash(plan.get("text", "")),
-           proj.get("name"), projects.company(proj))
-    cache = st.session_state.get("gantt_cache")
-    if not cache or cache.get("key") != key:
-        try:
-            data, truncated, kept = schedule.fill_gantt(p_start, plan["tasks"], calendar=p_cal,
-                                                        project=proj.get("name", ""),
-                                                        company=projects.company(proj))
-            cache = {"key": key, "data": data, "truncated": truncated, "kept": kept, "err": None}
-        except Exception as e:
-            cache = {"key": key, "data": None, "err": str(e)}
-        st.session_state.gantt_cache = cache
-    if cache.get("err"):
-        st.error(f"Gantt build failed: {cache['err']}")
-    else:
-        if cache["truncated"]:
-            st.warning(f"The timeline has **{len(plan['tasks'])} tasks** but the schedule "
-                       f"workbook holds {cache['kept']} rows; the last "
-                       f"{len(plan['tasks']) - cache['kept']} are left out of the file.")
-        st.download_button(
-            "Download Gantt (.xlsx)", cache["data"],
-            f"Schedule_{proj.get('number') or proj.get('name', 'project')}.xlsx",
-            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            key="dl_gantt", type="primary")
+    schedule_panel.gantt_download(proj, plan, "dl_gantt", primary=True)

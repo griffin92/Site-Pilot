@@ -176,8 +176,9 @@ def manpower_totals(rows):
 
 
 def scheduled_on(pid, day):
-    """Baseline activities that span this date -- what the schedule says
-    should be happening, to set beside what actually did."""
+    """Activities that span this date -- what the schedule says should be
+    happening, to set beside what actually did. Work already marked finished
+    before the day is left out; work with actual dates counts on those."""
     plan = schedule.read_plan(projects.latest_payload(pid, "timeline"))
     if not plan or not plan.get("tasks"):
         return []

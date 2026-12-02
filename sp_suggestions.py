@@ -26,8 +26,10 @@ def analyze_photos(photos, focus=""):
 def _task_lines(rows, limit=60):
     out = []
     for t in rows[:limit]:
+        state = {"done": " | FINISHED (actual dates)", "started": " | UNDER WAY (actual start)"}.get(
+            t.get("state"), "")
         out.append(f"- {t['task']} | {t['start'].strftime('%a %b %d')} to "
-                   f"{t['end'].strftime('%a %b %d')} | {t['work_days']} working days"
+                   f"{t['end'].strftime('%a %b %d')} | {t['work_days']} working days{state}"
                    + (f" | phase: {t['phase']}" if t.get("phase") else ""))
     if len(rows) > limit:
         out.append(f"- ...and {len(rows) - limit} more")
@@ -41,10 +43,14 @@ def two_week_lookahead(photo_observations="", window=None, schedule_text="",
     parts = [f"TODAY'S DATE: {today_label}"] if today_label else []
 
     if window and window.get("total"):
-        parts.append("BASELINE SCHEDULE — dates are computed and fixed, do not recalculate:")
+        parts.append("THE JOB'S SCHEDULE — dates are computed and fixed, do not recalculate. "
+                     "Tasks marked FINISHED or UNDER WAY carry dates the superintendent recorded:")
         parts.append("ACTIVE IN THE NEXT TWO WEEKS:\n" + _task_lines(window["active"]))
-        parts.append("SHOULD ALREADY BE COMPLETE PER BASELINE (most recent last):\n"
+        parts.append("DUE BY NOW AND NOT RECORDED AS FINISHED (most recent last):\n"
                      + _task_lines(window["should_be_complete"][-25:]))
+        if window.get("finished"):
+            parts.append("RECORDED AS FINISHED (most recent last):\n"
+                         + _task_lines(window["finished"][-15:]))
         parts.append("STARTING IN THE TWO WEEKS AFTER THAT (prepare now):\n"
                      + _task_lines(window["next"]))
     elif schedule_text:

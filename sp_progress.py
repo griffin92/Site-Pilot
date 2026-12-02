@@ -265,16 +265,21 @@ def schedule_lines(pid, rows, today=None):
             task = next((t for t in tasks if any(w in str(t["task"]).lower() for w in words)), None)
             if not task or k > len(L["stages"]):
                 continue
-            span = max(1, (task["end"] - task["start"]).days + 1)
-            want = min(1.0, max(0.0, ((today - task["start"]).days + 1) / span))
+            # Against the PLAN's dates (the baseline's, once one is taken): the
+            # forecast moves to suit what has happened, so being measured against
+            # it would always read "on track".
+            p0 = task.get("base_start") or task.get("plan_start") or task["start"]
+            p1 = task.get("base_end") or task.get("plan_end") or task["end"]
+            span = max(1, (p1 - p0).days + 1)
+            want = min(1.0, max(0.0, ((today - p0).days + 1) / span))
             have = _reached(rows, L["id"], k) / tot[L["id"]]["total"]
             gap = round(100 * (have - want))
             tone = "behind" if gap <= -10 else "ahead" if gap >= 10 else "ok"
             verdict = (f"behind by {-gap} points" if tone == "behind"
                        else f"ahead by {gap} points" if tone == "ahead" else "on track")
             out.append((f"{_short(L)}, {L['stages'][k - 1]['name'].lower()}: the schedule's "
-                        f"“{task['task']}” ({task['start']:%b} {task['start'].day} to "
-                        f"{task['end']:%b} {task['end'].day}) calls for {round(100 * want)}% by today; "
+                        f"“{task['task']}” ({p0:%b} {p0.day} to "
+                        f"{p1:%b} {p1.day}) calls for {round(100 * want)}% by today; "
                         f"{round(100 * have)}% is marked — {verdict}.", tone))
     return out
 

@@ -172,10 +172,12 @@ def _tasks(pid, c, start, end):
         rows = []
     out = []
     for k, t in enumerate(sorted(rows, key=lambda t: t["start"])):
-        if t["end"] < start or t["start"] > end:
+        if t["end"] < start or t["start"] > end or t.get("state") == "done":
             continue
-        out.append({"id": f"t{k}", "line": f"{_span(t['start'], t['end'])}:  {_clip(t['task'], 90)}",
-                    "mine": _trade_fit(c, t["task"])})
+        under_way = "  (under way)" if t.get("state") == "started" else ""
+        out.append({"id": f"t{k}", "line": f"{_span(t['start'], t['end'])}:  {_clip(t['task'], 90)}{under_way}",
+                    "mine": _trade_fit(c, t["task"]) or _trade_fit(c, t.get("trade"))
+                            or (bool(t.get("trade")) and _named(c, t.get("trade")))})
     return out
 
 

@@ -1,0 +1,556 @@
+"""Schedule: the job's own schedule, kept current.
+
+A schedule drafted by the AI, or brought in from wherever the real one lives,
+is only where this starts. Here it is edited like a table -- durations, what
+follows what, new tasks -- and once a week it is UPDATED: what started, what
+finished, how many days are left on what is under way. Every date on the page
+is then worked out again (sp_schedule), and the Today page, the look-ahead
+and the emails to the subs read the result.
+
+HOW THE TABLE HOLDS ITS STATE. Streamlit's table keeps your edits as changes
+on top of the rows it was given, so the rows under it must not change while
+you type. They are built from the SAVED schedule and nothing else, and the
+table gets a new key each time a save replaces them (`_sch_ver`). Nothing is
+saved until Save is pressed: one press is one version of the schedule, and
+earlier versions can be brought back.
+
+No AI on this page.
+"""
+import html
+import json
+from datetime import date, datetime, timedelta
+
+import streamlit as st
+
+import sp_compat as compat
+import sp_projects as projects
+import sp_schedule as schedule
+import sp_schedule_import as sched_import
+
+XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+ORDER = ["#", "Task", "Standing", "Days", "After", "Start", "Finish", "Actual start", "Actual finish",
+         "Days left", "Trade", "Not before", "Phase"]
+LOCKED = ["#", "Start", "Finish", "Standing"]
+
+
+# ------------------------------------------------------------- the saved plan
+
+def current_plan(pid):
+    """The project's schedule as last saved (one read per session)."""
+    plan = st.session_state.get("last_plan")
+    if plan is None:
+        plan = schedule.read_plan(projects.latest_payload(pid, "timeline"))
+        st.session_state.last_plan = plan or False
+    return plan or None
+
+
+def store_plan(pid, plan, label):
+    """Save a version of the schedule. -> "cloud", "session" or "lost"."""
+    st.session_state.last_plan = plan
+    st.session_state.pop("gantt_cache", None)
+    st.session_state._sch_ver = st.session_state.get("_sch_ver", 0) + 1
+    st.session_state._plan_sync = True          # the AI panel's start date follows (sp_ai_panel)
+    return projects.save_artifact(pid, "timeline", plan, label)
+
+
+def plan_label(plan, what=""):
+    start = schedule.plan_start(plan)
+    return ((what + " · " if what else "") + f"start {start:%m/%d/%Y}"
+            + (f" · {plan['target_weeks']}wk target" if plan.get("target_weeks") else "")
+            + (" · DC" if plan.get("calendar") == schedule.CAL_DC else ""))
+
+
+def _say(level, text):
+    st.session_state.setdefault("_sch_msgs", []).append((level, text))
+
+
+def _saved(status, text):
+    """Say what was done -- or, if it could not be stored (no connection, or a
+    license that is now view only), say that instead of claiming it was."""
+    warn = projects.save_note(status)
+    if warn:
+        _say("warning", warn)
+    else:
+        _say("success", text)
+
+
+def _md(d):
+    return f"{d:%a %b} {d.day}"
+
+
+def _mdy(d):
+    return f"{d:%b} {d.day}, {d.year}"
+
+
+def _days(n):
+    return f"{n} working day{'s' if abs(n) != 1 else ''}"
+
+
+# -------------------------------------------------------------- the workbook
+
+def gantt_download(proj, plan, key, label="Download Gantt (.xlsx)", primary=False, where=st):
+    """The schedule workbook, built once per version of the plan and kept."""
+    start = schedule.plan_start(plan)
+    cal = plan.get("calendar", schedule.CAL_STANDARD)
+    sig = (json.dumps(plan.get("tasks"), sort_keys=True, default=str), plan.get("start"), cal,
+           plan.get("status_date"), proj.get("name"), projects.company(proj))
+    cache = st.session_state.get("gantt_cache")
+    if not cache or cache.get("key") != sig:
+        try:
+            data, _, kept = schedule.fill_gantt(start, plan["tasks"], calendar=cal,
+                                                project=proj.get("name", ""),
+                                                company=projects.company(proj),
+                                                status=schedule.as_date(plan.get("status_date")))
+            cache = {"key": sig, "data": data, "err": None}
+        except Exception as e:
+            cache = {"key": sig, "data": None, "err": f"{type(e).__name__}: {e}"}
+        st.session_state.gantt_cache = cache
+    if cache.get("err"):
+        where.error(f"Gantt build failed: {cache['err']}")
+        return
+    where.download_button(label, cache["data"],
+                          f"Schedule_{proj.get('number') or proj.get('name', 'project')}.xlsx",
+                          XLSX, key=key, type="primary" if primary else "secondary", **compat.stretch())
+
+
+# ------------------------------------------------------------ the bar chart
+
+CHART_CSS = """<style>
+.sch { border:1px solid rgba(128,128,128,.28); border-radius:8px; max-height:420px; overflow:auto;
+       font-size:12.5px; color:var(--text-color); position:relative; }
+.sch-row { display:flex; align-items:center; height:22px; border-bottom:1px solid rgba(128,128,128,.10); }
+.sch-row:hover { background:rgba(128,128,128,.10); }
+.sch-head { position:sticky; top:0; z-index:3; background:var(--background-color); height:24px;
+            border-bottom:1px solid rgba(128,128,128,.35); font-weight:600; font-size:11px; }
+.sch-name { flex:0 0 34%; min-width:120px; max-width:320px; padding:0 8px; white-space:nowrap; overflow:hidden;
+            text-overflow:ellipsis; }
+.sch-name b { opacity:.55; font-weight:600; margin-right:5px; }
+.sch-track { flex:1 1 auto; position:relative; height:100%; min-width:260px; }
+.sch-bar { position:absolute; top:5px; height:10px; border-radius:3px; background:rgba(128,128,128,.62); }
+.sch-bar.done { background:#2E8B6F; } .sch-bar.started { background:#E8590C; }
+.sch-bar.due { outline:2px solid #D0021B; outline-offset:1px; }
+.sch-base { position:absolute; top:17px; height:3px; border-radius:2px; background:rgba(128,128,128,.55); }
+.sch-tick { position:absolute; top:0; bottom:0; border-left:1px solid rgba(128,128,128,.16); padding-left:3px;
+            white-space:nowrap; opacity:.8; line-height:24px; }
+.sch-today { position:absolute; top:0; bottom:0; border-left:2px solid #D0021B; z-index:2; }
+.sch-stats { display:flex; flex-wrap:wrap; gap:10px 34px; margin:2px 0 8px; color:var(--text-color); }
+.sch-stats div { display:flex; flex-direction:column; min-width:84px; }
+.sch-stats span { font-size:12.5px; opacity:.72; }
+.sch-stats b { font-size:1.55em; font-weight:500; line-height:1.25; white-space:nowrap; }
+.sch-stats i { font-style:normal; } .sch-stats i.wait { color:#D0021B; }
+.sch-stats em { font-style:normal; font-size:12px; border-radius:10px; padding:1px 8px; width:fit-content; }
+.sch-stats em.late { background:rgba(208,2,27,.16); color:#E0495B; }
+.sch-stats em.early { background:rgba(46,139,111,.2); color:#3DA886; }
+.sch-key { font-size:11.5px; opacity:.75; margin:4px 2px 10px; }
+.sch-key i { display:inline-block; width:14px; height:8px; border-radius:2px; margin:0 4px 0 10px; vertical-align:middle; }
+</style>"""
+
+
+def _chart(rows, today):
+    """Every task as a bar on one time line. Drawn as plain HTML: no script,
+    nothing to load, and it costs nothing on a re-run."""
+    first = min([t["start"] for t in rows] + [t.get("base_start") or t["start"] for t in rows])
+    last = max([t["end"] for t in rows] + [t.get("base_end") or t["end"] for t in rows])
+    first -= timedelta(days=first.weekday())
+    span = max(7, (last - first).days + 3)
+    at = lambda d: 100.0 * (d - first).days / span
+    wide = lambda a, b: max(0.5, 100.0 * ((b - a).days + 1) / span)
+    weeks = span // 7 + 1
+    every = 1 if weeks <= 14 else 2 if weeks <= 28 else 4 if weeks <= 60 else 8
+    ticks = "".join(
+        f'<div class="sch-tick" style="left:{at(first + timedelta(weeks=k)):.2f}%">'
+        f'{(first + timedelta(weeks=k)):%b} {(first + timedelta(weeks=k)).day}</div>'
+        for k in range(0, weeks, every))
+    lines = "".join(f'<div class="sch-tick" style="left:{at(first + timedelta(weeks=k)):.2f}%"></div>'
+                    for k in range(0, weeks, every))
+    now = (f'<div class="sch-today" style="left:{at(today):.2f}%" title="Today"></div>'
+           if first <= today <= first + timedelta(days=span) else "")
+    out = ['<div class="sch">',
+           f'<div class="sch-row sch-head"><div class="sch-name">Task</div>'
+           f'<div class="sch-track">{ticks}{now}</div></div>']
+    for t in rows:
+        due = (t["state"] == "todo" and t["start"] < today) or (t["state"] == "started" and t["end"] < today)
+        tip = html.escape(f"{t['task']}: {_md(t['start'])} to {_md(t['end'])}"
+                          + (" (finished)" if t["state"] == "done" else " (under way)" if t["state"] == "started" else ""))
+        base = ""
+        if t.get("base_start"):
+            base = (f'<div class="sch-base" style="left:{at(t["base_start"]):.2f}%;'
+                    f'width:{wide(t["base_start"], t["base_end"]):.2f}%" title="Baseline: '
+                    f'{_md(t["base_start"])} to {_md(t["base_end"])}"></div>')
+        out.append(
+            f'<div class="sch-row"><div class="sch-name" title="{html.escape(t["task"])}"><b>{t["wbs"]}</b>'
+            f'{html.escape(t["task"])}</div><div class="sch-track">{lines}{now}'
+            f'<div class="sch-bar {t["state"]}{" due" if due else ""}" style="left:{at(t["start"]):.2f}%;'
+            f'width:{wide(t["start"], t["end"]):.2f}%" title="{tip}"></div>{base}</div></div>')
+    out.append("</div>")
+    out.append('<div class="sch-key"><i style="background:#2E8B6F;margin-left:0"></i>finished'
+               '<i style="background:#E8590C"></i>under way<i style="background:rgba(128,128,128,.62)"></i>'
+               'not started<i style="background:transparent;outline:2px solid #D0021B"></i>waiting on an update'
+               '<i style="background:rgba(128,128,128,.55);height:3px"></i>baseline'
+               '<i style="background:#D0021B;width:2px;height:12px"></i>today</div>')
+    return "".join(out)
+
+
+# -------------------------------------------------------------- the table
+
+def _standing(t, today, hols):
+    """One short line on where a task stands, and how urgent it is."""
+    late = schedule.slip(t["base_end"], t["end"], hols) if t.get("base_end") else 0
+    moved = f" · {late}d later" if late > 0 else f" · {-late}d earlier" if late < 0 else ""
+    if t["state"] == "done":
+        return "🟢 Finished" + moved
+    if t["state"] == "started":
+        if t["end"] < today:
+            return f"🔴 Finish was due {t['end']:%b} {t['end'].day}"
+        return "🔵 Under way" + moved
+    if t["start"] < today:
+        return f"🔴 Start was due {t['start']:%b} {t['start'].day}"
+    return ("🟠 " if late > 0 else "") + moved[3:] if moved else ""
+
+
+def _rows(found, today):
+    out = []
+    for t in found["rows"]:
+        out.append({"id": t["id"], "#": t["wbs"], "Task": t["task"], "Days": int(t["work_days"]),
+                    "After": ", ".join(str(p) for p in t.get("predecessors") or []),
+                    "Start": t["start"], "Finish": t["end"],
+                    "Actual start": schedule.as_date(t.get("actual_start")),
+                    "Actual finish": schedule.as_date(t.get("actual_finish")),
+                    "Days left": t.get("remaining"), "Standing": _standing(t, today, found["hols"]),
+                    "Trade": t.get("trade", ""), "Not before": schedule.as_date(t.get("not_before")),
+                    "Phase": t.get("phase", "")})
+    return out
+
+
+def _typed(rows):
+    """What a person can change in the table, as plain values, to compare and to save."""
+    out = []
+    for r in rows:
+        name = " ".join(str(r.get("Task") or "").split())
+        if not name:
+            continue
+        try:
+            days = max(1, int(float(r.get("Days") or 1)))
+        except (TypeError, ValueError):
+            days = 1
+        try:
+            left = int(float(r.get("Days left"))) if r.get("Days left") not in (None, "") else None
+        except (TypeError, ValueError):
+            left = None
+        out.append({"id": r.get("id") or "", "wbs": r.get("#"), "task": name, "work_days": days,
+                    "predecessors": " ".join(str(r.get("After") or "").split()),
+                    "actual_start": schedule.iso(r.get("Actual start")),
+                    "actual_finish": schedule.iso(r.get("Actual finish")),
+                    "remaining": left if left and left >= 1 else None,
+                    "trade": " ".join(str(r.get("Trade") or "").split()),
+                    "not_before": schedule.iso(r.get("Not before")),
+                    "phase": " ".join(str(r.get("Phase") or "").split())})
+    return out
+
+
+def _save(proj, plan, typed, start, cal, through, today):
+    """The table, as typed, becomes the next version of the schedule."""
+    pid = proj["id"]
+    for r in typed:
+        for field, word in (("actual_start", "start"), ("actual_finish", "finish")):
+            d = schedule.as_date(r[field])
+            if d and d > today:
+                _say("error", f"**Not saved.** “{r['task']}” has an actual {word} of {_mdy(d)}, which hasn't "
+                              f"happened yet. Actual dates are for what has already happened.")
+                return False
+    tasks, notes = schedule.normalize_tasks(typed)
+    if not tasks:
+        _say("warning", "There's nothing to save: the table has no tasks in it.")
+        return False
+    happened = [d for t in tasks for d in (schedule.as_date(t["actual_start"]), schedule.as_date(t["actual_finish"])) if d]
+    status = max([through] + happened).isoformat() if happened else None
+    before = plan or {}
+    new = schedule.revise(
+        before or schedule.build_plan("", [], start, cal, source="manual"),
+        tasks=tasks, start=start.isoformat(), calendar=cal, notes=notes, status_date=status, edited=True)
+    said = []
+    if status and not new.get("baseline"):
+        # The first update fixes what "the plan" was, so there is something to measure against.
+        rows = schedule.schedule_tasks(start, [dict(t) for t in tasks], calendar=cal)
+        new["baseline"] = {"set": today.isoformat(), "finish": max(t["plan_end"] for t in rows).isoformat(),
+                           "tasks": {t["id"]: [t["plan_start"].isoformat(), t["plan_end"].isoformat()] for t in rows}}
+        said.append("This was the first update, so the planned dates were kept as the **baseline** "
+                    "to measure against.")
+    what = f"updated through {schedule.as_date(status):%m/%d}" if status else "edited"
+    status_saved = store_plan(pid, new, plan_label(new, what))
+    now = schedule.standing(new, today)
+    line = f"**Saved.** {len(tasks)} tasks, finishing {_mdy(now['finish'])}"
+    if now["moved"]:
+        line += (f", {_days(now['moved'])} later than the baseline" if now["moved"] > 0
+                 else f", {_days(-now['moved'])} ahead of the baseline")
+    _saved(status_saved, line + ". " + " ".join(said))
+    for n in notes:
+        _say("warning", n)
+    return True
+
+
+# ------------------------------------------------------------------ import
+
+def _import_box(proj, plan, today):
+    pid = proj["id"]
+    st.caption("An Excel workbook (.xlsx), a .csv, or a Microsoft Project XML file. The table needs a "
+               "task name column and at least one of Start, Finish, Duration or Predecessors. "
+               "From Microsoft Project: File, Save As, **XML Format**. From P6 or Smartsheet: export to Excel.")
+    ver = st.session_state.get("_sch_up", 0)
+    up = st.file_uploader("Schedule file", type=["xlsx", "xlsm", "csv", "xml", "txt", "tsv", "xls", "mpp", "xer"],
+                          key=f"sch_file_{ver}", label_visibility="collapsed")
+    if not up:
+        st.session_state.pop("_sch_in", None)
+        return
+    data = up.getvalue()
+    got = st.session_state.get("_sch_in")
+    if not got or got.get("key") != (up.name, len(data)):
+        cal = (plan or {}).get("calendar", schedule.CAL_STANDARD)
+        try:
+            got = {"key": (up.name, len(data)), "plan": sched_import.read(up.name, data, today, cal), "err": ""}
+        except sched_import.NotASchedule as e:
+            got = {"key": (up.name, len(data)), "plan": None, "err": str(e)}
+        except Exception as e:
+            got = {"key": (up.name, len(data)), "plan": None,
+                   "err": f"That file couldn't be read ({type(e).__name__}: {str(e)[:120]})."}
+        st.session_state._sch_in = got
+    if got["err"]:
+        st.error(got["err"])
+        return
+    new = got["plan"]
+    found = schedule.standing(new, today)
+    st.markdown(f"**{up.name}** — {len(new['tasks'])} tasks, {_mdy(found['start'])} to {_mdy(found['finish'])}"
+                + (f" · {found['done']} finished, {found['started']} under way" if found["done"] or found["started"] else ""))
+    for n in new.get("notes") or []:
+        st.caption("• " + n)
+    st.dataframe([{"#": t["wbs"], "Task": t["task"], "Start": t["start"], "Finish": t["end"],
+                   "Days": t["work_days"], "After": ", ".join(str(p) for p in t["predecessors"]),
+                   "Trade": t.get("trade", "")} for t in found["rows"]],
+                 hide_index=True, height=min(300, 40 + 35 * len(found["rows"])), **compat.stretch(),
+                 column_config={"Start": st.column_config.DateColumn(format="MM/DD/YYYY"),
+                                "Finish": st.column_config.DateColumn(format="MM/DD/YYYY")})
+    sure = True
+    if plan and plan.get("tasks"):
+        sure = st.checkbox("Replace the schedule this project has now", key=f"sch_in_sure_{ver}",
+                           help="The current one is kept under Earlier versions and can be brought back.")
+    if st.button("Use this schedule", type="primary", disabled=not sure, key=f"sch_in_go_{ver}"):
+        new = dict(new, text=(plan or {}).get("text", ""))
+        _saved(store_plan(pid, new, plan_label(new, f"imported {up.name[:40]}")),
+               f"**{up.name} is now this project's schedule.** {len(new['tasks'])} tasks.")
+        st.session_state._sch_up = ver + 1
+        st.session_state.pop("_sch_in", None)
+        st.rerun()
+
+
+def _versions(proj, plan):
+    pid = proj["id"]
+    items = projects.list_artifacts(pid, "timeline")
+    if len(items) < 2:
+        st.caption("Every save is kept as a version. There is only the one so far.")
+        return
+    def name(a):
+        try:
+            when = datetime.fromisoformat(a.get("created", ""))
+            when = f"{when:%b} {when.day}, {when:%I:%M %p}".replace(" 0", " ")
+        except ValueError:
+            when = "earlier"
+        n = len((a.get("payload") or {}).get("tasks") or []) if isinstance(a.get("payload"), dict) else 0
+        return f"{when} · {a.get('label') or 'schedule'} · {n} tasks"
+    shown = items[:60]
+    k = st.selectbox("Version", range(len(shown)), key=f"sch_ver_pick_{st.session_state.get('_sch_ver', 0)}",
+                     format_func=lambda k: name(shown[k]) + ("" if k else "  (current)"))
+    chosen = shown[k]
+    if st.button("Bring this version back", key="sch_ver_go", disabled=k == 0):
+        old = schedule.read_plan(chosen.get("payload"))
+        if not old or not old.get("tasks"):
+            st.warning("That version has no task list to bring back.")
+            return
+        _saved(store_plan(pid, old, plan_label(old, "brought back")),
+               "**That version is the schedule again.** The one it replaced is still in the list.")
+        st.rerun()
+
+
+# ------------------------------------------------------------------ the page
+
+def render(proj):
+    pid = proj["id"]
+    today = date.today()
+    plan = current_plan(pid)
+    st.markdown('<div class="section-title">Schedule</div>', unsafe_allow_html=True)
+    st.caption("The job's schedule, kept by you. Change the table and save. Once a week, fill in what "
+               "actually started and finished: everything not yet started moves to suit, and the "
+               "Today page, the look-ahead and the emails to subs follow it.")
+    for level, text in st.session_state.pop("_sch_msgs", []):
+        getattr(st, level, st.info)(text)
+
+    has = bool(plan and plan.get("tasks"))
+    found = schedule.standing(plan, today) if has else None
+    ver = st.session_state.get("_sch_ver", 0)
+
+    if not has:
+        st.info("**No schedule yet.** Three ways to start one:\n\n"
+                "1. **Bring in the one you have** — open *Import a schedule* below.\n"
+                "2. **Have the AI draft one from the drawings** — side panel, **Plan**, **Generate Timeline**. "
+                "It lands here to be corrected.\n"
+                "3. **Type it in** — add rows to the table below and save.")
+        if plan and plan.get("text"):
+            st.caption("There is a written timeline from the AI with no dated tasks yet. In the side panel, "
+                       "**Plan**, use **Build schedule from this timeline**.")
+    else:
+        waiting = found["to_start"] + found["to_finish"]
+        moved = found["moved"]
+        delta = ""
+        if moved:
+            delta = (f'<em class="{"late" if moved > 0 else "early"}">{_days(abs(moved))} '
+                     f'{"later" if moved > 0 else "earlier"} than baseline</em>')
+        stat = lambda label, value, extra="": f'<div><span>{label}</span><b>{value}</b>{extra}</div>'
+        st.markdown(
+            CHART_CSS + '<div class="sch-stats">'
+            + stat("Start", f"{found['start']:%b} {found['start'].day}")
+            + stat("Finish", _mdy(found["finish"]), delta)
+            + stat("Finished", f"{found['done']} of {len(found['rows'])}")
+            + stat("Under way", found["started"])
+            + stat("Waiting on an update", f'<i class="{"wait" if waiting else ""}">{len(waiting)}</i>')
+            + "</div>", unsafe_allow_html=True)
+        if found["status"]:
+            line = f"Updated through **{_md(found['status'])}**."
+            if found["stale"] >= 5:
+                line += f" That was {_days(found['stale'])} ago."
+        else:
+            line = "Not updated yet: these are the planned dates. Nothing moves until actual dates are saved."
+        if found["base_finish"]:
+            line += f" Baseline finish {_mdy(found['base_finish'])}."
+        st.caption(line)
+        if waiting:
+            bits = []
+            if found["to_start"]:
+                bits.append("due to have started: " + ", ".join(f"**{t['wbs']} {t['task']}**" for t in found["to_start"][:6])
+                            + (f" and {len(found['to_start']) - 6} more" if len(found["to_start"]) > 6 else ""))
+            if found["to_finish"]:
+                bits.append("due to have finished: " + ", ".join(f"**{t['wbs']} {t['task']}**" for t in found["to_finish"][:6])
+                            + (f" and {len(found['to_finish']) - 6} more" if len(found["to_finish"]) > 6 else ""))
+            st.warning("Waiting on an update — " + "; ".join(bits) + ". Fill in their **Actual start** and "
+                       "**Actual finish** (or **Days left**) and save. Whatever is left blank is pushed out "
+                       "from the date you update through.")
+        for n in (plan.get("notes") or [])[:6]:
+            st.caption("• " + n)
+        if found["cycles"]:
+            st.warning(f"{found['cycles']} task(s) follow each other in a loop; the link that closes each "
+                       f"loop was ignored. Check their **After** numbers.")
+        if found["unlinked"] >= max(3, len(found["rows"]) // 4):
+            st.caption(f"{found['unlinked']} tasks that haven't started follow nothing and have no "
+                       f"“Not before” date, so they all start on day one. If that isn't the intent, the finish is optimistic.")
+        st.markdown(_chart(found["rows"], today), unsafe_allow_html=True)
+
+    base = _rows(found, today) if has else []
+    dcol = lambda **kw: st.column_config.DateColumn(format="MM/DD/YYYY", width=100, **kw)
+    edited = st.data_editor(
+        base, key=f"sch_tbl_{ver}", hide_index=True, column_order=ORDER, num_rows="dynamic",
+        height=min(720, 110 + 35 * max(3, len(base))), disabled=LOCKED, **compat.stretch(),
+        column_config={
+            "#": st.column_config.NumberColumn(width=46, help="A new row gets its number when you save."),
+            "Task": st.column_config.TextColumn(width="medium", required=True),
+            "Days": st.column_config.NumberColumn(min_value=1, max_value=400, step=1, width=62, default=1,
+                                                  help="Working days: Monday to Friday, less the holidays."),
+            "After": st.column_config.TextColumn(width=74, help="The numbers of the tasks this one follows, "
+                                                                 "like 3, 5. It starts the working day after the last of them finishes."),
+            "Start": dcol(help="Worked out. Change Days, After or Not before to move it."),
+            "Finish": dcol(help="Worked out."),
+            "Actual start": dcol(help="The day it really started."),
+            "Actual finish": dcol(help="The day it was really done."),
+            "Days left": st.column_config.NumberColumn(min_value=1, max_value=400, step=1, width=82,
+                                                       help="For work under way: working days still to go, "
+                                                            "counted from the date you update through."),
+            "Standing": st.column_config.TextColumn(width=170, help="Worked out from the rest of the line. "
+                                                    "“Later” and “earlier” are against the baseline. "
+                                                    "Red is waiting on you: it was due and nobody has said whether it happened."),
+            "Trade": st.column_config.TextColumn(width=120, help="Who does it. Used to pick the right "
+                                                                  "lines for each sub's email."),
+            "Not before": dcol(help="Can't start before this date whatever it follows: a delivery, a permit, "
+                                    "an owner's date."),
+            "Phase": st.column_config.TextColumn(width=130),
+        })
+
+    typed, was = _typed(edited), _typed(base)
+    p_start = schedule.plan_start(plan) if has else today
+    p_cal = (plan or {}).get("calendar", schedule.CAL_STANDARD)
+    c1, c2, c3, c4 = st.columns([1.25, 1.25, 1.6, 1.4], vertical_alignment="bottom")
+    start = c1.date_input("Project start", value=p_start, format="MM/DD/YYYY", key=f"sch_start_{ver}")
+    through = c2.date_input("Updated through", value=today, max_value=today, format="MM/DD/YYYY",
+                            key=f"sch_thru_{ver}",
+                            help="The day this update is good to. Used once any actual date is in the "
+                                 "table: work not started by then is scheduled from then on.")
+    cal = c3.selectbox("Working calendar", [schedule.CAL_STANDARD, schedule.CAL_DC],
+                       index=[schedule.CAL_STANDARD, schedule.CAL_DC].index(p_cal),
+                       format_func=lambda c: schedule.CALENDAR_LABELS[c].split(" — ")[0], key=f"sch_cal_{ver}")
+    dirty = typed != was or (has and (start != p_start or cal != p_cal))
+    stale = has and bool(found["status"]) and through > found["status"] and bool(found["to_start"] or found["to_finish"])
+    if c4.button("Save changes" if dirty or not stale else "Save the update", type="primary" if dirty or stale else "secondary",
+                 disabled=not (dirty or stale) or not typed, key="sch_save", **compat.stretch()):
+        _save(proj, plan, typed, start, cal, through, today)
+        st.rerun()
+    if dirty:
+        st.caption("**Unsaved changes.** Nothing above moves until you save.")
+    elif not has:
+        st.caption("To add a task, click the empty row at the bottom of the table. **After** takes the "
+                   "numbers of the tasks it follows, once those have been saved and numbered.")
+
+    if has:
+        c1, c2, c3 = st.columns([1.5, 1.5, 3], vertical_alignment="bottom")
+        gantt_download(proj, plan, "sch_gantt", where=c1)
+        if c2.button("Put in date order", key="sch_sort", disabled=dirty, **compat.stretch(),
+                     help="Re-lists the tasks by start date and renumbers them. The links follow the new numbers."):
+            rows = sorted(found["rows"], key=lambda t: (t["start"], t["wbs"]))
+            tasks, _ = schedule.normalize_tasks(rows)
+            new = schedule.revise(plan, tasks=tasks, edited=True)
+            _saved(store_plan(pid, new, plan_label(new, "put in date order")),
+                   "Tasks are now listed in date order.")
+            st.rerun()
+
+    with st.expander("Import a schedule", expanded=not has):
+        _import_box(proj, plan, today)
+    if has:
+        with st.expander("Baseline"):
+            if found["base_finish"]:
+                st.markdown(f"Baseline taken **{_mdy(found['base_set'])}**, finishing **{_mdy(found['base_finish'])}**. "
+                            f"The forecast finish is {_mdy(found['finish'])}"
+                            + (f", {_days(abs(found['moved']))} {'later' if found['moved'] > 0 else 'earlier'}."
+                               if found["moved"] else ", the same day."))
+            else:
+                st.markdown("No baseline yet. A baseline is a copy of the dates at one moment, so later "
+                            "changes can be measured against it. One is taken by itself the first time "
+                            "you save actual dates.")
+            if st.button("Take a new baseline from today's dates", key="sch_base", disabled=dirty):
+                new = schedule.take_baseline(plan, today)
+                _saved(store_plan(pid, new, plan_label(new, "new baseline")),
+                       "**Baseline taken.** From here on the page measures against today's dates.")
+                st.rerun()
+        with st.expander("Earlier versions"):
+            _versions(proj, plan)
+
+
+# ------------------------------------------------------------ for other pages
+
+def brief(pid, today):
+    """For the Today page: (lines for what is on today, lines that need the superintendent)."""
+    plan = schedule.read_plan(projects.latest_payload(pid, "timeline"))
+    found = schedule.standing(plan, today) if plan and plan.get("tasks") else None
+    if not found:
+        return None
+    on = [t for t in found["rows"] if t["state"] != "done" and t["start"] <= today <= t["end"]]
+    need = []
+    if found["to_start"]:
+        names = ", ".join(t["task"] for t in found["to_start"][:3])
+        more = len(found["to_start"]) - 3
+        need.append(f"{len(found['to_start'])} due to have started with no actual start: {names}"
+                    + (f" and {more} more" if more > 0 else ""))
+    if found["to_finish"]:
+        names = ", ".join(t["task"] for t in found["to_finish"][:3])
+        more = len(found["to_finish"]) - 3
+        need.append(f"{len(found['to_finish'])} under way and past the finish date: {names}"
+                    + (f" and {more} more" if more > 0 else ""))
+    if found["status"] and found["stale"] >= 5 and found["done"] < len(found["rows"]):
+        need.append(f"Last updated {_md(found['status'])}, {_days(found['stale'])} ago.")
+    if found["moved"] and found["moved"] > 0:
+        need.append(f"Finish is now {_mdy(found['finish'])}, {_days(found['moved'])} later than the baseline.")
+    return {"on": on, "need": need, "found": found}

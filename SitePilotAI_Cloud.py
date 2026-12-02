@@ -46,7 +46,7 @@ _MODULES = ["sp_config", "sp_compat", "sp_firebase", "sp_ai", "sp_projects", "sp
             "sp_viewer", "sp_ai_panel", "sp_estimator", "sp_daily", "sp_photos", "sp_punch",
             "sp_rfi_panel", "sp_notes", "sp_blocking", "sp_brief", "sp_revision",
             "sp_progress", "sp_inspect", "sp_markup", "sp_submittals", "sp_closeout", "sp_directory",
-            "sp_license", "sp_tutorial"]
+            "sp_license", "sp_tutorial", "sp_schedule", "sp_schedule_import", "sp_schedule_panel"]
 _IMPORT_LOCK = sys.__dict__.setdefault("_sitepilot_import_lock", threading.RLock())
 
 
@@ -105,6 +105,7 @@ progress, inspect_ = _m["sp_progress"], _m["sp_inspect"]
 markup, submittals, closeout = _m["sp_markup"], _m["sp_submittals"], _m["sp_closeout"]
 directory = _m["sp_directory"]
 license_, tutorial = _m["sp_license"], _m["sp_tutorial"]
+schedule_panel = _m["sp_schedule_panel"]
 
 st.markdown(THEME_CSS, unsafe_allow_html=True)
 
@@ -709,7 +710,7 @@ drawing_index = _ensure_index(proj, file_bytes, total_pages)
 with st.sidebar:
     _section("The AI panel", ai_panel.render, proj, file_bytes, drawing_index)
 
-TABS = ["Today", "Plan Room", "Progress", "Inspections", "Submittals", "Revisions", "Daily Report", "Notes",
+TABS = ["Today", "Plan Room", "Schedule", "Progress", "Inspections", "Submittals", "Revisions", "Daily Report", "Notes",
         "Punch List", "Blocking", "Photos", "RFIs", "Closeout", "Directory", "Estimator"]
 
 
@@ -739,7 +740,7 @@ _tour_go = tutorial.panel(True, TABS)
 if _tour_go:
     st.session_state._goto_tab = _tour_go
 
-(tab_today, tab_plans, tab_prog, tab_insp, tab_subm, tab_rev, tab_daily, tab_notes, tab_punch,
+(tab_today, tab_plans, tab_sched, tab_prog, tab_insp, tab_subm, tab_rev, tab_daily, tab_notes, tab_punch,
  tab_block, tab_photos, tab_rfi, tab_close, tab_dir, tab_est) = _main_tabs()
 
 
@@ -772,6 +773,9 @@ with tab_today:
 
 with tab_plans:
     _section("The plan room", _plan_room)
+
+with tab_sched:
+    _section("The schedule", schedule_panel.render, proj)
 
 with tab_prog:
     _section("Progress", progress.render, proj, drawing_index, file_bytes)
