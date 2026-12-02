@@ -257,6 +257,7 @@
     <button data-mk="cloud" title="Click two opposite corners; a revision cloud goes around them">Cloud</button>
     <button data-mk="arrow" title="Click where it starts, then what it points at">Arrow</button>
     <button data-mk="text" title="Click where the note goes">Note</button>
+    <button data-mk="move" title="Drag a markup to move it. Drag a cloud's corner to resize it, or an arrow's end to re-aim it">Move</button>
     <button data-mk="edit" title="Click a cloud, an arrow or a note to change its words">Edit text</button>
     <button data-mk="del" title="Click a markup to remove it">Remove</button>
     <button data-mk="rfi" title="Click a markup to start an RFI from it, with this sheet named">To RFI</button>
@@ -1061,7 +1062,7 @@
                         : "Full screen. Esc or Exit takes you back.", true);
     wrap.focus({ preventScroll: true });
   }
-  function busy() { return !!(draft || runDraft || calPts || findA || mkA || askCb || menuOpen); }     // something half done
+  function busy() { return !!(draft || runDraft || calPts || findA || mkA || mkDrag || askCb || menuOpen); }     // something half done
   // Esc in the browser's full screen never reaches this page: the browser takes
   // it. So if a line or an outline is half drawn, Esc drops only the browser's
   // layer and the drawing stays filled -- the next Esc cancels the line, as
@@ -1123,7 +1124,8 @@
                    arrow: "Click where the arrow starts, then what it points at.",
                    text: "Click where the note goes.", del: "Click a markup to remove it.",
                    rfi: "Click the markup the RFI is about.",
-                   edit: "Click a cloud, an arrow or a note to change its words." };
+                   edit: "Click a cloud, an arrow or a note to change its words.",
+                   move: "Drag a markup to move it. Drag a cloud's corner to resize it, or an arrow's end to re-aim it." };
   function mkUI() {
     var on = tool === "mk"; $("mkbar").style.display = on ? "flex" : "none";
     if (!on) return;
@@ -1178,6 +1180,11 @@
   function drawMk() {
     mkBoxes = {};
     (S.mk || []).forEach(function (m) { mkDraw(m, m === hoverMk); });
+    var hm = mkDrag ? mkDrag.m : (tool === "mk" && mkMode === "move" ? hoverMk : null);
+    if (hm) mkHandles(hm).forEach(function (h) {
+      ctx.fillStyle = "#fff"; ctx.strokeStyle = MK_RED; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.rect(h[0] - 4.5, h[1] - 4.5, 9, 9); ctx.fill(); ctx.stroke();
+    });
     if (pendingMk) mkDraw(pendingMk, true);
     else if (tool === "mk" && mkA && cur) mkDraw({ t: mkMode, pts: [mkA, cur] }, false);
   }
@@ -1189,6 +1196,60 @@
       else if (bx && sx >= bx[0] - 6 && sx <= bx[0] + bx[2] + 6 && sy >= bx[1] - 6 && sy <= bx[1] + bx[3] + 6) return m;
     }
     return null;
+  }
+  // ---- moving a markup ----
+  // What was grabbed decides what the drag does: an arrow's end moves that
+  // end, a cloud's corner moves that corner (the opposite one stays put),
+  // anywhere else moves the whole thing. Nothing is saved until the drop.
+  var mkDrag = null, GRIP = 13;
+  function mkHandles(m) {              // screen points of the ends / corners that can be dragged on their own
+    if (m.t === "arrow") return [toScreen(m.pts[0]), toScreen(m.pts[1])];
+    if (m.t === "cloud") {
+      var a = m.pts[0], b = m.pts[1];
+      return [toScreen(a), toScreen([b[0], a[1]]), toScreen(b), toScreen([a[0], b[1]])];
+    }
+    return [];
+  }
+  function mkGrab(sx, sy) {
+    var m = mkAt(sx, sy), L = S.mk || [], i, k, h;
+    // a corner or an end can be a little outside the shape's own hit area
+    for (i = L.length - 1; i >= 0 && !m; i--) {
+      h = mkHandles(L[i]);
+      for (k = 0; k < h.length; k++) if (Math.hypot(h[k][0] - sx, h[k][1] - sy) < GRIP) { m = L[i]; break; }
+    }
+    if (!m) return null;
+    var part = "all"; h = mkHandles(m);
+    for (k = 0; k < h.length; k++) if (Math.hypot(h[k][0] - sx, h[k][1] - sy) < GRIP) { part = k; break; }
+    return { m: m, part: part, from: toPaper(sx, sy), was: JSON.parse(JSON.stringify(m.pts)), moved: false };
+  }
+  function mkDragTo(sx, sy) {
+    var d = mkDrag, q = toPaper(sx, sy), W = A.page_w_in, H = A.page_h_in, was = d.was, m = d.m;
+    var cl = function (v, lo, hi) { return Math.max(lo, Math.min(hi, v)); };
+    if (d.part === "all") {
+      var xs = was.map(function (p) { return p[0]; }), ys = was.map(function (p) { return p[1]; });
+      var dx = cl(q[0] - d.from[0], -Math.min.apply(null, xs), W - Math.max.apply(null, xs));
+      var dy = cl(q[1] - d.from[1], -Math.min.apply(null, ys), H - Math.max.apply(null, ys));
+      m.pts = was.map(function (p) { return [p[0] + dx, p[1] + dy]; });
+    } else {
+      var x = cl(q[0], 0, W), y = cl(q[1], 0, H);
+      if (m.t === "arrow") { m.pts = [was[0].slice(), was[1].slice()]; m.pts[d.part] = [x, y]; }
+      else {                            // cloud corner k: 0 = a, 1 = (b.x, a.y), 2 = b, 3 = (a.x, b.y)
+        var a = was[0].slice(), b = was[1].slice();
+        if (d.part === 0 || d.part === 3) a[0] = x; else b[0] = x;
+        if (d.part === 0 || d.part === 1) a[1] = y; else b[1] = y;
+        if (Math.abs(b[0] - a[0]) < 0.12 || Math.abs(b[1] - a[1]) < 0.12) return;      // not inside out, not to nothing
+        m.pts = [a, b];
+      }
+    }
+    d.moved = true;
+  }
+  function mkDrop(cancel) {
+    var d = mkDrag; mkDrag = null; wrap.classList.remove("dragging");
+    if (!d) return;
+    if (cancel || !d.moved) { d.m.pts = d.was; draw(); if (!cancel) hint("Hold and drag it to where it goes.", true); return; }
+    d.m.pts = d.m.pts.map(function (p) { return [Math.round(p[0] * 1000) / 1000, Math.round(p[1] * 1000) / 1000]; });
+    ops.push({ mv: d.m.id, pts: d.was });
+    save(); refresh(); draw();
   }
   function mkAsk(m, need) {
     pendingMk = m; draw();
@@ -1208,6 +1269,7 @@
       if (!h) { hint("No markup there.", true); return; }
       S.mk = S.mk.filter(function (o) { return o !== h; }); hoverMk = null; save(); mkUI(); draw(); return;
     }
+    if (mkMode === "move") { hint(mkAt(sx, sy) ? "Hold and drag it to where it goes." : "Drag a markup to move it.", true); return; }
     if (mkMode === "edit") {
       var he = mkAt(sx, sy);
       if (!he) { hint("Click a cloud, an arrow or a note.", true); return; }
@@ -1660,6 +1722,10 @@
     if (calPts) { calPts = null; $("calbox").style.display = "none"; }
     else if (draft && draft.pts.length) { draft.pts.pop(); if (!draft.pts.length) draft = null; }
     else if (mkA) mkA = null;
+    else if (ops.length && ops[ops.length - 1] && ops[ops.length - 1].mv) {
+      var mvop = ops.pop(), mvm = (S.mk || []).filter(function (o) { return o.id === mvop.mv; })[0];
+      if (mvm) { mvm.pts = mvop.pts; save(); }
+    }
     else if (ops.length && ops[ops.length - 1] === "mk") { ops.pop(); if (S.mk && S.mk.length) { S.mk.pop(); save(); } }
     else if (S.items.length) {
       var op = ops.pop(), host = null;
@@ -1683,7 +1749,7 @@
       return;
     }
     if (runDraft) finishRun();
-    mkA = null; hoverMk = null;
+    mkA = null; hoverMk = null; if (mkDrag) mkDrop(true);
     tool = t; findA = null; hoverTrack = null; toggleMenu(false); refresh();
     hint(t === "track" ? trackHint() : t === "mk" ? MK_HINTS[mkMode] : (HINTS[t] || ""));
   }
@@ -1702,7 +1768,7 @@
     } else { sb.textContent = "Set scale  ▾"; sb.classList.add("warn"); }
     $("logbtn").textContent = "Log (" + S.items.length + ")";
     $("logbtn").classList.toggle("on", logOpen);
-    $("undo").disabled = !(S.items.length || draft || calPts || mkA || (ops.length && ops[ops.length - 1] === "mk"));
+    $("undo").disabled = !(S.items.length || draft || calPts || mkA || (ops.length && (ops[ops.length - 1] === "mk" || ops[ops.length - 1].mv)));
     renderLog(); draw();
   }
   function toggleLog(open) {
@@ -1971,7 +2037,11 @@
     try { wrap.setPointerCapture(e.pointerId); } catch (err) {}
     var l = local(e); ptrs[e.pointerId] = l;
     var ids = Object.keys(ptrs);
-    if (ids.length === 2) { down = null; pinch = Math.hypot(ptrs[ids[0]][0] - ptrs[ids[1]][0], ptrs[ids[0]][1] - ptrs[ids[1]][1]); return; }
+    if (ids.length === 2) { if (mkDrag) mkDrop(true); down = null; pinch = Math.hypot(ptrs[ids[0]][0] - ptrs[ids[1]][0], ptrs[ids[0]][1] - ptrs[ids[1]][1]); return; }
+    if (tool === "mk" && mkMode === "move" && !askCb) {
+      mkDrag = mkGrab(l[0], l[1]);
+      if (mkDrag) { down = null; hoverMk = mkDrag.m; wrap.classList.add("dragging"); draw(); return; }   // otherwise it's a pan
+    }
     down = { x: l[0], y: l[1], vx: V.x, vy: V.y, moved: false, shift: e.shiftKey, alt: e.altKey };
   });
   wrap.addEventListener("pointermove", function (e) {
@@ -1983,6 +2053,7 @@
       zoomAt((ptrs[ids[0]][0] + ptrs[ids[1]][0]) / 2, (ptrs[ids[0]][1] + ptrs[ids[1]][1]) / 2, d / pinch);
       pinch = d; return;
     }
+    if (mkDrag) { mkDragTo(l[0], l[1]); draw(); return; }
     if (down) {
       if (!down.moved && Math.hypot(l[0] - down.x, l[1] - down.y) > 4) { down.moved = true; wrap.classList.add("dragging"); }
       if (down.moved) { userMoved = true; V.x = down.vx + l[0] - down.x; V.y = down.vy + l[1] - down.y; apply(); return; }
@@ -1996,7 +2067,8 @@
     }
     if (tool === "mk") {
       cur = toPaper(l[0], l[1]);
-      var hm = (mkMode === "del" || mkMode === "rfi" || mkMode === "edit") ? mkAt(l[0], l[1]) : null;
+      var hm = (mkMode === "del" || mkMode === "rfi" || mkMode === "edit") ? mkAt(l[0], l[1])
+             : mkMode === "move" ? ((mkGrab(l[0], l[1]) || {}).m || null) : null;
       hoverMk = hm; draw();
       return;
     }
@@ -2014,6 +2086,7 @@
     delete ptrs[e.pointerId];
     if (Object.keys(ptrs).length < 2) pinch = 0;
     wrap.classList.remove("dragging");
+    if (mkDrag) { mkDrop(e.type !== "pointerup"); down = null; return; }
     if (down && !down.moved && e.type === "pointerup") click(l[0], l[1], e.shiftKey || down.shift, e.altKey || down.alt);
     down = null;
   }
@@ -2036,6 +2109,7 @@
     if ((e.ctrlKey || e.metaKey) && k === "z") { undo(); e.preventDefault(); return; }
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (k === "escape" && runDraft) { runDraft = null; trackUI(); draw(); return; }
+    if (k === "escape" && mkDrag) { mkDrop(true); return; }
     if (k === "escape" && mkA) { mkA = null; draw(); return; }
     if (k === "escape" && full && !busy()) { setFull(false); return; }
     if (k === "f" && e.shiftKey) { setFull(!full); return; }
@@ -2176,7 +2250,7 @@
       var st = args.state || {};
       S = { scale: st.scale || null, items: Array.isArray(st.items) ? st.items : [],
             track: Array.isArray(st.track) ? st.track : [], mk: Array.isArray(st.mk) ? st.mk : [] };
-      mkA = null; pendingMk = null; hoverMk = null;
+      mkA = null; pendingMk = null; hoverMk = null; mkDrag = null;
       findA = null; hoverTrack = null; runDraft = null;
       draft = null; calPts = null; cur = null; hot = null; tool = "pan"; scalesBusy = false; ops = []; hoverLink = null; hoverPin = null;
       wrap.classList.remove("link");
