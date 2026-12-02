@@ -40,6 +40,7 @@ The entry point calls into flat `sp_*` modules.
 | `sp_qa.py` | Ask-the-drawings, with smart sheet routing |
 | `sp_carry.py` | A re-issued set: records the set that leaves, matches old sheets to new by number, moves the work across |
 | `sp_find.py` | Word search across the whole set, from the PDF's own text |
+| `sp_lookahead.py` | The look-ahead: each activity coming up, cross-checked against submittals, RFIs, inspections, blocking and progress |
 | `sp_schedule.py` | The schedule's date maths: plan, actual dates, the update date, baseline; holiday calendars; the AI's first draft; the Gantt workbook |
 | `sp_schedule_import.py` | Reads a schedule that already exists: Excel, CSV, Microsoft Project XML |
 | `sp_schedule_panel.py` | The Schedule tab: edit, update, import, baseline, earlier versions |
@@ -477,6 +478,19 @@ One `pdftotext` pass per session gives a string of words per sheet; a search
 is a substring count over those. Opening a result boxes every hit on that
 sheet with the same word positions the sheet links use. A scanned set is
 reported as unsearchable, not as "no results".
+
+**The look-ahead is worked out, not kept** (`sp_lookahead.py`). Each time it
+is opened, every activity in the next few weeks is set against the other
+records, and a line is attached for one of four stated reasons: the schedule
+(an unfinished task it follows), a rule (closing a wall or ceiling waits on
+the in-wall inspections, the blocking and the rough-in marked on the
+drawings -- decided by the activity's name), the same word in both names
+("hood" and "hood"; words that say where, like "kitchen", don't count), or
+the same trade, and that last one only when the dates are a real problem.
+Every line shows its reason. The only thing stored is the superintendent's
+corrections -- a line taken off, a hold added by hand -- so the list can
+never drift from the logs it is read from. There is no AI in it: a
+look-ahead that might be inventing a hold cannot be handed to a sub.
 
 **The schedule is the job's, and it only moves when it is told something.**
 The AI's draft, or an imported file, is where it starts; after that it is

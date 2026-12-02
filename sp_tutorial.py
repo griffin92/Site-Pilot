@@ -180,6 +180,24 @@ LESSONS = {
                  "pm": {"en": "If the schedule lives in Microsoft Project or P6, keep it there and bring in a fresh copy whenever it changes. The current one is kept under **Earlier versions**.",
                         "es": "Si el programa vive en Microsoft Project o P6, mantenlo ahí y sube una copia nueva cada vez que cambie. El actual se conserva en **Earlier versions**."}},
     },
+    "lookahead": {
+        "tab": "Schedule",
+        "title": {"en": "Run the look-ahead", "es": "Revisa el look-ahead"},
+        "why": {"en": "It checks every activity coming up against the submittals, RFIs, inspections and blocking, so you find out what is in the way before the crew does.",
+                "es": "Compara cada actividad que viene con los submittals, RFIs, inspecciones y refuerzos, para que sepas qué estorba antes que la cuadrilla."},
+        "steps": {"en": ["Open **Schedule** and switch the view at the top to **Look-ahead**. Pick two, three or four weeks.",
+                         "Each activity shows what is in its way. Red needs action now, orange is coming up, and green **Clear to go** means nothing on record stands in front of it.",
+                         "The small grey words after each line say why it is there: the schedule, the same word in both names, or a rule such as closing up a wall.",
+                         "If a line isn't really in the way, open **Correct this list** and take it off; it stays off. Add anything the records don't know about, like an owner's decision.",
+                         "**Download look-ahead (PDF)** is the sheet for the weekly meeting. The Directory puts each sub's part in their email."],
+                  "es": ["Abre **Schedule** y cambia la vista de arriba a **Look-ahead**. Elige dos, tres o cuatro semanas.",
+                         "Cada actividad muestra qué le estorba. Rojo requiere acción ya, naranja es lo que viene, y el verde **Clear to go** significa que nada en los registros la detiene.",
+                         "Las palabras grises pequeñas después de cada línea dicen por qué está ahí: el programa, la misma palabra en ambos nombres, o una regla como cerrar un muro.",
+                         "Si una línea en realidad no estorba, abre **Correct this list** y quítala; no vuelve a aparecer. Agrega lo que los registros no saben, como una decisión del dueño.",
+                         "**Download look-ahead (PDF)** es la hoja para la junta semanal. El Directory pone la parte de cada subcontratista en su correo."]},
+        "role": {"super": {"en": "It is only as good as the logs behind it. A submittal with no lead time, or an inspection that isn't on the list, can't warn you.",
+                           "es": "Vale lo que valgan los registros. Un submittal sin tiempo de entrega, o una inspección que no está en la lista, no puede avisarte."}},
+    },
     "measure": {
         "tab": "Plan Room",
         "title": {"en": "Measure on a sheet", "es": "Mide sobre una hoja"},
@@ -441,12 +459,12 @@ LESSONS = {
 # The lessons each role lives in, in the order that suits them. Anything not
 # listed is still offered at the end, marked extra.
 CORE = {
-    "super": ["start", "planroom", "today", "schedule", "track", "punch", "inspect", "daily", "markup", "blocking",
+    "super": ["start", "planroom", "today", "schedule", "lookahead", "track", "punch", "inspect", "daily", "markup", "blocking",
               "directory", "notes"],
-    "pm": ["start", "planroom", "today", "schedule", "submittals", "rfi", "directory", "markup", "revisions", "ai",
+    "pm": ["start", "planroom", "today", "schedule", "lookahead", "submittals", "rfi", "directory", "markup", "revisions", "ai",
            "money", "closeout"],
-    "contractor": ["start", "today", "schedule", "track", "directory", "submittals", "money", "punch", "closeout"],
-    "other": ["start", "planroom", "today", "schedule", "measure", "markup", "track", "punch", "inspect", "daily",
+    "contractor": ["start", "today", "schedule", "lookahead", "track", "directory", "submittals", "money", "punch", "closeout"],
+    "other": ["start", "planroom", "today", "schedule", "lookahead", "measure", "markup", "track", "punch", "inspect", "daily",
               "submittals", "rfi", "directory", "ai", "blocking", "money", "revisions", "closeout", "notes"],
 }
 BY_GOAL = {"track": ["track", "inspect"], "subs": ["directory", "punch"],

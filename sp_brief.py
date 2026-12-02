@@ -20,6 +20,7 @@ import sp_compat as compat
 import sp_daily as daily
 import sp_directory as directory
 import sp_inspect as inspect_
+import sp_lookahead as lookahead
 import sp_notes as notes
 import sp_progress as progress
 import sp_punch as punch
@@ -188,6 +189,16 @@ def gather(proj, today=None):
         out.append({"title": "Schedule", "tab": "Schedule", "tone": "watch" if sched["need"] else "info",
                     "count": len(sched["need"]) or len(on), "lines": sched["need"] + on,
                     "clear": "Nothing on the schedule for today."})
+        ahead = lookahead.brief(proj, today)
+        if ahead:
+            found = ahead["found"]
+            out.append({"title": "Look-ahead", "tab": "Schedule", "set": {"sch_view": "Look-ahead"},
+                        "tone": "act" if ahead["lines"] else "info", "count": len(ahead["lines"]),
+                        "lines": ahead["lines"],
+                        "clear": (f"{len(found['rows'])} activities in the next three weeks, and nothing on "
+                                  f"record is in the way of any of them." if found["rows"] and not found["watch"]
+                                  else f"{found['watch']} of {len(found['rows'])} activities in the next three "
+                                       f"weeks have something to watch; nothing needs you today.")})
 
     # ---- yesterday's report --------------------------------------------------
     reports = daily._reports(pid)
@@ -254,9 +265,11 @@ def render(proj):
                         st.caption(f"and {len(s['lines']) - SHOW} more")
                 else:
                     st.caption(s["clear"] or "Nothing to report.")
-                if s["tab"] and st.button(f"Open {s['title']}", key=f"brief_go_{s['tab']}",
+                if s["tab"] and st.button(f"Open {s['title']}", key=f"brief_go_{s['title']}",
                                           **compat.stretch()):
                     st.session_state._goto_tab = s["tab"]
+                    for k, v in (s.get("set") or {}).items():      # which view of that tab to land on
+                        st.session_state[k] = v
                     st.rerun()
 
     with st.expander("As text, for the morning huddle or a message"):

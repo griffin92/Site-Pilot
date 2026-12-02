@@ -181,6 +181,16 @@ def _tasks(pid, c, start, end):
     return out
 
 
+def _in_the_way(pid, c, today, weeks):
+    """What the look-ahead found standing in front of this contact's activities."""
+    import sp_lookahead as lookahead            # (it reads this module's trades)
+    proj = st.session_state.get("active_project") or {}
+    proj = proj if proj.get("id") == pid else {"id": pid}
+    fits = lambda t: (_trade_fit(c, t["task"]) or _trade_fit(c, t.get("trade"))
+                      or (bool(t.get("trade")) and _named(c, t.get("trade"))))
+    return lookahead.for_trade(proj, fits, today, weeks)
+
+
 def _inspections(pid, c, start, end=None):
     out = []
     for i in sorted(inspect_._items(pid), key=lambda i: str(i.get("scheduled") or "9")):
@@ -280,6 +290,7 @@ def sections(pid, c, kind, today, weeks=2):
     end = today + timedelta(days=7 * weeks)
     if kind == "lookahead":
         return [("tasks", "On the schedule", _tasks(pid, c, today, end)),
+                ("holds", "In the way of that work", _in_the_way(pid, c, today, weeks)),
                 ("insp", "Inspections", _inspections(pid, c, today, end)),
                 ("deliv", "Deliveries expected", _deliveries(pid, c, today, end))]
     if kind == "inspection":

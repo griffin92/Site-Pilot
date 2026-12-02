@@ -23,6 +23,7 @@ from datetime import date, datetime, timedelta
 import streamlit as st
 
 import sp_compat as compat
+import sp_lookahead as lookahead
 import sp_projects as projects
 import sp_schedule as schedule
 import sp_schedule_import as sched_import
@@ -382,6 +383,12 @@ def render(proj):
                "Today page, the look-ahead and the emails to subs follow it.")
     for level, text in st.session_state.pop("_sch_msgs", []):
         getattr(st, level, st.info)(text)
+    # Two views of one schedule: the whole of it to keep, and the next few
+    # weeks set against everything else the job knows.
+    if st.radio("View", ["Schedule", "Look-ahead"], horizontal=True, key="sch_view",
+                label_visibility="collapsed") == "Look-ahead":
+        lookahead.render(proj)
+        return
 
     has = bool(plan and plan.get("tasks"))
     found = schedule.standing(plan, today) if has else None
