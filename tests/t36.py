@@ -1,0 +1,66 @@
+"""Finishes on an elevation: outline by type, label, mark along, roll up by finish."""
+from drive import *
+import re, json, os
+open("/tmp/sp_fake_names", "w").write("A-401 - INTERIOR ELEVATIONS")
+def exc(pg, tag):
+    e = pg.locator('[data-testid="stException"]')
+    if e.count(): print(f"!! EXCEPTION at {tag}:", e.first.inner_text()[:1500])
+    if pg.get_by_text("hit a problem").count(): print(f"!! SECTION PROBLEM at {tag}:", pg.locator("code").first.inner_text()[-1500:])
+def track(): return [t for v in json.load(open("/tmp/sp_fake_fb/db.json")).get("markups", {}).values() for t in json.loads(v.get("state_json") or "{}").get("track", [])]
+def nruns(): return sum(1 for l in open("/tmp/sp_timing.log") if l.startswith("TOTAL"))
+with sync_playwright() as p:
+    b = p.chromium.launch(); pg = b.new_context(viewport={"width":1536,"height":900}, color_scheme="dark").new_page()
+    errs=[]; pg.on("pageerror", lambda e: errs.append(str(e)))
+    open_project(pg, name="Finishes", pdf=f"{S}/testset10.pdf")
+    pg.get_by_role("button", name=re.compile("Index 1 sheet")).click(); settle(pg,5); exc(pg,"index")
+    IF = 'iframe[title="sp_viewer.sp_plan_viewer"]'; fr = pg.frame_locator(IF); main = pg.locator('[data-testid="stMain"]')
+    F = lambda: [x for x in pg.frames if "sp_plan_viewer" in x.url][0]
+    def at(x_in, y_in):
+        ib = pg.locator(IF).bounding_box(); r = F().evaluate("() => { const r = document.getElementById('stage').getBoundingClientRect(); return [r.left, r.top, r.width] }")
+        return ib["x"] + r[0] + x_in * r[2] / 36, ib["y"] + r[1] + y_in * r[2] / 36
+    legend = lambda: fr.locator("#tlegend").inner_text().replace("\n", " ")
+    mode = lambda m: (fr.locator(f'button[data-tm="{m}"]').click(), time.sleep(.25))
+    kind = lambda k: (fr.locator("#ttype").select_option(k), time.sleep(.3))
+    def outline(pts, label=None):
+        for q in pts: pg.mouse.click(*at(*q)); time.sleep(.18)
+        pg.keyboard.press("Enter"); time.sleep(.5)
+        if label: fr.locator("#aski").fill(label); fr.locator("#asky").click()
+        else: fr.locator("#askn").click()
+        time.sleep(.4)
+    fr.locator('button[data-tool="track"]').click(); time.sleep(.5); fr.locator("#tlayer").select_option("paint"); time.sleep(.3)
+    print("finish list:", fr.locator("#ttype option").all_inner_texts())
+    mode("add"); pg.mouse.click(*at(5, 8)); time.sleep(.4); print("no finish picked ->", fr.locator("#hint").inner_text()[:70])
+    kind("tile"); mode("add"); pg.mouse.click(*at(5, 8)); time.sleep(.5); print("no scale ->", fr.locator("#hint").inner_text()[:55])
+    fr.get_by_text('1/2" = 1\'-0"', exact=True).first.click(); time.sleep(.5)
+    fr.locator('button[data-tool="track"]').click(); time.sleep(.4); fr.locator("#tlayer").select_option("paint"); time.sleep(.3)
+    kind("tile"); mode("add"); outline([(3, 7.25), (19, 7.25), (19, 9), (3, 9)], "T-1")
+    print("tile outlined (16 x 1.75 in at 1/2 in = 32 x 3.5 ft = 112 SF):", legend())
+    kind("paint"); mode("add"); outline([(3, 4), (27, 4), (27, 7.25), (3, 7.25)])
+    kind("mural"); mode("add"); outline([(11, 4.5), (17, 4.5), (17, 7), (11, 7)], "GR-1")
+    kind("millwork"); mode("add"); outline([(19, 5), (26, 5), (26, 9), (19, 9)], "MW-3 back bar")
+    fr.locator("#ttype").select_option("+"); time.sleep(.5); fr.locator("#aski").fill("Venetian plaster"); fr.locator("#asky").click(); time.sleep(.5)
+    print("a finish not on the list -> in hand:", fr.locator("#ttype").input_value(), "| mode:", fr.locator('#trackbar button.on').inner_text())
+    outline([(3, 13), (15, 13), (15, 18), (3, 18)])
+    kind("*"); settle(pg, 2); print("all finishes (112 + 312 + 60 + 112 + 240 = 836 SF):", legend())
+    pg.locator(IF).screenshot(path=f"{S}/f1_outlined.png")
+    # ---- mark as you go
+    kind("tile"); mode("mark"); print("tile only:", legend())
+    pg.mouse.click(*at(8, 5)); time.sleep(.4); print("tapping the paint while Tile is in hand ->", fr.locator("#hint").inner_text()[:40])
+    for _ in range(3): pg.mouse.click(*at(8, 8.2)); time.sleep(.2)
+    kind("*"); pg.mouse.click(*at(14, 6)); time.sleep(.2); pg.mouse.click(*at(22, 8)); time.sleep(.2); pg.mouse.click(*at(22, 8)); time.sleep(.2); pg.mouse.click(*at(9, 15)); time.sleep(.2)
+    settle(pg, 3); print("after marking:", legend())
+    pg.mouse.move(*at(8, 8.4)); time.sleep(.5); pg.locator(IF).screenshot(path=f"{S}/f2_marked.png")
+    for t in track(): print("     stored:", t.get("f"), t.get("fn", ""), "| tag", t.get("tag", ""), "| stage", t["s"])
+    settle(pg, 2); a0 = nruns(); time.sleep(6); print("idle re-runs:", nruns() - a0)
+    pg.get_by_role("tab", name="Progress").first.click(); settle(pg, 3); exc(pg, "progress")
+    print("progress:", [t.replace("\n"," ")[:110] for t in main.locator('[data-testid="stMarkdownContainer"]:visible p').all_inner_texts() if "tracked" in t])
+    print("day lines:"); [print("     ", t[:120]) for t in main.locator('[data-testid="stMarkdownContainer"]:visible li').all_inner_texts() if "Finishes" in t]
+    pg.screenshot(path=f"{S}/f3_progress.png")
+    pg2 = b.new_context(viewport={"width":1536,"height":900}, color_scheme="dark").new_page(); pg2.goto(URL); settle(pg2,3)
+    pg2.get_by_role("button", name="Open project").click(); settle(pg2,2)
+    pg2.get_by_role("button", name="Load saved drawings").click(); settle(pg2,6); exc(pg2,"reopen")
+    pg2.get_by_role("tab", name="Plan Room").first.click(); settle(pg2,3)
+    fr2 = pg2.frame_locator(IF); fr2.locator('button[data-tool="track"]').click(); time.sleep(.5); fr2.locator("#tlayer").select_option("paint"); time.sleep(.4)
+    print("fresh session:", fr2.locator("#tlegend").inner_text().replace("\n"," "), "| named finish still offered:", "Venetian plaster" in fr2.locator("#ttype option").all_inner_texts())
+    print("errors", errs[:4]); b.close()
+os.remove("/tmp/sp_fake_names")

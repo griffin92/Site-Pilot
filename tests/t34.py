@@ -1,0 +1,70 @@
+"""Walls: find them from the fill, track them through four stages."""
+from drive import *
+import re, json, os
+open("/tmp/sp_fake_names", "w").write("A-111 - PARTITION PLAN")
+truth = json.load(open(f"{S}/testset9.json"))
+def exc(pg, tag):
+    e = pg.locator('[data-testid="stException"]')
+    if e.count(): print(f"!! EXCEPTION at {tag}:", e.first.inner_text()[:1500])
+    if pg.get_by_text("hit a problem").count(): print(f"!! SECTION PROBLEM at {tag}:", pg.locator("code").first.inner_text()[-1400:])
+def track(): return [t for v in json.load(open("/tmp/sp_fake_fb/db.json")).get("markups", {}).values() for t in json.loads(v.get("state_json") or "{}").get("track", [])]
+def nruns(): return sum(1 for l in open("/tmp/sp_timing.log") if l.startswith("TOTAL"))
+with sync_playwright() as p:
+    b = p.chromium.launch(); pg = b.new_context(viewport={"width":1536,"height":900}, color_scheme="dark").new_page()
+    errs=[]; pg.on("pageerror", lambda e: errs.append(str(e)))
+    open_project(pg, name="Walls", pdf=f"{S}/testset9.pdf")
+    pg.get_by_role("button", name=re.compile("Index 1 sheet")).click(); settle(pg,5); exc(pg,"index")
+    IF = 'iframe[title="sp_viewer.sp_plan_viewer"]'; fr = pg.frame_locator(IF); main = pg.locator('[data-testid="stMain"]')
+    F = lambda: [x for x in pg.frames if "sp_plan_viewer" in x.url][0]
+    def at(x_in, y_in):
+        ib = pg.locator(IF).bounding_box(); r = F().evaluate("() => { const r = document.getElementById('stage').getBoundingClientRect(); return [r.left, r.top, r.width] }")
+        return ib["x"] + r[0] + x_in * r[2] / 36, ib["y"] + r[1] + y_in * r[2] / 36
+    legend = lambda: fr.locator("#tlegend").inner_text().replace("\n", " ")
+    fr.locator('button[data-tool="track"]').click(); time.sleep(.5); fr.locator("#tlayer").select_option("wall"); time.sleep(.3)
+    print("palette:", fr.locator('#trackbar button:visible').all_inner_texts())
+    fr.locator('button[data-tm="find"]').click(); time.sleep(.3)
+    pg.mouse.move(*at(18, 8.0))
+    for _ in range(8): pg.mouse.wheel(0, -300); time.sleep(.12)
+    time.sleep(.5); pg.mouse.click(*at(18, 8.0)); time.sleep(.6)
+    print("no scale yet ->", fr.locator("#hint").inner_text()[:60])
+    fr.get_by_text('1/4" = 1\'-0"', exact=True).first.click(); time.sleep(.5)
+    fr.locator('button[data-tool="track"]').click(); time.sleep(.3); fr.locator("#tlayer").select_option("wall"); time.sleep(.2); fr.locator('button[data-tm="find"]').click(); time.sleep(.3)
+    pg.mouse.click(*at(18, 8.0)); settle(pg, 8); exc(pg, "find walls")
+    w = [t for t in track() if t["l"] == "wall"]
+    near = lambda a, r: all(abs(a[i][j] - r[i][j]) < 0.2 for i in (0,1) for j in (0,1))
+    print("after find:", legend(), "|", len(w), "walls saved, on a real wall:", sum(1 for t in truth if any(near(t, [x["pts"][0], x["pts"][-1]]) for x in w)), "of", len(truth), "| expected", round(sum(abs(a[0]-b[0]) + abs(a[1]-b[1]) for a, b in truth) * 4), "ft")
+    fr.locator("#zfit").click(); time.sleep(.8); pg.locator(IF).screenshot(path=f"{S}/w1_found.png")
+    # find again: nothing doubles up
+    fr.locator('button[data-tm="find"]').click(); time.sleep(.2); pg.mouse.click(*at(24, 10)); settle(pg, 8)
+    print("found a second time:", len([t for t in track() if t["l"] == "wall"]), "walls |", legend())
+    # stages: the long kitchen wall all the way, three others part way
+    fr.locator('button[data-tm="mark"]').click(); time.sleep(.2)
+    for _ in range(3): pg.mouse.click(*at(18, 8.0)); time.sleep(.15)
+    time.sleep(.3); print("at the covering stage with nothing open:", "asked" if fr.locator("#ask").is_visible() else "went straight through", "|", fr.locator("#hint").inner_text()[:75])
+    pg.mouse.click(*at(18, 8.0)); time.sleep(.15)
+    for _ in range(2): pg.mouse.click(*at(24, 10)); time.sleep(.15)
+    pg.mouse.click(*at(15, 14)); time.sleep(.15); pg.mouse.click(*at(10, 11.5)); time.sleep(.15)
+    pg.mouse.click(*at(18, 8.0)); time.sleep(.4); print("tap past the last stage ->", fr.locator("#hint").inner_text()[:50])
+    settle(pg, 3); print("after marking:", legend())
+    pg.mouse.move(*at(24, 12)); time.sleep(.5); pg.locator(IF).screenshot(path=f"{S}/w2_marked.png")
+    # one by hand
+    fr.locator('button[data-tm="add"]').click(); time.sleep(.2)
+    for q in ((26, 6), (26, 9)): pg.mouse.click(*at(*q)); time.sleep(.25)
+    pg.keyboard.press("Enter"); settle(pg, 3)
+    print("one drawn by hand (3 in = 12 ft):", legend())
+    settle(pg, 2); a0 = nruns(); time.sleep(6); print("idle re-runs:", nruns() - a0)
+    pg.get_by_role("tab", name="Progress").first.click(); settle(pg, 3); exc(pg, "progress")
+    print("progress:", [t.replace("\n"," ")[:95] for t in main.locator('[data-testid="stMarkdownContainer"]:visible p').all_inner_texts() if "tracked" in t])
+    print("metrics:", [m.replace("\n"," ") for m in main.locator('[data-testid="stMetric"]:visible').all_inner_texts()])
+    print("day lines:", [t[:100] for t in main.locator('[data-testid="stMarkdownContainer"]:visible li').all_inner_texts()])
+    pg.screenshot(path=f"{S}/w3_progress.png")
+    pg.get_by_role("tab", name="Today").first.click(); settle(pg, 3); exc(pg, "today")
+    print("today:", [t[:170] for t in main.locator('li:visible').all_inner_texts() if "Walls" in t])
+    pg2 = b.new_context(viewport={"width":1536,"height":900}, color_scheme="dark").new_page(); pg2.goto(URL); settle(pg2,3)
+    pg2.get_by_role("button", name="Open project").click(); settle(pg2,2)
+    pg2.get_by_role("button", name="Load saved drawings").click(); settle(pg2,6); exc(pg2,"reopen")
+    pg2.get_by_role("tab", name="Plan Room").first.click(); settle(pg2,3)
+    fr2 = pg2.frame_locator(IF); fr2.locator('button[data-tool="track"]').click(); time.sleep(.5); fr2.locator("#tlayer").select_option("wall"); time.sleep(.4)
+    print("fresh session:", fr2.locator("#tlegend").inner_text().replace("\n"," "))
+    print("errors", errs[:4]); b.close()
+os.remove("/tmp/sp_fake_names")

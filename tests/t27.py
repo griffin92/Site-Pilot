@@ -1,0 +1,92 @@
+"""Dismiss-with-a-reason, the watch list, and notes."""
+from drive import *
+import re, json, os
+def exc(pg, tag):
+    e = pg.locator('[data-testid="stException"]')
+    if e.count(): print(f"!! EXCEPTION at {tag}:", e.first.inner_text()[:1500])
+    if pg.get_by_text("hit a problem").count(): print(f"!! SECTION PROBLEM at {tag}:", pg.locator("code").first.inner_text()[-900:])
+alerts = lambda pg, pat: [x[:150].replace("\n"," ") for x in pg.locator('[data-testid="stAlertContainer"]').all_inner_texts() if re.search(pat, x)]
+def known():
+    rows = [json.loads(l) for l in open("/tmp/sp_fake_calls.jsonl")]
+    return [r["known"] for r in rows if "audit the attached" in r["prompt"].lower() or "coordination facts" in r["prompt"].lower()]
+with sync_playwright() as p:
+    b = p.chromium.launch(); pg = b.new_context(viewport={"width":1536,"height":900}, color_scheme="dark").new_page()
+    errs=[]; pg.on("pageerror", lambda e: errs.append(str(e)))
+    open_project(pg, name="Lessons2", pdf=f"{S}/testset2.pdf")
+    pg.get_by_role("button", name="Index 8 sheets").click(); settle(pg,5); exc(pg,"index")
+    sb = pg.locator('section[data-testid="stSidebar"]')
+    sb.get_by_text("Entire set").click(); settle(pg,2); sb.get_by_role("tab", name="Scan").click(); settle(pg,1)
+    # ---------- clash audit, then dismiss the water heater with a reason
+    open("/tmp/sp_fake_calls.jsonl","w").close()
+    sb.get_by_role("button", name="Clash Audit").click(); settle(pg,7); exc(pg,"clash")
+    box = sb.locator('[data-testid="stExpander"]').filter(has_text="Audit —")
+    print("first audit:", box.locator("summary").inner_text().replace("\n"," "), "| corrections sent:", [bool(k) for k in known()])
+    box.locator("summary").click(); settle(pg,1)
+    pg.screenshot(path=f"{S}/n1_findings.png")
+    box.get_by_role("button", name="Dismiss").nth(1).click(); time.sleep(.7)
+    pg.get_by_role("textbox", name="Why isn't this a problem?").fill("The water heater goes in the basement on the concrete slab, not on top of the walk-in cooler.")
+    pg.screenshot(path=f"{S}/n2_dismiss.png")
+    pg.get_by_role("button", name="Dismiss", exact=True).last.click(); settle(pg,3); exc(pg,"dismiss")
+    box = sb.locator('[data-testid="stExpander"]').filter(has_text="Audit —")
+    print("after dismissing:", box.locator("summary").inner_text().replace("\n"," "), "| still open:", box.get_by_role("button", name="Draft RFI").count() > 0, "| heater listed:", box.get_by_text("water heater WH-1").count())
+    box.get_by_text(re.compile("Show 1 dismissed")).click(); settle(pg,1.5)
+    print("dismissed list:", [t[:110] for t in box.locator('[data-testid="stCaptionContainer"]').all_inner_texts() if "You said" in t])
+    pg.screenshot(path=f"{S}/n3_dismissed.png")
+    # ---------- a note from the remaining finding
+    box.get_by_role("button", name="Note").first.click(); settle(pg,3); exc(pg,"note from finding")
+    box = sb.locator('[data-testid="stExpander"]').filter(has_text="Audit —")
+    print("finding now says:", [t for t in box.locator('[data-testid="stCaptionContainer"]').all_inner_texts() if "Noted" in t])
+    # ---------- run it again: the correction must reach both passes, and the heater must stay gone
+    open("/tmp/sp_fake_calls.jsonl","w").close()
+    sb.get_by_role("button", name="Clash Audit").click(); settle(pg,7); exc(pg,"clash 2")
+    ks = known(); box = sb.locator('[data-testid="stExpander"]').filter(has_text="Audit —")
+    print("second audit:", box.locator("summary").inner_text().replace("\n"," "), "| calls told the correction:", sum(1 for k in ks if "basement" in k), "of", len(ks))
+    print("   what the model was told:", ks[0][:60].replace("\n"," "), "...", ks[0][ks[0].find("- FACT"):][:150].replace("\n"," "))
+    if box.get_by_role("button", name="Draft RFI").count() == 0: box.locator("summary").click(); settle(pg,1)
+    print("   caption:", [t[:120] for t in box.locator('[data-testid="stCaptionContainer"]').all_inner_texts() if "corrected" in t])
+    # ---------- the correction is still visible, and can be taken back
+    lb = sb.locator('[data-testid="stExpander"]').filter(has_text="What you've taught the audits")
+    print("taught box:", lb.locator("summary").inner_text().replace("\n"," "))
+    lb.locator("summary").click(); settle(pg,1); pg.screenshot(path=f"{S}/n3b_taught.png")
+    print("   lists:", [t[:90] for t in lb.locator('[data-testid="stMarkdownContainer"] p').all_inner_texts() if "basement" in t])
+    # ---------- watch list
+    sb.get_by_role("button", name="Watch List").click(); settle(pg,7); exc(pg,"watch")
+    wb = sb.locator('[data-testid="stExpander"]').filter(has_text="Watch list —")
+    print("watch list:", wb.locator("summary").inner_text().replace("\n"," "))
+    wb.locator("summary").click(); settle(pg,1)
+    print("   pointable:", wb.get_by_role("button", name=re.compile("Show")).count(), "| unconfirmed:", [t[:80] for t in wb.locator('[data-testid="stCaptionContainer"]').all_inner_texts() if "⚠" in t])
+    pg.screenshot(path=f"{S}/n4_watch.png")
+    wb.get_by_role("button", name="Note").first.click(); settle(pg,3); exc(pg,"watch note")
+    wb = sb.locator('[data-testid="stExpander"]').filter(has_text="Watch list —")
+    wb.get_by_role("button", name=re.compile("Show")).first.click(); settle(pg,4); exc(pg,"watch show")
+    fr = pg.frame_locator('iframe[title="sp_viewer.sp_plan_viewer"]')
+    print("   show on drawing -> Plan Room:", pg.get_by_role("tab", name="Plan Room").first.get_attribute("aria-selected"), "| zoom", fr.locator("#pct").inner_text())
+    # ---------- notes tab
+    pg.get_by_role("tab", name="Notes").first.click(); settle(pg,2); exc(pg,"notes tab")
+    panel = pg.locator('[data-testid="stMain"]')
+    pg.get_by_label("New note").fill("Change out basement door with 2'-6\" width door before American Door order is shipped")
+    pg.get_by_role("button", name="Add note").click(); settle(pg,3); exc(pg,"add note")
+    print("notes:", [t for t in panel.locator('[data-testid="stCaptionContainer"]').all_inner_texts() if "open" in t])
+    print("   rows:", [t[:70] for t in panel.locator('[data-testid="stMarkdownContainer"] p').all_inner_texts() if "door" in t.lower() or "Hood" in t or "panel schedule" in t.lower()])
+    print("   origins:", [t[:60] for t in panel.locator('[data-testid="stCaptionContainer"]').all_inner_texts() if "from " in t])
+    pg.screenshot(path=f"{S}/n5_notes.png")
+    panel.locator('[data-testid="stCheckbox"]').first.click(); settle(pg,3); exc(pg,"tick")
+    print("after ticking one:", [t for t in panel.locator('[data-testid="stCaptionContainer"]').all_inner_texts() if "open" in t])
+    # ---------- everything survives a fresh session
+    pg2 = b.new_context(viewport={"width":1536,"height":900}, color_scheme="dark").new_page(); pg2.goto(URL); settle(pg2,3)
+    pg2.get_by_role("button", name="Open project").click(); settle(pg2,2)
+    pg2.get_by_role("button", name="Load saved drawings").click(); settle(pg2,5)
+    exc(pg2,"reopen")
+    pg2.get_by_role("tab", name="Notes").first.click(); settle(pg2,2)
+    print("fresh session notes:", [t for t in pg2.locator('[data-testid="stMain"] [data-testid="stCaptionContainer"]').all_inner_texts() if "open" in t])
+    sb2 = pg2.locator('section[data-testid="stSidebar"]'); sb2.get_by_role("tab", name="Scan").click(); settle(pg2,1.5)
+    print("fresh session audit:", sb2.locator('[data-testid="stExpander"]').filter(has_text="Audit —").locator("summary").inner_text().replace("\n"," "), "|", sb2.locator('[data-testid="stExpander"]').filter(has_text="Watch list —").locator("summary").inner_text().replace("\n"," "))
+    # ---------- forget the correction: the next audit is no longer told, and the finding returns
+    lb2 = sb2.locator('[data-testid="stExpander"]').filter(has_text="What you've taught the audits")
+    print("fresh session taught box:", lb2.locator("summary").inner_text().replace("\n"," "))
+    lb2.locator("summary").click(); settle(pg2,1); lb2.get_by_role("button", name="Forget").first.click(); settle(pg2,3); exc(pg2,"forget")
+    sb2.get_by_text("Entire set").click(); settle(pg2,2)
+    open("/tmp/sp_fake_calls.jsonl","w").close()
+    sb2.get_by_role("button", name="Clash Audit").click(); settle(pg2,7); exc(pg2,"clash 3")
+    print("after forgetting:", sb2.locator('[data-testid="stExpander"]').filter(has_text="Audit —").locator("summary").inner_text().replace("\n"," "), "| calls told anything:", sum(1 for k in known() if k), "| taught box left:", sb2.locator('[data-testid="stExpander"]').filter(has_text="What you've taught").count())
+    print("errors", errs[:4]); b.close()
