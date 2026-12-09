@@ -426,6 +426,9 @@ def _plan_settings():
         st.rerun()
 
 
+_AUTOLOAD = os.environ.get("SP_AUTOLOAD", "1") != "0"     # the older test scripts press the button
+
+
 def _drawing_setup(proj):
     """Shown when a project has no drawings loaded this session."""
     pid = proj["id"]
@@ -435,7 +438,13 @@ def _drawing_setup(proj):
         stored = proj.get("pdf_name")
         if stored and proj.get("pdf_path") and firebase.has_storage():
             st.caption(f"On file: {stored}")
-            if st.button("Load saved drawings", key="load_stored", type="primary"):
+            # Opening a project opens its drawings. Tried once per project per
+            # visit, so a file that can't be fetched leaves the button and the
+            # upload box here instead of trying again on every click.
+            tried = st.session_state.setdefault("_autoload_tried", set())
+            auto = _AUTOLOAD and pid not in tried
+            tried.add(pid)
+            if auto or st.button("Load saved drawings", key="load_stored", type="primary"):
                 with st.spinner("Retrieving drawing set..."):
                     data = projects.load_pdf(pid)
                 if data and _accept_drawings(proj, data, stored, save=False):

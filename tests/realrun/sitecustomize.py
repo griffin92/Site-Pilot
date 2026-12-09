@@ -3,7 +3,8 @@
 # the only layout where Streamlit's file watcher treats the sp_* modules the way Cloud does).
 import os, sys, time
 if os.environ.get("SP_REALRUN"):
-    os.environ.setdefault("SP_TEXT_INDEX", "0")     # see tests/app.py
+    os.environ.setdefault("SP_TEXT_INDEX", "0")
+    os.environ.setdefault("SP_AUTOLOAD", "0")       # they press "Load saved drawings"     # see tests/app.py
     sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
     try:
         import fake_genai

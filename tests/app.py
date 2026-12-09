@@ -5,6 +5,7 @@ os.chdir(ROOT)
 # The scripts written before sheets were named from their own text expect the AI to name them
 # (and press the Index button). Start the server with SP_TEXT_INDEX=1 to test the text reader.
 os.environ.setdefault("SP_TEXT_INDEX", "0")
+os.environ.setdefault("SP_AUTOLOAD", "0")       # they press "Load saved drawings"
 import fake_genai
 from google import genai
 genai.Client = fake_genai.Client
