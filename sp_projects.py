@@ -225,6 +225,26 @@ def _fetch_artifacts(pid, kind, skip_id=None):
     return sorted(out, key=lambda a: a.get("created", ""), reverse=True)
 
 
+def delete_artifacts(pid, kind, match=None):
+    """Delete a project's saved results of one kind: all of them, or only those
+    `match(record)` picks. Every saved copy goes (older runs too), so the one
+    before does not come back in its place. Returns (how many went, True if
+    none were left behind in the cloud)."""
+    gone, clean = 0, True
+    for a in list(_fetch_artifacts(pid, kind)):
+        if match and not match(a):
+            continue
+        if firebase.is_live() and not firebase.doc_delete(COL_ARTIFACTS, a.get("id")):
+            if a not in _local_artifacts().get(pid, []):
+                clean = False
+                continue
+        local = _local_artifacts().get(pid, [])
+        local[:] = [x for x in local if x.get("id") != a.get("id")]
+        gone += 1
+    _art_cache().pop((pid, kind), None)
+    return gone, clean
+
+
 def list_artifacts(pid, kind):
     """Artifacts of one kind for a project, newest first. The kind goes INTO
     the query so each stays well inside Firestore's result cap."""

@@ -156,6 +156,8 @@ def render(proj, file_bytes, drawing_index):
             st.rerun()
 
         _show_msgs("ask")
+        for text in st.session_state.pop("_del_msgs", []):
+            st.error(text)
         history = _history(pid)
         for n, turn in enumerate(reversed(history[-8:])):
             with st.expander(turn["q"][:60], expanded=(n == 0)):
@@ -164,6 +166,13 @@ def render(proj, file_bytes, drawing_index):
                 st.caption(f"{'Routed to' if turn.get('routed') else 'Searched'}: "
                            f"{turn.get('sheets', '')[:110]}"
                            + (f"  ·  {turn['time']}" if turn.get("time") else ""))
+                same = lambda a, turn=turn: (isinstance(a.get("payload"), dict)
+                                             and a["payload"].get("q") == turn["q"]
+                                             and a["payload"].get("time", "") == turn.get("time", ""))
+                if _delete(pid, f"qa_{_fid(turn['q'] + turn.get('time', ''))}", "this question and its answer",
+                           "qa", match=same):
+                    history.remove(turn)
+                    st.rerun()
 
     # --------------------------------------------------------------- SCAN
     with tab_scan:
@@ -233,6 +242,8 @@ def render(proj, file_bytes, drawing_index):
 
         # ---- Audit results ----
         audit = _payload(pid, "audit", "last_audit", "findings")
+        if audit is not None and _delete(pid, "audit", "the saved Clash Audit", "audit", "last_audit"):
+            st.rerun()
         if audit is not None:
             findings, gone = notes.split(pid, "clash", audit["findings"], "issue")
             covered = _coverage(audit)
@@ -282,6 +293,8 @@ def render(proj, file_bytes, drawing_index):
 
         # ---- Watch list ----
         watch = _payload(pid, "watch", "last_watch", "items")
+        if watch is not None and _delete(pid, "watch", "the saved Watch List", "watch", "last_watch"):
+            st.rerun()
         if watch is not None:
             items, gone = notes.split(pid, "watch", watch["items"], "item")
             covered = _coverage(watch)
@@ -326,6 +339,9 @@ def render(proj, file_bytes, drawing_index):
 
         # ---- Takeoff results ----
         takeoff = _payload(pid, "takeoff", "last_takeoff", "items")
+        if takeoff is not None and _delete(pid, "takeoff", "the saved Material Takeoff", "takeoff", "last_takeoff",
+                                           note="The Estimator prices from it, so it will have nothing to price until a takeoff is run again."):
+            st.rerun()
         if takeoff is not None:
             items = takeoff["items"]
             covered = _coverage(takeoff)
@@ -377,6 +393,33 @@ def render(proj, file_bytes, drawing_index):
 
 
 # ------------------------------------------------------------------ helpers
+
+def _delete(pid, key, what, kind, session_key=None, match=None, note=""):
+    """A Delete button that asks first. Returns True on the run the thing was
+    deleted (the caller reruns). `what` finishes the sentence "Delete ...?"."""
+    asking = st.session_state.get("_del_ask") == key
+    if not asking:
+        if st.button("Delete", key=f"del_{key}", help=f"Delete {what}. You'll be asked to confirm."):
+            st.session_state["_del_ask"] = key
+            st.rerun()
+        return False
+    st.warning(f"Delete {what}? This can't be undone." + (f" {note}" if note else ""))
+    yes, no = st.columns(2)
+    if no.button("Keep it", key=f"del_no_{key}", **compat.stretch()):
+        st.session_state.pop("_del_ask", None)
+        st.rerun()
+    if yes.button("Yes, delete", key=f"del_yes_{key}", type="primary", **compat.stretch()):
+        st.session_state.pop("_del_ask", None)
+        gone, clean = projects.delete_artifacts(pid, kind, match)
+        if session_key:
+            st.session_state.pop(session_key, None)
+        if not clean:
+            st.session_state.setdefault("_del_msgs", []).append(
+                "**Not fully deleted.** The saved copy could not be removed from the cloud, "
+                "so it may come back. Check your connection and delete it again.")
+        return True
+    return False
+
 
 def _history(pid):
     """Q&A history for the session, seeded from what's saved with the project
@@ -690,6 +733,8 @@ def _plan_tab(proj, file_bytes, scope, label_fn):
             st.download_button("Download (.md)", text.encode("utf-8"),
                                f"Lookahead_{made or 'latest'}.md", "text/markdown",
                                key="dl_look")
+            if _delete(pid, "look", "this look-ahead", "lookahead", "last_lookahead"):
+                st.rerun()
 
 
 def _plan_view(proj, plan, start, cal):
