@@ -16,6 +16,7 @@ import streamlit as st
 from PIL import Image, ImageOps
 
 import sp_ai as ai
+import sp_plan as plans
 import sp_firebase as firebase
 import sp_projects as projects
 import sp_compat as compat
@@ -169,7 +170,8 @@ def render(pid):
     photos = list_photos(pid)
     if not photos:
         st.info("No photos yet. Add jobsite photos to enable photo analysis and to check "
-                "the two-week look-ahead against the field.")
+                "the two-week look-ahead against the field." if plans.has_ai() else
+                "No photos yet. Add jobsite photos here, filed by area and date.")
         return
 
     areas = sorted({p.get("area") for p in photos if p.get("area")})
@@ -202,6 +204,8 @@ def render(pid):
             st.session_state.photo_shown = limit + PAGE
             st.rerun()
 
+    if not plans.has_ai():
+        return
     st.divider()
     st.markdown('<div class="module-tag">Photo Analysis</div>', unsafe_allow_html=True)
     focus = st.text_input("Focus the review (optional)",

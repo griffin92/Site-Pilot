@@ -23,6 +23,7 @@ from datetime import date, datetime, timedelta
 import streamlit as st
 
 import sp_compat as compat
+import sp_plan as plans
 import sp_lookahead as lookahead
 import sp_projects as projects
 import sp_schedule as schedule
@@ -395,12 +396,17 @@ def render(proj):
     ver = st.session_state.get("_sch_ver", 0)
 
     if not has:
-        st.info("**No schedule yet.** Three ways to start one:\n\n"
-                "1. **Bring in the one you have** — open *Import a schedule* below.\n"
-                "2. **Have the AI draft one from the drawings** — side panel, **Plan**, **Generate Timeline**. "
-                "It lands here to be corrected.\n"
-                "3. **Type it in** — add rows to the table below and save.")
-        if plan and plan.get("text"):
+        if plans.has_ai():
+            st.info("**No schedule yet.** Three ways to start one:\n\n"
+                    "1. **Bring in the one you have** — open *Import a schedule* below.\n"
+                    "2. **Have the AI draft one from the drawings** — side panel, **Plan**, **Generate Timeline**. "
+                    "It lands here to be corrected.\n"
+                    "3. **Type it in** — add rows to the table below and save.")
+        else:
+            st.info("**No schedule yet.** Two ways to start one:\n\n"
+                    "1. **Bring in the one you have** — open *Import a schedule* below.\n"
+                    "2. **Type it in** — add rows to the table below and save.")
+        if plan and plan.get("text") and plans.has_ai():
             st.caption("There is a written timeline from the AI with no dated tasks yet. In the side panel, "
                        "**Plan**, use **Build schedule from this timeline**.")
     else:

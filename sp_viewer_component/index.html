@@ -2032,9 +2032,16 @@
     m.textContent = "";
     var k = S.scale ? S.scale.k : null, h;
 
-    h = document.createElement("h4"); h.textContent = "Printed on this sheet"; m.appendChild(h);
     var found = (A.scales_for === sheetKey && A.scales_found) || null;
-    if (scalesBusy) {
+    // Reading the printed scales is an AI tool. On a plan without those the
+    // menu starts at "Calibrate", unless scales were already read for this sheet.
+    var canRead = A.can_read_scales !== false;
+    if (canRead || (found && found.length)) {
+      h = document.createElement("h4"); h.textContent = "Printed on this sheet"; m.appendChild(h);
+    }
+    if (!canRead && !(found && found.length)) {
+      /* nothing to offer here */
+    } else if (scalesBusy) {
       var w = document.createElement("div"); w.className = "note"; w.textContent = "Reading the sheet…"; m.appendChild(w);
     } else if (found && found.length) {
       found.forEach(function (f) {

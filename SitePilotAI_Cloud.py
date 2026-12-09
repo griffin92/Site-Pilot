@@ -47,7 +47,7 @@ _MODULES = ["sp_config", "sp_compat", "sp_firebase", "sp_ai", "sp_projects", "sp
             "sp_rfi_panel", "sp_notes", "sp_blocking", "sp_brief", "sp_revision",
             "sp_progress", "sp_inspect", "sp_markup", "sp_submittals", "sp_closeout", "sp_directory",
             "sp_license", "sp_tutorial", "sp_schedule", "sp_schedule_import", "sp_schedule_panel",
-            "sp_find", "sp_carry", "sp_lookahead", "sp_changes"]
+            "sp_find", "sp_carry", "sp_lookahead", "sp_changes", "sp_plan", "sp_sheetread"]
 _IMPORT_LOCK = sys.__dict__.setdefault("_sitepilot_import_lock", threading.RLock())
 
 
@@ -109,6 +109,7 @@ license_, tutorial = _m["sp_license"], _m["sp_tutorial"]
 schedule_panel = _m["sp_schedule_panel"]
 carry = _m["sp_carry"]
 changes = _m["sp_changes"]
+plans, sheetread = _m["sp_plan"], _m["sp_sheetread"]
 
 st.markdown(THEME_CSS, unsafe_allow_html=True)
 
@@ -274,8 +275,11 @@ def _accept_drawings(proj, data, filename, save, quiet=False):
         _flash("warning",
                f"**This is a different drawing set from the one this project was indexed "
                f"on** ({pages} sheets). The sheet index has been reset so names can't be "
-               f"attached to the wrong sheets — run the Sheet Indexer again. Work done on "
-               f"the previous set is kept, and is offered back once these sheets have their names.")
+               f"attached to the wrong sheets — "
+               + ("the new sheets are named from their own text, and the Sheet Indexer covers any "
+                  "that can't be read that way. " if sheetread.ENABLED else "run the Sheet Indexer again. ")
+               + "Work done on the previous set is kept, and is offered back once these sheets "
+                 "have their names.")
 
     if save:
         status = projects.save_pdf(pid, data, filename, sig)
@@ -361,11 +365,65 @@ def _drawings_settings(proj, loaded):
     sure = st.checkbox("Remove the drawings without loading new ones", key="dwg_rm_sure")
     if sure and st.button("Remove drawings", key="dwg_rm_go", **compat.stretch()):
         _remove_drawings(proj)
-    st.caption("Notes, daily reports, RFIs, the punch list, inspections, submittals, closeout "
-               "and photos stay as they are. Measurements, markups, tracked progress, pins and "
-               "blocking marks belong to the set they were made on. When a new set is loaded and "
-               "its sheets are named, they are offered back, sheet number for sheet number.")
+    full = plans.has_tab("Submittals")
+    st.caption("Notes, daily reports, RFIs, the punch list, inspections"
+               + (", submittals, closeout" if full else "")
+               + " and photos stay as they are. Measurements, markups, tracked progress"
+               + (", pins and blocking marks" if full else " and pins")
+               + " belong to the set they were made on. When a new set is loaded and "
+                 "its sheets are named, they are offered back, sheet number for sheet number.")
     carry.settings(proj, proj.get("drawing_index") or {})
+    _rename_sheet(proj)
+
+
+def _rename_sheet(proj):
+    """In Settings: put right a sheet name that was read wrong."""
+    index = proj.get("drawing_index") or {}
+    if not index:
+        return
+    with st.expander("Rename a sheet"):
+        pages = sorted(int(k) for k in index)
+        page = st.selectbox("Sheet", pages, key="rn_page",
+                            format_func=lambda n: f"{n}. {index.get(str(n), '')}"[:60])
+        new = st.text_input("Name", value=str(index.get(str(page), "")), key=f"rn_name_{page}",
+                            help="Number first, the way it reads on the sheet: A-101 - Floor Plan. "
+                                 "The click-throughs on the drawings go by that number.")
+        if st.button("Save name", key="rn_go"):
+            new = new.strip()[:70]
+            if new and new != index.get(str(page)):
+                status = projects.save_drawing_index(proj["id"], {**index, str(page): new})
+                note = projects.save_note(status)
+                _flash("warning" if note else "success", note or f"Sheet {page} is now named {new}.")
+                st.rerun()
+
+
+_PLAN_CHOICES = {"company": "Everything", "super": "Superintendent"}
+
+
+def _plan_settings():
+    """In Settings: which plan this copy runs as."""
+    st.divider()
+    st.markdown("**Plan**")
+    wrong = plans.problem()
+    if wrong:
+        st.warning(wrong)
+    if plans.fixed():
+        st.caption(f"This copy is on the {plans.name()} plan.")
+        return
+    keys = list(_PLAN_CHOICES)
+    now = plans.current() if plans.current() in keys else "company"
+    pick = st.radio("Run this copy as", keys, index=keys.index(now), key="plan_pick", horizontal=True,
+                    format_func=_PLAN_CHOICES.get,
+                    help="Superintendent is the plan for one person in the field: no AI tools, and "
+                         "without the Submittals, Blocking, Changes, Closeout and Estimator tabs. "
+                         "Switching deletes nothing. Work on a tab that is put away is there "
+                         "when the tab comes back.")
+    if pick != now:
+        kept = plans.choose(pick)
+        _flash("success" if kept else "info",
+               f"Now running as {_PLAN_CHOICES[pick]}."
+               + ("" if kept else " That holds for this visit only: it could not be saved."))
+        st.rerun()
 
 
 def _drawing_setup(proj):
@@ -396,9 +454,53 @@ def _drawing_setup(proj):
                     st.rerun()
 
 
+def _read_names_from_text(proj, file_bytes, total, index):
+    """The first thing done to a set with unnamed sheets: read the sheet numbers
+    out of the drawing's own text. No AI, a few seconds, once per set. Returns
+    True when it named anything (the caller reruns so every tab sees it)."""
+    pid = proj["id"]
+    sig = proj.get("pdf_sig") or ai.doc_key(file_bytes)
+    if not sheetread.ENABLED or (proj.get("index_read") or {}).get("sig") == sig:
+        return False
+    unnamed = analysis.unnamed_pages(index)
+    fresh = len(unnamed) >= total
+    bar = st.progress(0, text="Reading the sheet numbers from the drawings...")
+
+    def cb(done, tot):
+        bar.progress(min(100, int(done / max(1, tot) * 100)),
+                     text=f"Reading the sheet numbers from the drawings: sheet {done} of {tot}")
+
+    try:
+        names, facts = sheetread.read(file_bytes, total, cb, only_pages=unnamed)
+    except Exception:
+        names, facts = {}, {"blank": []}          # never in the way of opening the set
+    bar.empty()
+    for p, name in names.items():
+        index[str(p)] = name
+    if names:
+        st.session_state.index_save_status = projects.save_drawing_index(pid, index)
+    projects.update_project(pid, index_read={"sig": sig, "named": len(names), "of": len(unnamed),
+                                             "blank": len(facts.get("blank") or [])})
+    if not names:
+        return False
+    left = len(unnamed) - len(names)
+    slow = facts.get("stopped_at") or 0
+    _flash("success" if not left else "info",
+           f"Read {len(names)} of {len(unnamed)} sheet numbers straight from the drawings."
+           + (f" {left} could not be read that way and are listed at the top of the page." if left else "")
+           + (f" This file is slow to read, so the reading stopped at sheet {slow} of {total}." if slow else ""))
+    if fresh:
+        st.session_state._goto_tab = "Plan Room"   # a set just named is one you are about to look at
+    return True
+
+
 def _ensure_index(proj, file_bytes, total):
     """Index once per project, then never again — this is the whole point of
-    project persistence."""
+    project persistence.
+
+    The sheet numbers are read from the drawing's own text first. What is left
+    after that (a scanned sheet, a title block with no number in its text) can
+    be read by the AI from a picture of the title block, or typed in."""
     pid = proj["id"]
     index = dict(proj.get("drawing_index") or {})
 
@@ -413,10 +515,43 @@ def _ensure_index(proj, file_bytes, total):
     if named >= total:
         return index
 
+    if _read_names_from_text(proj, file_bytes, total, index):
+        st.rerun()
+
+    tried_text = bool((proj.get("index_read") or {}).get("sig")) and sheetread.ENABLED
+    no_text = tried_text and (proj.get("index_read") or {}).get("blank", 0) >= len(unnamed)
+    ai_tools, ai_key = plans.has_ai(), ai.has_key()
+
     with st.container(border=True, key="spcard_index"):
         st.markdown('<div class="module-tag">Sheet Indexer</div>', unsafe_allow_html=True)
 
-        if named == 0:
+        why = ("These sheets have no text in them, which is what a scanned set looks like."
+               if no_text else
+               "Those sheets have no sheet number in their text: usually a scanned or rotated "
+               "sheet, or a title block drawn as lines instead of lettering.")
+        if tried_text and named:
+            lead = (f"{named} of {total} sheets were named from the drawing's own text. "
+                    f"{len(unnamed)} were not. {why}")
+        elif tried_text:
+            lead = f"The sheet numbers could not be read from this file. {why}"
+        else:
+            lead = ""
+
+        if not ai_key:
+            # No AI on this copy at all: say what is left and how to finish by hand.
+            st.caption((lead or f"{len(unnamed)} of {total} sheets have no name yet.")
+                       + " Type their names below. Sheets without one keep their page number and "
+                         "stay fully usable; only the click-throughs to them are missing.")
+            label, target = "", None
+        elif tried_text:
+            how = ("The AI can read them from a picture of each title block, or name them by hand below."
+                   if ai_tools else
+                   "They can be read from a picture of each title block, or named by hand below.")
+            st.caption(f"{lead} {how}")
+            label = (f"Read {len(unnamed)} sheets with the AI" if ai_tools
+                     else f"Read the {len(unnamed)} remaining sheets")
+            target = unnamed if named else None
+        elif named == 0:
             st.caption("Reads each title block to name your sheets. Runs once per project — "
                        "after this, sheets are named everywhere and AI questions can be "
                        "routed to the right sheet automatically.")
@@ -438,9 +573,10 @@ def _ensure_index(proj, file_bytes, total):
             def _checkpoint(partial):
                 projects.save_drawing_index(pid, partial)
 
-            new_index, failures, diagnosis = analysis.build_index(
-                file_bytes, total, cb, only_pages=only, existing=index,
-                save_cb=_checkpoint)
+            with plans.background_ai():         # naming sheets is plumbing on every plan
+                new_index, failures, diagnosis = analysis.build_index(
+                    file_bytes, total, cb, only_pages=only, existing=index,
+                    save_cb=_checkpoint)
             st.session_state.index_save_status = projects.save_drawing_index(pid, new_index)
             st.session_state.index_failures = failures
             st.session_state.index_diagnosis = diagnosis
@@ -449,13 +585,14 @@ def _ensure_index(proj, file_bytes, total):
             st.session_state._goto_tab = "Plan Room"
             st.rerun()
 
-        c_run, c_all, _ = st.columns([2, 1, 3])
-        with c_run:
-            if st.button(label, key="run_index", type="primary"):
-                _run(target)
-        with c_all:
-            if target is not None and st.button("Re-index all", key="run_index_all"):
-                _run(None)
+        if label:
+            c_run, c_all, _ = st.columns([2, 1, 3])
+            with c_run:
+                if st.button(label, key="run_index", type="primary"):
+                    _run(target)
+            with c_all:
+                if target is not None and ai_tools and st.button("Re-index all", key="run_index_all"):
+                    _run(None)
 
         if st.session_state.get("index_save_status") == "lost":
             st.error("**Indexing finished but could not be saved to the cloud.** The names "
@@ -496,8 +633,9 @@ def _ensure_index(proj, file_bytes, total):
                        f"and stay fully usable — or name them by hand below.")
 
         # Manual override -- some title blocks simply aren't machine-readable
-        with st.expander(f"Name sheets manually ({len(unnamed)} unnamed)", expanded=False):
-            st.caption("Faster than re-running the AI if only a few are missing.")
+        with st.expander(f"Name sheets manually ({len(unnamed)} unnamed)", expanded=not ai_key):
+            st.caption("Faster than re-running the AI if only a few are missing." if ai_tools and ai_key
+                       else "Type the number first, the way it reads on the sheet: A-101 - Floor Plan.")
             edited = {}
             for p in unnamed[:25]:
                 edited[p] = st.text_input(f"Sheet {p}", value="", key=f"manual_{p}",
@@ -692,6 +830,7 @@ with c_set:
                 else:
                     st.warning("The project needs a name.")
         _drawings_settings(proj, bool(file_bytes))
+        _plan_settings()
         _license_settings()
 with c_sw:
     if st.button("Projects", key="switch", help="Close this project and open another",
@@ -715,12 +854,15 @@ except ValueError as e:
 
 drawing_index = _ensure_index(proj, file_bytes, total_pages)
 
-# AI drawer in the collapsible sidebar; drawings own the canvas
+# The drawer in the collapsible sidebar; drawings own the canvas. On a plan
+# without the AI tools it holds Find and nothing else.
 with st.sidebar:
-    _section("The AI panel", ai_panel.render, proj, file_bytes, drawing_index)
+    if plans.has_ai():
+        _section("The AI panel", ai_panel.render, proj, file_bytes, drawing_index)
+    else:
+        _section("Find", ai_panel.render_find, proj, file_bytes, drawing_index)
 
-TABS = ["Today", "Plan Room", "Schedule", "Progress", "Inspections", "Submittals", "Revisions", "Daily Report", "Notes",
-        "Punch List", "Blocking", "Photos", "RFIs", "Changes", "Closeout", "Directory", "Estimator"]
+TABS = plans.tabs()          # what this copy's plan includes (sp_plan is the one place that says)
 
 
 def _main_tabs():
@@ -731,6 +873,8 @@ def _main_tabs():
     are on another tab. Older Streamlit has none of this; there the tabs
     still work and the user clicks across themselves."""
     want = st.session_state.pop("_goto_tab", None)
+    if st.session_state.get("main_tab") not in TABS:
+        st.session_state.pop("main_tab", None)       # the plan changed and that tab went away
     try:
         if want in TABS:
             st.session_state["main_tab"] = want
@@ -738,7 +882,7 @@ def _main_tabs():
         st.session_state["_tabs_tracked"] = True
         return tabs
     except TypeError:
-        if want:
+        if want in TABS:
             _flash("info", f"Open the **{want}** tab — it's ready for you there.")
         return st.tabs(TABS)
 
@@ -751,8 +895,7 @@ if _tour_go:
 # Work left on a previous issue of the drawings, offered once the new sheets are named.
 _section("The work from the previous set", carry.offer, proj, file_bytes, drawing_index)
 
-(tab_today, tab_plans, tab_sched, tab_prog, tab_insp, tab_subm, tab_rev, tab_daily, tab_notes, tab_punch,
- tab_block, tab_photos, tab_rfi, tab_chg, tab_close, tab_dir, tab_est) = _main_tabs()
+_tab = dict(zip(TABS, _main_tabs()))
 
 
 def _showing(name):
@@ -762,6 +905,12 @@ def _showing(name):
     return (st.session_state.get("main_tab") or TABS[0]) == name
 
 
+def _in_tab(name, title, draw, *args, **kwargs):
+    """Draw one tab's section, if this plan has that tab."""
+    if name in _tab:
+        with _tab[name]:
+            _section(title, draw, *args, **kwargs)
+
 
 def _plan_room():
     active = viewer.sheet_picker(drawing_index)
@@ -769,7 +918,8 @@ def _plan_room():
         viewer.render(proj, file_bytes, active,
                       drawing_index.get(str(active), f"Page {active}"), drawing_index,
                       pins=punch.pins_for(proj["id"], proj.get("pdf_sig", ""), active),
-                      marks=blocking.marks_for(proj["id"], proj.get("pdf_sig", ""), active),
+                      marks=(blocking.marks_for(proj["id"], proj.get("pdf_sig", ""), active)
+                             if "Blocking" in _tab else None),
                       track={"gate": inspect_.cover_gate(proj["id"]),
                              "photo_ids": progress.photo_ids(proj["id"], proj.get("pdf_sig", ""), active)})
         progress.photo_panel(proj, active)
@@ -780,59 +930,26 @@ def _plan_room():
             viewer.thumbnail_rail(file_bytes, drawing_index, active)
 
 
-with tab_today:
-    _section("Today's brief", brief.render, proj)
-
-with tab_plans:
-    _section("The plan room", _plan_room)
-
-with tab_sched:
-    _section("The schedule", schedule_panel.render, proj)
-
-with tab_prog:
-    _section("Progress", progress.render, proj, drawing_index, file_bytes)
-
-with tab_insp:
-    _section("Inspections", inspect_.render, proj)
-
-with tab_subm:
-    _section("Submittals", submittals.render, proj)
-
-with tab_chg:
-    _section("Changes", changes.render, proj)
-
-with tab_close:
-    _section("Closeout", closeout.render, proj)
-
-with tab_dir:
-    _section("Directory", directory.render, proj, drawing_index)
-
-with tab_rev:
-    _section("Revision compare", lambda: revision.render(
-        proj, file_bytes, drawing_index, showing=_showing("Revisions")))
-
-with tab_daily:
-    _section("The daily report", daily.render, proj)
-
-with tab_notes:
-    _section("Notes", notes.render, proj)
-
-with tab_punch:
-    _section("The punch list", punch.render, proj, drawing_index)
-
-with tab_block:
-    _section("Blocking", lambda: blocking.render(
-        proj, file_bytes, drawing_index, ai_panel.current_scope(drawing_index)))
-
-with tab_photos:
-    _section("Photos", photos.render, proj["id"])
-
-with tab_rfi:
-    _section("The RFI log", rfi_panel.render, proj, drawing_index)
-
-with tab_est:
-    _section("The estimator", lambda: estimator.render(
-        proj, file_bytes, drawing_index, ai_panel.current_scope(drawing_index)))
+_in_tab("Today", "Today's brief", brief.render, proj)
+_in_tab("Plan Room", "The plan room", _plan_room)
+_in_tab("Schedule", "The schedule", schedule_panel.render, proj)
+_in_tab("Progress", "Progress", progress.render, proj, drawing_index, file_bytes)
+_in_tab("Inspections", "Inspections", inspect_.render, proj)
+_in_tab("Submittals", "Submittals", submittals.render, proj)
+_in_tab("Changes", "Changes", changes.render, proj)
+_in_tab("Closeout", "Closeout", closeout.render, proj)
+_in_tab("Directory", "Directory", directory.render, proj, drawing_index)
+_in_tab("Revisions", "Revision compare", lambda: revision.render(
+    proj, file_bytes, drawing_index, showing=_showing("Revisions")))
+_in_tab("Daily Report", "The daily report", daily.render, proj)
+_in_tab("Notes", "Notes", notes.render, proj)
+_in_tab("Punch List", "The punch list", punch.render, proj, drawing_index)
+_in_tab("Blocking", "Blocking", lambda: blocking.render(
+    proj, file_bytes, drawing_index, ai_panel.current_scope(drawing_index)))
+_in_tab("Photos", "Photos", photos.render, proj["id"])
+_in_tab("RFIs", "The RFI log", rfi_panel.render, proj, drawing_index)
+_in_tab("Estimator", "The estimator", lambda: estimator.render(
+    proj, file_bytes, drawing_index, ai_panel.current_scope(drawing_index)))
 
 # Last, so it can react to a pin dropped or clicked in the viewer this run
 _section("The punch item", punch.maybe_dialog, proj, drawing_index)

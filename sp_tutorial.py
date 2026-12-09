@@ -18,6 +18,7 @@ it ends. Any lesson can be opened from the list, so nothing is lost by that.
 import streamlit as st
 
 import sp_compat as compat
+import sp_plan as plans
 
 LANGS = {"en": "English", "es": "Español"}
 
@@ -83,12 +84,12 @@ LESSONS = {
                 "es": "Todo lo demás depende de un proyecto y de su juego de planos."},
         "steps": {"en": ["On the opening page, type the job's name under **New Project** and click **Create**.",
                          "Under **Load Drawings**, upload the set as one PDF. The limit is 200 MB; if yours is bigger, open **If the drawing set is too big to upload** under these steps.",
-                         "Click the **Index sheets** button (it shows how many sheets you have). The program reads every title block and names the sheets. It only has to do this once per set.",
+                         "The program reads the sheet numbers out of the drawings as the set opens and names the sheets by itself. It only has to do this once per set. If some sheets could not be read that way (a scanned set, usually), a **Sheet Indexer** box at the top of the page says which and what to do.",
                          "If a sheet comes in without a name, open **Name sheets manually** and type it.",
                          "To swap in a newer set later, use **Settings**, then **Drawings**. Once its sheets are named, the program offers to bring your measurements, progress, markups and pins over, sheet number for sheet number."],
                   "es": ["En la página inicial, escribe el nombre de la obra en **New Project** y haz clic en **Create**.",
                          "En **Load Drawings**, sube el juego de planos como un solo PDF. El límite es 200 MB; si el tuyo pesa más, abre **Si el juego de planos es demasiado grande para subirlo** debajo de estos pasos.",
-                         "Haz clic en el botón **Index sheets** (muestra cuántas hojas tienes). El programa lee cada cuadro de título y nombra las hojas. Solo se hace una vez por juego.",
+                         "El programa lee los números de hoja en los planos al abrir el juego y nombra las hojas por sí solo. Solo se hace una vez por juego. Si algunas hojas no se pudieron leer así (casi siempre un juego escaneado), un cuadro **Sheet Indexer** arriba de la página dice cuáles y qué hacer.",
                          "Si una hoja queda sin nombre, abre **Name sheets manually** y escríbelo.",
                          "Para cambiar a un juego más reciente después, usa **Settings** y luego **Drawings**. Cuando sus hojas tengan nombre, el programa ofrece pasar tus mediciones, avance, marcas y pines, hoja por hoja según su número."]},
         # A sub-section, folded shut under the steps: only the people who hit the limit need it.
@@ -494,19 +495,53 @@ BY_GOAL = {"track": ["track", "inspect"], "subs": ["directory", "punch"],
            "money": ["measure", "money"]}
 
 
+# What a lesson says instead on a plan without the AI tools.
+# {lesson: {step number: the words to use, or None to leave the step out}}
+NO_AI = {
+    "schedule": {0: {
+        "en": "Open **Schedule**. If you already have a schedule, open **Import a schedule** and upload it: "
+              "an Excel workbook, a .csv, or a Microsoft Project XML file. If you don't, type your "
+              "activities into the schedule table.",
+        "es": "Abre **Schedule**. Si ya tienes un programa, abre **Import a schedule** y súbelo: un libro "
+              "de Excel, un .csv o un archivo XML de Microsoft Project. Si no, escribe tus actividades "
+              "en la tabla del programa."}},
+    "daily": {2: {"en": "Type the work done.", "es": "Escribe el trabajo realizado."}, 3: None},
+    "rfi": {1: {"en": "Click **Review RFI**. Read it over and correct it before it goes out.",
+                "es": "Haz clic en **Review RFI**. Léelo y corrígelo antes de enviarlo."}},
+}
+
+
+def steps(lid, lang):
+    """A lesson's steps as this copy's plan should read them."""
+    out = list(LESSONS[lid]["steps"][lang])
+    if plans.has_ai():
+        return out
+    swap = NO_AI.get(lid, {})
+    return [swap[k][lang] if k in swap else text
+            for k, text in enumerate(out) if not (k in swap and swap[k] is None)]
+
+
+def in_plan(lid):
+    """Is this lesson about something this copy's plan includes?"""
+    lesson = LESSONS[lid]
+    if lesson.get("side") and not plans.has_ai():
+        return False                                    # the lesson on the AI side panel
+    return lesson.get("tab") is None or plans.has_tab(lesson["tab"])
+
+
 def plan(profile):
     """-> (lesson ids in order, how many of them are the core for this person)."""
     role = profile.get("role") if profile.get("role") in CORE else "other"
-    core = list(CORE[role])
+    core = [x for x in CORE[role] if in_plan(x)]
     lead = [x for x in ("start", "planroom") if x in core] or ["start"]
     wanted = []
     for g in profile.get("goals") or []:
         for x in BY_GOAL.get(g, []):
-            if x not in wanted and x not in lead:
+            if x not in wanted and x not in lead and in_plan(x):
                 wanted.append(x)
     order = lead + wanted + [x for x in core if x not in lead and x not in wanted]
     n_core = len(order)
-    order += [x for x in LESSONS if x not in order]
+    order += [x for x in LESSONS if x not in order and in_plan(x)]
     return order, n_core
 
 
@@ -613,7 +648,7 @@ def panel(has_drawings, tabs=()):
             st.rerun()
         st.progress((i + 1) / len(order))
         st.markdown(f"**{_t('why', lang)}:** {lesson['why'][lang]}")
-        st.markdown("\n".join(f"{k + 1}. {s}" for k, s in enumerate(lesson["steps"][lang])))
+        st.markdown("\n".join(f"{k + 1}. {s}" for k, s in enumerate(steps(lid, lang))))
         for more in lesson.get("more", []):
             with st.expander(more["title"][lang]):
                 st.markdown(more["intro"][lang])

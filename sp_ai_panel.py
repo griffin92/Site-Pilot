@@ -74,6 +74,14 @@ def _qty(v):
     return f"{f:,.0f}" if abs(f - round(f)) < 0.005 else f"{f:,.2f}"
 
 
+def render_find(proj, file_bytes, drawing_index):
+    """The sidebar on a plan without the AI tools: Find, by itself. (Find reads
+    the drawing's own text; there is no AI in it.)"""
+    st.markdown("## Find")
+    st.caption(proj.get("name", "")[:34])
+    find.render(file_bytes, drawing_index)
+
+
 def render(proj, file_bytes, drawing_index):
     pid = proj["id"]
     label_fn = lambda p: drawing_index.get(str(p), f"Page {p}")

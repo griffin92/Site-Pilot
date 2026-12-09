@@ -2,6 +2,9 @@ import os, sys, time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT); sys.path.insert(0, os.path.dirname(__file__))
 os.chdir(ROOT)
+# The scripts written before sheets were named from their own text expect the AI to name them
+# (and press the Index button). Start the server with SP_TEXT_INDEX=1 to test the text reader.
+os.environ.setdefault("SP_TEXT_INDEX", "0")
 import fake_genai
 from google import genai
 genai.Client = fake_genai.Client

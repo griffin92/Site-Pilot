@@ -15,6 +15,7 @@ from datetime import date, datetime, timedelta
 import streamlit as st
 
 import sp_blocking as blocking
+import sp_plan as plans
 import sp_closeout as closeout
 import sp_compat as compat
 import sp_daily as daily
@@ -225,6 +226,7 @@ def gather(proj, today=None):
                     "lines": [f"No report on file for {_day(prev)}."], "clear": ""})
 
     order = {"act": 0, "watch": 1, "info": 2}
+    out = [s for s in out if plans.has_tab(s["tab"])]       # nothing about a tab this plan doesn't have
     return sorted(out, key=lambda s: order[s["tone"]])
 
 

@@ -56,6 +56,12 @@ def client():
     if sp_license.read_only():
         st.error((sp_license.notice() or ("", "The AI tools are off: this copy is view only."))[1])
         st.stop()
+    # The screens hide the AI tools on a plan without them; this is the net
+    # under that, so a tool that was missed can't run up a bill.
+    import sp_plan
+    if sp_plan.ai_blocked():
+        st.info(f"That tool is not part of the {sp_plan.name()} plan.")
+        st.stop()
     if _client is None:
         try:
             key = st.secrets["GEMINI_API_KEY"]
@@ -68,6 +74,14 @@ def client():
         except TypeError:
             _client = genai.Client(api_key=key)
     return _client
+
+
+def has_key():
+    """Is there an AI key on this copy at all? (Asking never stops the page.)"""
+    try:
+        return bool(st.secrets["GEMINI_API_KEY"])
+    except Exception:
+        return False
 
 
 # ------------------------------------------------------- the drawing on disk

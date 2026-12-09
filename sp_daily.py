@@ -23,6 +23,7 @@ import streamlit as st
 from fpdf.enums import XPos, YPos
 
 import sp_ai as ai
+import sp_plan as plans
 import sp_compat as compat
 import sp_firebase as firebase
 import sp_photos as photos
@@ -499,7 +500,7 @@ def render(proj):
     day_photos = [p for p in photos.list_photos(pid) if str(p.get("taken", ""))[:10] == iso]
 
     # ---- Talk it: a spoken note is filed into the fields below for review
-    if hasattr(st, "audio_input"):
+    if hasattr(st, "audio_input") and plans.has_ai():
         with st.expander("Talk it instead of typing", expanded=False):
             st.caption("Record the day the way you'd tell it — who was on site, what got "
                        "done, deliveries, problems. It's filed into the fields below for you "
@@ -582,10 +583,10 @@ def render(proj):
 
         b1, b2, _ = st.columns([1.2, 1.6, 2])
         save = b1.form_submit_button("Save report", type="primary")
-        tidy = b2.form_submit_button("Tidy wording with AI",
-                                     help="Rewrites your notes as clear sentences. Adds no "
-                                          "facts. The result comes back here for you to read "
-                                          "before you save.")
+        tidy = plans.has_ai() and b2.form_submit_button(
+            "Tidy wording with AI",
+            help="Rewrites your notes as clear sentences. Adds no facts. The result comes "
+                 "back here for you to read before you save.")
 
     if not (save or tidy):
         _saved_panel(proj, existing)

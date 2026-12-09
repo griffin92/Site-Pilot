@@ -41,6 +41,8 @@ The entry point calls into flat `sp_*` modules.
 | `sp_changes.py` | The change log in dollars and days, the notice clock, T&M tickets, the change order request and ticket PDFs |
 | `sp_carry.py` | A re-issued set: records the set that leaves, matches old sheets to new by number, moves the work across |
 | `sp_find.py` | Word search across the whole set, from the PDF's own text |
+| `sp_plan.py` | Which plan this copy is on and what that plan includes: the one place tabs and the AI tools are switched |
+| `sp_sheetread.py` | Sheet numbers and titles read from the drawing's own text, with no AI |
 | `sp_lookahead.py` | The look-ahead: each activity coming up, cross-checked against submittals, RFIs, inspections, blocking and progress |
 | `sp_schedule.py` | The schedule's date maths: plan, actual dates, the update date, baseline; holiday calendars; the AI's first draft; the Gantt workbook |
 | `sp_schedule_import.py` | Reads a schedule that already exists: Excel, CSV, Microsoft Project XML |
@@ -567,6 +569,57 @@ sentence and a tone, and the table, the counts and the Today page all read
 that one function. Order-by is always needed-on-site less lead time; the seed
 list's lead times are typical and say so.
 
+**A plan is one table, and every screen asks it** (`sp_plan.py`). `PLANS`
+says which tabs a plan has and whether it has the AI tools; the main file
+builds its tabs from it, and every AI button asks `plans.has_ai()` before it
+is drawn. Moving a feature between plans is an edit to that table. Three
+things follow from "a plan hides, it never deletes":
+  - Work on a tab that is put away stays in the database and is there when
+    the tab comes back.
+  - A screen that is in the plan says nothing about one that is not: Today
+    drops those boxes, the look-ahead leaves those records out of what is "in
+    the way" (they could not be seen or cleared from there), the directory
+    does not offer those emails, the tutorial skips those lessons.
+  - Where a tool had an AI step in the middle, the screen still works
+    without it. An RFI goes to review with the notes as written; a revision
+    is still compared, just not put into sentences.
+`sp_ai.client()` refuses a call on a plan without the AI tools, as a net
+under the screens. The plan comes from Secrets (`plan` in the `[license]`
+block, or `PLAN`); a copy whose Secrets name none can be switched in
+Settings, which is the owner trying a plan out. A plan name that is not
+recognised runs as Superintendent and says so: a typo must not quietly
+switch everything on.
+
+**Sheet names come from the drawing's own text first** (`sp_sheetread.py`).
+Every click-through in the plan room depends on knowing which page is sheet
+A-501. A CAD export carries its lettering as text, so that is read straight
+from the file as the set opens: no AI, the same every time, a few seconds.
+  - *Telling the sheet number from every other A-501 on the page.* A title
+    block is a template, so the sheet number is the sheet-shaped word that
+    sits in the same spot on most sheets and is different on every one.
+    Callouts fail that (never in the same place twice); the project number
+    and the paper size fail it too (same place, same word). One to three
+    sheets is too few for that test and is read the plain way: the largest
+    sheet-shaped lettering in the bottom-right corner, and only when nothing
+    else there is close to it in size.
+  - *The title* is the largest lettering by the number that is not part of
+    the template. When that can't be told the sheet is named by its number
+    alone: "A-501" is right, a wrong title is not.
+  - *Never a guess.* A page with no text, or nothing in the number's spot,
+    is left unnamed and listed in the Sheet Indexer box, where the AI can
+    read its title block from a picture (on any plan, where the copy has a
+    key: naming sheets is plumbing, not an AI tool) or the name can be typed.
+    Settings has "Rename a sheet" for one that was read wrong.
+  - *More than one border in a set.* Consultants' sheets come on their own
+    title blocks, so there can be several number spots, and sheets whose
+    numbers share a spot can still be on different borders. Sheets are sorted
+    into borders by the repeated words they share, and each border's template
+    is worked out from its own sheets.
+It has been checked against made-up sets only (`tests/fixtures/titleblock_*`:
+title block down the right edge, along the bottom, mixed sheet sizes, three
+borders in one set, a scan, digits-only numbering). Real sets will find layouts those did not think of;
+when one does, add it to the fixtures before changing the reader.
+
 **Contrast: never set a text colour on a background the stylesheet doesn't
 control.** The app follows the viewer's dark/light setting; anything on a
 Streamlit surface uses `var(--text-color)`.
@@ -609,5 +662,8 @@ is where the old viewer went wrong, and a screenshot never showed it.
   one working week (Monday to Friday, less the holidays). An imported
   schedule's start-to-start links, lags and six-day weeks are held as dates,
   not as logic, and the import says how many.
+- Sheet names are read from text, so a scanned set, a title block drawn as
+  linework, lettering turned on its side, or sheets numbered with digits only
+  are not named that way and fall to the AI or to typing.
 - Estimator output is ROM planning only. No live cost database behind it.
 - Streamlit Community Cloud has about 1 GB of memory.

@@ -36,6 +36,7 @@ import streamlit as st
 from fpdf.enums import XPos, YPos
 
 import sp_blocking as blocking
+import sp_plan as plans
 import sp_changes as changes
 import sp_compat as compat
 import sp_firebase as firebase
@@ -167,7 +168,10 @@ def build(proj, today=None, weeks=3):
     held = _holds(pid)
     off = {h.get("key") for h in held if h.get("state") == "dismissed"}
 
-    subs = [i for i in submittals._items(pid) if not _d(i.get("delivered")) and i.get("status") != "Not required"]
+    # A tab this plan doesn't have puts nothing in the way: its records can't be
+    # seen or cleared from here, so they are left out of the list.
+    subs = [i for i in submittals._items(pid) if not _d(i.get("delivered")) and i.get("status") != "Not required"] \
+        if plans.has_tab("Submittals") else []
     rfis = [r for r in rfi_panel._rfis(pid) if (r.get("status") or "Open") == "Open"]
     insp = {}
     for i in inspect_._items(pid):
@@ -175,8 +179,9 @@ def build(proj, today=None, weeks=3):
         if i.get("status") != "Cancelled":
             insp.setdefault(base, []).append(i)
     open_notes = [n for n in notes.open_notes(pid) if _d(n.get("due"))]
-    block = [i for i in blocking._items(pid) if i.get("status") in ("Needed", "Installed", "Checked")]
-    unsigned = [c for c in changes.open_changes(pid) if not c.get("proceed")]
+    block = [i for i in blocking._items(pid) if i.get("status") in ("Needed", "Installed", "Checked")] \
+        if plans.has_tab("Blocking") else []
+    unsigned = [c for c in changes.open_changes(pid) if not c.get("proceed")] if plans.has_tab("Changes") else []
     notice_days = int(float(proj.get("change_notice_days") or 0))
     used = set()
 

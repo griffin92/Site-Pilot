@@ -18,6 +18,7 @@ import pandas as pd
 import streamlit as st
 
 import sp_compat as compat
+import sp_plan as plans
 import sp_firebase as firebase
 import sp_projects as projects
 import sp_rfi as rfi_engine
@@ -176,7 +177,7 @@ def _notes_form(pid, proj, drawing_index):
                                 value=(datetime.now() + timedelta(days=7)).date())
 
         st.markdown('<div class="module-tag">The Question</div>', unsafe_allow_html=True)
-        subject = st.text_input("Subject (optional — AI will refine)",
+        subject = st.text_input("Subject (optional — AI will refine)" if plans.has_ai() else "Subject",
                                 placeholder="Conflict between kitchen hood and structural beam")
         notes = st.text_area(
             "What's the issue? Write it however you'd say it out loud.", height=120,
@@ -202,7 +203,8 @@ def _notes_form(pid, proj, drawing_index):
             suggested = st.text_area("Your suggested fix (optional)", height=68,
                                      placeholder="Drop hood 6in, still meets 6'-6\" clearance")
 
-        submitted = st.form_submit_button("Draft RFI", type="primary")
+        submitted = st.form_submit_button("Draft RFI" if plans.has_ai() else "Review RFI",
+                                          type="primary")
 
     if submitted:
         if not notes.strip():

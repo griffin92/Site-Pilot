@@ -23,6 +23,7 @@ company    = "ABC Builders"          # printed on reports, emails and the schedu
 expires    = "2027-12-31"            # YYYY-MM-DD; leave the line out for no end date
 contact    = "Your name, phone"      # shown in the renewal notices
 licensor   = "Your name or company"  # named in the terms
+plan       = "super"                 # super, pro or company; leave the line out for everything
 terms      = true                    # ask for the terms to be accepted on first open
 law        = "Maryland"              # governing law named in the terms (optional)
 grace_days = 7                       # days of full use after the end date
@@ -43,6 +44,22 @@ no company name is assumed.
 The date holds because the customer cannot edit the Secrets of a copy you
 host. If you ever hand the code itself to a customer to host, the check can
 be removed by anyone who can edit the code.
+
+## Plans
+
+`plan` in the license block says what this copy includes.
+
+| `plan` | Name | What it has |
+|---|---|---|
+| `super` | Superintendent | Today, Plan Room, Schedule and look-ahead, Progress, Inspections, Revisions, Daily Report, Notes, Punch List, Photos, RFIs, Directory. No AI tools. |
+| `pro` | Pro | All of that, plus the AI side panel and AI buttons, Submittals, Blocking, Changes, Closeout and the Estimator. |
+| `company` | Company | Everything. Today that is the same as Pro. |
+
+A Superintendent copy needs no `GEMINI_API_KEY`: sheet numbers are read from
+the drawings' own text. With a key, sheets that can't be read that way (a
+scanned set) can still be named from a picture of the title block; without
+one they are typed in. A copy whose plan is set here cannot change it from
+inside the program. What each plan includes is one table in `sp_plan.py`.
 
 ## Whose name is printed
 

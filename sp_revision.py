@@ -30,6 +30,7 @@ from fpdf.enums import XPos, YPos
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 import sp_ai as ai
+import sp_plan as plans
 import sp_compat as compat
 import sp_notes as notes
 import sp_projects as projects
@@ -523,9 +524,10 @@ def build_pdf(result, proj, company=""):
     pdf.set_font("helvetica", "I", 7.5)
     pdf.set_text_color(*pdfkit.STEEL)
     pdf.multi_cell(188, 3.8, C("Changes were found by comparing the two PDFs' text and linework. "
-                               "Sentences describing a change are AI-written from the before "
-                               "and after crops; the quoted text changes are exact. Check "
-                               "anything that matters against the sheets."))
+                               + ("Sentences describing a change are AI-written from the before "
+                                  "and after crops; the quoted text changes are exact. "
+                                  if plans.has_ai() else "The quoted text changes are exact. ")
+                               + "Check anything that matters against the sheets."))
     return bytes(pdf.output())
 
 
@@ -554,7 +556,9 @@ def render(proj, file_bytes, drawing_index, showing=True):
     st.markdown('<div class="section-title">Revisions</div>', unsafe_allow_html=True)
     st.caption("Load a re-issued set and see every place it differs from the set this project "
                "is built on, clouded or not. Finding the changes is exact (the PDFs' own text "
-               "and linework); AI is only used, when you ask, to put each one into a sentence.")
+               "and linework)"
+               + ("; AI is only used, when you ask, to put each one into a sentence."
+                  if plans.has_ai() else "."))
     for level, text in st.session_state.pop("_rev_msgs", []):
         getattr(st, level, st.info)(text)
 
@@ -636,7 +640,7 @@ def render(proj, file_bytes, drawing_index, showing=True):
     undone = [s for s in changed if any(not g["title_block"] and not g.get("summary")
                                         for g in s["regions"][:AI_REGIONS])]
     c1, c2, c3 = st.columns([2.2, 1.3, 1.3])
-    if have_new and undone:
+    if have_new and undone and plans.has_ai():
         if c1.button(f"Write the change list ({len(undone)} AI call{'s' if len(undone) != 1 else ''})",
                      type="primary", key="rev_ai", **compat.stretch(),
                      help="One call per changed sheet. Each change's before and after crops "
@@ -659,8 +663,10 @@ def render(proj, file_bytes, drawing_index, showing=True):
                 _say("success", f"Described {wrote} change{'s' if wrote != 1 else ''}.")
             st.rerun()
     elif not have_new and undone:
-        c1.caption("Load the re-issued set above again to have the changes described or to "
-                   "see the pictures. The list below is what was found last time.")
+        c1.caption(("Load the re-issued set above again to have the changes described or to "
+                    "see the pictures. " if plans.has_ai() else
+                    "Load the re-issued set above again to see the pictures. ")
+                   + "The list below is what was found last time.")
     c2.download_button("Change list (PDF)", key="rev_pdf", **compat.stretch(),
                        data=_pdf_cached(json.dumps(_slim(result), sort_keys=True, default=str),
                                         json.dumps({k: proj.get(k, "") for k in ("name", "number")}),

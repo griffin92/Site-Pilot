@@ -29,6 +29,7 @@ from urllib.parse import quote
 import streamlit as st
 
 import sp_closeout as closeout
+import sp_plan as plans
 import sp_compat as compat
 import sp_firebase as firebase
 import sp_inspect as inspect_
@@ -532,11 +533,13 @@ def _drafter(proj, drawing_index, rows, today):
     order = sorted(by_n, key=lambda n: label(by_n[n]).lower())
     if st.session_state.get("dir_to") not in by_n:
         st.session_state.dir_to = order[0]
-    if st.session_state.get("dir_kind") not in KINDS:
+    # An email about a tab this plan doesn't have is not offered.
+    kinds = [k for k in KINDS if plans.has_tab({"submittal": "Submittals", "closeout": "Closeout"}.get(k, "Directory"))]
+    if st.session_state.get("dir_kind") not in kinds:
         st.session_state.dir_kind = "lookahead"
     c1, c2, c3 = st.columns([3, 2, 1], vertical_alignment="bottom")
     n = c1.selectbox("To", order, format_func=lambda n: label(by_n[n]), key="dir_to")
-    kind = c2.selectbox("What", list(KINDS), format_func=KINDS.get, key="dir_kind")
+    kind = c2.selectbox("What", kinds, format_func=KINDS.get, key="dir_kind")
     weeks = 2
     if kind == "lookahead":
         weeks = int(c3.number_input("Weeks ahead", min_value=1, max_value=6, value=2, step=1, key="dir_weeks"))

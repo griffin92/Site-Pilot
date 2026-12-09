@@ -11,6 +11,7 @@ from fpdf import FPDF
 from fpdf.enums import XPos, YPos
 
 import sp_ai as ai
+import sp_plan as plans
 import sp_prompts as prompts
 
 NAVY = (14, 27, 46)
@@ -22,7 +23,15 @@ LINE = (200, 206, 214)
 
 def draft(project, recipient, subject_hint, question_notes, sheets="",
           spec_section="", impact_notes="", suggested=""):
-    """Turn rough field notes into formal RFI language. Returns a dict."""
+    """Turn rough field notes into formal RFI language. Returns a dict.
+
+    On a plan without the AI tools the notes go through as written: the
+    review step is the same, there is just nothing rewritten for you."""
+    if not plans.has_ai():
+        return {"subject": subject_hint or "Request for Information", "background": "",
+                "question": question_notes,
+                "impact": impact_notes or "None identified at this time",
+                "suggested_resolution": suggested}
     user = f"""Draft a formal RFI from these field notes.
 
 PROJECT: {project.get('name', '')} {('#' + project['number']) if project.get('number') else ''}

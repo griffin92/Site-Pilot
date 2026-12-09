@@ -26,6 +26,10 @@ runs it (t39 says so at the top):
         streamlit run SitePilotAI_Cloud.py --server.port 8599 \
         --server.headless true --server.runOnSave true
 
+The scripts written before sheets were named from their own text expect the
+AI to name them, so the test server runs with that reader off. `t62` tests
+the reader and needs it on: start its server with `SP_TEXT_INDEX=1` in front.
+
 ## What is here
 
 | File | What it is |
@@ -34,7 +38,7 @@ runs it (t39 says so at the top):
 | `fake_fb.py` | Firebase kept in a JSON file under `/tmp/sp_fake_fb` |
 | `fake_genai.py` | Gemini that answers from canned replies |
 | `drive.py` | Browser helpers; copies `fixtures/` into the work folder |
-| `fixtures/` | Small made-up drawing sets and photos |
+| `fixtures/` | Small made-up drawing sets and photos. `titleblock_*` are sets with title blocks laid out different ways, each with a `.json` of the names it should give |
 | `t*.py` | The scripts, numbered in the order the features were built |
 | `work/` | Output: screenshots, exported PDFs (not committed) |
 

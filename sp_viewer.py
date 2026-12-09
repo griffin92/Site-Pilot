@@ -26,6 +26,7 @@ import sp_analysis as analysis
 import sp_compat as compat
 import sp_firebase as firebase
 import sp_match as match
+import sp_plan as plans
 from sp_config import COL_MARKUPS, TRACK_LAYERS
 
 _plan_viewer = components.declare_component(
@@ -759,7 +760,7 @@ def render(proj, file_bytes, page_num, sheet_label, drawing_index=None, pins=Non
         state_rev=st.session_state.get("_state_rev", 0),
         cover_gate=(track or {}).get("gate") or [], photo_ids=(track or {}).get("photo_ids") or [],
         scales_found=(found or {}).get("scales"), scales_note=(found or {}).get("note", ""),
-        scales_for=sheet_key if found else None,
+        scales_for=sheet_key if found else None, can_read_scales=plans.has_ai(),
         links=links, nav=st.session_state.get("_sheet_nav") or [],
         all_sheets=st.session_state.get("_sheet_all") or [], pop=pop_args,
         focus=focus, ref=ref_args, pins=pins or [], marks=marks or [],
@@ -910,7 +911,7 @@ def render(proj, file_bytes, page_num, sheet_label, drawing_index=None, pins=Non
                                          "runs": runs, "note": note}
         st.rerun()
 
-    if event.get("type") == "detect_scale" and event.get("sheet_key") == sheet_key:
+    if event.get("type") == "detect_scale" and event.get("sheet_key") == sheet_key and plans.has_ai():
         with st.spinner("Reading the scales printed on this sheet..."):
             scales, err = analysis.find_scales(file_bytes, ev_page, sheet_label)
         note = ""
@@ -957,7 +958,7 @@ def measurement_log(proj, drawing_index, active_page):
                 f"Measurements_{proj.get('number') or proj.get('name', 'project')}.csv",
                 "text/csv", key="meas_csv", **compat.stretch())
         with c2:
-            if st.button("Send to Estimator", key="meas_to_est", **compat.stretch(),
+            if plans.has_tab("Estimator") and st.button("Send to Estimator", key="meas_to_est", **compat.stretch(),
                          help="Adds each measurement as a line item with its quantity. "
                               "Re-sending updates quantities rather than duplicating."):
                 added, updated = _send_to_estimate(rows)
