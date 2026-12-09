@@ -52,6 +52,9 @@ with sync_playwright() as p:
     print("   metrics:", metrics())
     # ---- the weekly update: MEP rough-in finished today
     cell(2, "Actual finish", today.strftime("%m%d%Y")); settle(pg, 1.5); pg.screenshot(path=f"{S}/sch_typed.png")
+    pv = pg.locator('[class*="st-key-sch_preview"]')
+    print(("ok  " if pv.count() and "If you save this" in pv.inner_text() else "!!  ") + "typing an actual date shows what saving it would do, before saving:",
+          (pv.inner_text()[:160].replace("\n", " ") if pv.count() else "no preview"))
     main.get_by_role("button", name="Save changes").click(); settle(pg, 3); exc(pg, "save2")
     last = plans()[-1]["payload"]
     print("actual finish typed and saved:", last["tasks"][2]["actual_finish"], "| metrics:", metrics())

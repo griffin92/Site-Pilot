@@ -291,6 +291,57 @@ def _save(proj, plan, typed, start, cal, through, today):
     return True
 
 
+def _preview(plan, typed, start, cal, through, today, found):
+    """What the schedule becomes if the table is saved as it stands, worked out
+    as the dates are typed. Nothing is stored: this is the answer to "what does
+    that date do?" before committing to it."""
+    try:
+        for r in typed:
+            for field in ("actual_start", "actual_finish"):
+                d = schedule.as_date(r[field])
+                if d and d > today:
+                    return                      # Save explains this one
+        tasks, _ = schedule.normalize_tasks([dict(r) for r in typed])
+        if not tasks:
+            return
+        happened = [d for t in tasks for d in (schedule.as_date(t["actual_start"]),
+                                               schedule.as_date(t["actual_finish"])) if d]
+        status = max([through] + happened).isoformat() if happened else None
+        import copy
+        new = schedule.revise(copy.deepcopy(plan) if plan else
+                              schedule.build_plan("", [], start, cal, source="manual"),
+                              tasks=tasks, start=start.isoformat(), calendar=cal, notes=[],
+                              status_date=status, edited=True)
+        now = schedule.standing(new, today)
+    except Exception:
+        return
+    was = {t["id"]: t for t in (found["rows"] if found else [])}
+    moved = [(t, was[t["id"]]) for t in now["rows"]
+             if t["id"] in was and (t["start"], t["end"]) != (was[t["id"]]["start"], was[t["id"]]["end"])]
+    with st.container(border=True, key="sch_preview"):
+        line = f"**If you save this:** finish {_mdy(now['finish'])}"
+        if found and now["finish"] != found["finish"]:
+            line += f" (now {_mdy(found['finish'])})"
+        if status:
+            line += f", updated through {_md(schedule.as_date(status))}"
+        st.markdown(line + ".")
+        if moved:
+            st.markdown("\n".join(
+                ["| # | Task | Start | Finish |", "|---|---|---|---|"]
+                + [f"| {t['wbs']} | {t['task']} | {_md(o['start'])} → **{_md(t['start'])}** | "
+                   f"{_md(o['end'])} → **{_md(t['end'])}** |" for t, o in moved[:12]]))
+            if len(moved) > 12:
+                st.caption(f"and {len(moved) - 12} more tasks move.")
+            if status and schedule.as_date(status) == through and any(
+                    o["state"] == "todo" and t["start"] > o["start"] for t, o in moved):
+                st.caption(f"Work that hasn't started is scheduled from **Updated through** ({_md(through)}) "
+                           f"onward. If you are entering dates from a while back, set that date to the "
+                           f"day the update is good to.")
+        elif found:
+            st.caption("No task's dates move.")
+        st.markdown(_chart(now["rows"], today), unsafe_allow_html=True)
+
+
 # ------------------------------------------------------------------ import
 
 def _import_box(proj, plan, today):
@@ -504,6 +555,8 @@ def render(proj):
         st.rerun()
     if dirty:
         st.caption("**Unsaved changes.** Nothing above moves until you save.")
+        if typed:
+            _preview(plan, typed, start, cal, through, today, found)
     elif not has:
         st.caption("To add a task, click the empty row at the bottom of the table. **After** takes the "
                    "numbers of the tasks it follows, once those have been saved and numbered.")
