@@ -11,6 +11,8 @@ from datetime import date, datetime
 
 import streamlit as st
 
+import sp_ui as ui
+
 import sp_compat as compat
 import sp_jobtype as jobtype
 import sp_firebase as firebase
@@ -110,20 +112,20 @@ def _csv(items):
 def render(proj):
     pid = proj["id"]
     today = date.today()
-    st.markdown('<div class="section-title">Closeout</div>', unsafe_allow_html=True)
-    st.caption("What the owner is owed at the end: manuals, warranties, as-builts, attic stock, "
+    ui.title("Closeout", "What the owner is owed at the end: manuals, warranties, as-builts, attic stock, "
                "training, certificates. Chasing these starts well before the last week.")
     for level, text in st.session_state.pop("_close_msgs", []):
         getattr(st, level, st.info)(text)
     items = _items(pid)
 
-    with st.form("close_add", clear_on_submit=True, border=True):
-        c1, c2, c3, c4, c5 = st.columns([1.6, 2.8, 1.8, 1.4, 0.9], vertical_alignment="bottom")
-        kind = c1.selectbox("Type", KINDS)
-        item = c2.text_input("Closeout item", placeholder=jobtype.example("closeout_item"))
-        source = c3.text_input("From (sub or vendor)", placeholder=jobtype.example("closeout_from"))
-        due = c4.date_input("Due", value=None, format="MM/DD/YYYY")
-        add = c5.form_submit_button("Add", type="primary", **compat.stretch())
+    with ui.adder("Add a closeout item", empty=not items):
+        with st.form("close_add", clear_on_submit=True, border=ui.CLASSIC):
+            c1, c2, c3, c4, c5 = st.columns([1.6, 2.8, 1.8, 1.4, 0.9], vertical_alignment="bottom")
+            kind = c1.selectbox("Type", KINDS)
+            item = c2.text_input("Closeout item", placeholder=jobtype.example("closeout_item"))
+            source = c3.text_input("From (sub or vendor)", placeholder=jobtype.example("closeout_from"))
+            due = c4.date_input("Due", value=None, format="MM/DD/YYYY")
+            add = c5.form_submit_button("Add", type="primary", **compat.stretch())
     if add:
         if item.strip():
             _, status = _new(pid, kind, item, source, due.isoformat() if due else "")

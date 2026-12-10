@@ -47,7 +47,7 @@ _MODULES = ["sp_config", "sp_compat", "sp_firebase", "sp_ai", "sp_projects", "sp
             "sp_rfi_panel", "sp_notes", "sp_blocking", "sp_brief", "sp_revision",
             "sp_progress", "sp_inspect", "sp_markup", "sp_submittals", "sp_closeout", "sp_directory",
             "sp_license", "sp_tutorial", "sp_schedule", "sp_schedule_import", "sp_schedule_panel",
-            "sp_find", "sp_carry", "sp_lookahead", "sp_changes", "sp_plan", "sp_sheetread", "sp_jobtype", "sp_selections", "sp_billing", "sp_users"]
+            "sp_find", "sp_carry", "sp_lookahead", "sp_changes", "sp_plan", "sp_sheetread", "sp_jobtype", "sp_selections", "sp_billing", "sp_users", "sp_ui"]
 _IMPORT_LOCK = sys.__dict__.setdefault("_sitepilot_import_lock", threading.RLock())
 
 
@@ -112,6 +112,7 @@ changes = _m["sp_changes"]
 plans, sheetread = _m["sp_plan"], _m["sp_sheetread"]
 jobtype, selections = _m["sp_jobtype"], _m["sp_selections"]
 users = _m["sp_users"]
+ui, lookahead, billing = _m["sp_ui"], _m["sp_lookahead"], _m["sp_billing"]
 
 st.markdown(THEME_CSS, unsafe_allow_html=True)
 
@@ -180,6 +181,28 @@ def _title_block(proj, sheet_count, live, protected):
                 <div class="tb-value">{pill}</div></div>
         </div>
     """, unsafe_allow_html=True)
+
+
+def _title_line(proj, sheet_count, live, protected):
+    """The header in one line: the job, its number, how many sheets. A pill
+    shows only when something needs saying."""
+    e = lambda v: html.escape(str(v))
+    bits = [f'<span class="tl-name">{e(proj.get("name") or "—")}</span>']
+    if proj.get("number"):
+        bits.append(f'<span class="tl-meta">No. {e(proj["number"])}</span>')
+    if sheet_count:
+        bits.append(f'<span class="tl-meta">{e(sheet_count)} sheets</span>')
+    if not live:
+        bits.append('<span class="pill pill-local" title="Not connected to the cloud: work is kept '
+                    'for this session only.">Session only</span>')
+    lic = license_.pill()
+    if lic:
+        bits.append(f'<span class="pill pill-{lic[1]}" title="Licensed to '
+                    f'{e(license_.info()["licensee"])}">{e(lic[0])}</span>')
+    if not protected:
+        bits.append('<span class="pill pill-warn" title="Add APP_PASSWORD to your Streamlit '
+                    'secrets — anyone with the URL can open this app.">No password</span>')
+    st.markdown(f'<div class="title-line">{"".join(bits)}</div>', unsafe_allow_html=True)
 
 
 def _project_gate():
@@ -367,8 +390,9 @@ def _remove_drawings(proj):
 
 def _drawings_settings(proj, loaded):
     """In Settings: swap the drawing set for another, or take it off."""
-    st.divider()
-    st.markdown("**Drawings**")
+    if ui.CLASSIC:
+        st.divider()
+        st.markdown("**Drawings**")
     name = proj.get("pdf_name")
     if not name and not loaded:
         st.caption("No drawing set on this project yet. Load one from the main page.")
@@ -419,8 +443,9 @@ _PLAN_CHOICES = {"company": "Everything", "super": "Superintendent"}
 
 def _plan_settings():
     """In Settings: which plan this copy runs as."""
-    st.divider()
-    st.markdown("**Plan**")
+    if ui.CLASSIC:
+        st.divider()
+        st.markdown("**Plan**")
     wrong = plans.problem()
     if wrong:
         st.warning(wrong)
@@ -834,8 +859,9 @@ def _require_terms():
 
 def _people_settings(proj):
     """In Settings: accounts on this copy, and who can open this project."""
-    st.divider()
-    st.markdown("**People**")
+    if ui.CLASSIC:
+        st.divider()
+        st.markdown("**People**")
     # These stay until put away. Settings is drawn on every run whether or not it
     # is open, so a notice shown once could come and go unseen, and one of them
     # is a temporary password that exists nowhere else.
@@ -980,8 +1006,9 @@ def _license_settings():
     lic = license_.info()
     if lic["state"] == "unset":
         return
-    st.divider()
-    st.markdown("**License**")
+    if ui.CLASSIC:
+        st.divider()
+        st.markdown("**License**")
     until = (f"through {lic['expires']:%B} {lic['expires'].day}, {lic['expires'].year}" if lic["expires"]
              else "with no end date")
     st.caption(f"Licensed to {lic['licensee'] or 'this company'}, {until}."
@@ -1071,9 +1098,9 @@ def _reload_saved():
     open: how one window picks up what another has saved."""
     pid = (st.session_state.get("active_project") or {}).get("id")
     keep = set(projects.KEEP_ON_SWITCH) | {"file_bytes", "main_tab", "_tabs_tracked", "_pop", "_user", "_authed",
-                                           "_autoload_tried", "sch_view", "chg_view"}
+                                           "_autoload_tried", "sch_view", "chg_view", "main_group", "_ai_open"}
     for k in list(st.session_state.keys()):
-        if k not in keep:
+        if k not in keep and not k.startswith("sub_"):
             st.session_state.pop(k, None)
     fresh = projects.get_project(pid) if pid else None
     if fresh:
@@ -1115,59 +1142,109 @@ file_bytes = st.session_state.get("file_bytes")
 jobtype.seen(proj)
 
 # Top bar
-c_tb, c_two, c_tut, c_set, c_sw = st.columns([5.3, 1.25, 1.0, 1.15, 1.15], vertical_alignment="center")
-with c_two:
-    # Kept up here, off the tabs, so the drawings lose no room to it.
-    with st.popover("2nd screen", **compat.stretch()):
-        st.caption("Open a tab in a browser tab of its own and drag it to your other monitor. "
-                   "No password is asked for the next eight hours.")
-        if not POP:
-            for _t in [t for t in plans.tabs() if t != "Selections" or jobtype.residential(proj)]:
-                st.link_button(_t, _pop_url(proj["id"], _t), **compat.stretch())
-        st.caption("Each window keeps its own copy of the job. After saving in one, press this "
-                   "in the other to pick it up.")
-        if st.button("Reload saved", key="reload_saved", **compat.stretch()):
-            _reload_saved()
-            st.rerun()
-c_tut.button("Tutorial", key="tour_btn", on_click=tutorial.open_welcome, **compat.stretch(),
-             help="A guided walk through the program, in English or Spanish.")
-with c_tb:
-    _title_block(proj, proj.get("sheet_count", 0), firebase.is_live(), protected)
-with c_set:
-    with st.popover("Settings", **compat.stretch()):
-        with st.form("proj_settings", border=False):
-            s_name = st.text_input("Project name", value=proj.get("name", ""))
-            s_num = st.text_input("Project number", value=proj.get("number", ""))
-            s_client = st.text_input("Client", value=proj.get("client", ""))
-            s_loc = st.text_input("Location", value=proj.get("location", ""))
-            s_kind = st.radio("Kind of job", jobtype.KINDS, index=jobtype.KINDS.index(jobtype.of(proj)),
-                              format_func=jobtype.LABELS.get,
-                              help="Changing this deletes nothing. It changes what the 'usual list' buttons "
-                                   "add from here on, and shows or hides the Selections tab.")
-            s_co = st.text_input("Your company", value=projects.company(proj),
-                                 help="Printed on the letterhead of every RFI, daily report "
-                                      "and punch list this project issues.")
-            if st.form_submit_button("Save", type="primary"):
-                if s_name.strip():
-                    status = projects.update_project(
-                        proj["id"], name=s_name.strip(), number=s_num.strip(),
-                        client=s_client.strip(), location=s_loc.strip(), company=s_co.strip(),
-                        job_type=s_kind)
-                    note = projects.save_note(status)
-                    _flash("warning" if note else "success", note or "Project settings saved.")
-                    st.rerun()
-                else:
-                    st.warning("The project needs a name.")
-        _drawings_settings(proj, bool(file_bytes))
-        _people_settings(proj)
-        if not users.on() or users.is_owner():       # how the copy runs is the owner's to set
-            _plan_settings()
-            _license_settings()
-with c_sw:
-    if st.button("Projects", key="switch", help="Close this project and open another",
-                 **compat.stretch()):
-        projects.close_project()
+def _settings_project():
+    with st.form("proj_settings", border=False):
+        s_name = st.text_input("Project name", value=proj.get("name", ""))
+        s_num = st.text_input("Project number", value=proj.get("number", ""))
+        s_client = st.text_input("Client", value=proj.get("client", ""))
+        s_loc = st.text_input("Location", value=proj.get("location", ""))
+        s_kind = st.radio("Kind of job", jobtype.KINDS, index=jobtype.KINDS.index(jobtype.of(proj)),
+                          format_func=jobtype.LABELS.get,
+                          help="Changing this deletes nothing. It changes what the 'usual list' buttons "
+                               "add from here on, and shows or hides the Selections tab.")
+        s_co = st.text_input("Your company", value=projects.company(proj),
+                             help="Printed on the letterhead of every RFI, daily report "
+                                  "and punch list this project issues.")
+        if st.form_submit_button("Save", type="primary"):
+            if s_name.strip():
+                status = projects.update_project(
+                    proj["id"], name=s_name.strip(), number=s_num.strip(),
+                    client=s_client.strip(), location=s_loc.strip(), company=s_co.strip(),
+                    job_type=s_kind)
+                note = projects.save_note(status)
+                _flash("warning" if note else "success", note or "Project settings saved.")
+                st.rerun()
+            else:
+                st.warning("The project needs a name.")
+
+
+def _second_screen_links():
+    st.caption("Open a page in a browser tab of its own and drag it to your other monitor. "
+               "No password is asked for the next eight hours.")
+    if not POP:
+        _tabs = [t for t in plans.tabs() if t != "Selections" or jobtype.residential(proj)]
+        for _t in (_tabs if ui.CLASSIC else ui.sections(_tabs)):
+            st.link_button(_t, _pop_url(proj["id"], _t), **compat.stretch())
+    st.caption("Each window keeps its own copy of the job. After saving in one, press this "
+               "in the other to pick it up.")
+    if st.button("Reload saved", key="reload_saved", **compat.stretch()):
+        _reload_saved()
         st.rerun()
+
+
+def _switch_project():
+    projects.close_project()
+    st.rerun()
+
+
+_owner_here = not users.on() or users.is_owner()       # how the copy runs is the owner's to set
+
+if ui.CLASSIC:
+    c_tb, c_two, c_tut, c_set, c_sw = st.columns([5.3, 1.25, 1.0, 1.15, 1.15], vertical_alignment="center")
+    with c_two:
+        # Kept up here, off the tabs, so the drawings lose no room to it.
+        with st.popover("2nd screen", **compat.stretch()):
+            _second_screen_links()
+    c_tut.button("Tutorial", key="tour_btn", on_click=tutorial.open_welcome, **compat.stretch(),
+                 help="A guided walk through the program, in English or Spanish.")
+    with c_tb:
+        _title_block(proj, proj.get("sheet_count", 0), firebase.is_live(), protected)
+    with c_set:
+        with st.popover("Settings", **compat.stretch()):
+            _settings_project()
+            _drawings_settings(proj, bool(file_bytes))
+            _people_settings(proj)
+            if _owner_here:
+                _plan_settings()
+                _license_settings()
+    with c_sw:
+        if st.button("Projects", key="switch", help="Close this project and open another",
+                     **compat.stretch()):
+            _switch_project()
+else:
+    # One line: the job on the left; the AI panel's switch, Settings and a menu on the right.
+    st.markdown('<div style="height:10px"></div>', unsafe_allow_html=True)    # clear of Streamlit's own top strip
+    c_tb, c_ai, c_set, c_menu = st.columns([5.6, 1.35, 1.25, 1.1], vertical_alignment="center")
+    with c_tb:
+        _title_line(proj, proj.get("sheet_count", 0), firebase.is_live(), protected)
+    with c_set:
+        with st.popover("Settings", **compat.stretch()):
+            _pages = ["Project", "Drawings", "People"] + (["Plan", "License"] if _owner_here else [])
+            _page = st.radio("Settings for", _pages, horizontal=True, key="set_page",
+                             label_visibility="collapsed")
+            if _page == "Drawings":
+                _drawings_settings(proj, bool(file_bytes))
+            elif _page == "People":
+                _people_settings(proj)
+            elif _page == "Plan":
+                _plan_settings()
+            elif _page == "License":
+                _license_settings()
+            else:
+                _settings_project()
+    with c_menu:
+        with st.popover("Menu", **compat.stretch()):
+            if st.button("Projects", key="switch", help="Close this project and open another",
+                         **compat.stretch()):
+                _switch_project()
+            st.button("Tutorial", key="tour_btn", on_click=tutorial.open_welcome, **compat.stretch(),
+                      help="A guided walk through the program, in English or Spanish.")
+            if users.current():
+                if st.button("Sign out", key="sign_out_menu", **compat.stretch()):
+                    users.sign_out()
+                    st.rerun()
+            st.markdown("**Second screen**")
+            _second_screen_links()
 
 _show_flashes()
 
@@ -1188,13 +1265,6 @@ drawing_index = _ensure_index(proj, file_bytes, total_pages)
 # The drawer in the collapsible sidebar; drawings own the canvas. On a plan
 # without the AI tools it holds Find and nothing else. A second-screen window
 # is one tab by itself and has no drawer.
-if not POP:
-    with st.sidebar:
-        if plans.has_ai():
-            _section("The AI panel", ai_panel.render, proj, file_bytes, drawing_index)
-        else:
-            _section("Find", ai_panel.render_find, proj, file_bytes, drawing_index)
-
 TABS = plans.tabs()          # what this copy's plan includes (sp_plan is the one place that says)
 if jobtype.residential(proj):
     # The owner's choices drive a house job; they sit next to the schedule they hold up.
@@ -1202,6 +1272,65 @@ if jobtype.residential(proj):
     TABS.insert(TABS.index("Schedule") + 1 if "Schedule" in TABS else len(TABS), "Selections")
 else:
     TABS = [t for t in TABS if t != "Selections"]
+
+# The tidy layout: the tabs in groups, each with a short second row.
+GROUPS = ui.groups(TABS)
+WHERE = {s_: g for g, names in GROUPS for s_ in names}
+PAGES = TABS if ui.CLASSIC else list(WHERE)        # every page there is a way to reach
+
+
+def _go(page):
+    """Bring a page to the front (only before the tabs are drawn)."""
+    if page not in WHERE:
+        return
+    g = WHERE[page]
+    st.session_state["main_group"] = g
+    if len(dict(GROUPS)[g]) > 1:
+        st.session_state["sub_" + g] = page
+
+
+def _front():
+    """The page in front, as far as it can be known."""
+    names = dict(GROUPS)
+    g = st.session_state.get("main_group")
+    if g not in names:
+        g = GROUPS[0][0]
+    sub_ = st.session_state.get("sub_" + g)
+    return sub_ if sub_ in names[g] else names[g][0]
+
+
+def _ai_panel_open():
+    """Open where it has drawings to work on, closed elsewhere, until the
+    switch in the header is pressed; after that it is as they left it."""
+    chosen = st.session_state.get("_ai_open")
+    if chosen is not None:
+        return chosen
+    return _front() in ui.AI_SCREENS
+
+
+if not ui.CLASSIC and not POP:
+    _want = st.session_state.get("_goto_tab")
+    if _want in WHERE:
+        _go(st.session_state.pop("_goto_tab"))
+    # What the panel was set to outlives its being closed (Blocking and the
+    # Estimator read its sheet scope).
+    for _k in ("ai_scope", "ai_sheet_pick"):
+        if _k in st.session_state:
+            st.session_state[_k] = st.session_state[_k]
+    _open = _ai_panel_open()
+    _what = "AI panel" if plans.has_ai() else "Find"
+    if c_ai.button(("Close " + _what.split()[0]) if _open else _what, key="ai_toggle", **compat.stretch(),
+                   help="Ask, find, scan and plan from the drawings." if plans.has_ai()
+                   else "Find a word on the drawings."):
+        st.session_state["_ai_open"] = not _open
+        st.rerun()
+
+if not POP and (ui.CLASSIC or _ai_panel_open()):
+    with st.sidebar:
+        if plans.has_ai():
+            _section("The AI panel", ai_panel.render, proj, file_bytes, drawing_index)
+        else:
+            _section("Find", ai_panel.render_find, proj, file_bytes, drawing_index)
 
 
 def _main_tabs():
@@ -1230,7 +1359,40 @@ def _showing(name):
     """Is this tab the one in front? True when that can't be known."""
     if POP or not st.session_state.get("_tabs_tracked"):
         return True
+    if not ui.CLASSIC:
+        return _front() == name
     return (st.session_state.get("main_tab") or TABS[0]) == name
+
+
+def _draw_grouped():
+    """The groups along the top; inside each, its pages. Everything is still
+    drawn on every run, so the viewer stays loaded while another page is up."""
+    want = st.session_state.pop("_goto_tab", None)
+    if want in WHERE:
+        _go(want)
+    names = dict(GROUPS)
+    if st.session_state.get("main_group") not in names:
+        st.session_state.pop("main_group", None)
+    for g, pages in GROUPS:
+        if st.session_state.get("sub_" + g) not in pages:
+            st.session_state.pop("sub_" + g, None)      # the plan or kind of job changed
+    try:
+        outer = st.tabs([g for g, _ in GROUPS], key="main_group", on_change="rerun")
+        tracked = True
+    except TypeError:                                   # older Streamlit: they click across themselves
+        outer, tracked = st.tabs([g for g, _ in GROUPS]), False
+        if want in WHERE:
+            _flash("info", f"Open **{WHERE[want]} → {want}** — it's ready for you there.")
+    st.session_state["_tabs_tracked"] = tracked
+    for (g, pages), tab in zip(GROUPS, outer):
+        with tab:
+            if len(pages) == 1:
+                _section(SECTIONS[pages[0]][0], SECTIONS[pages[0]][1])
+                continue
+            inner = (st.tabs(pages, key="sub_" + g, on_change="rerun") if tracked else st.tabs(pages))
+            for page, sub_tab in zip(pages, inner):
+                with sub_tab:
+                    _section(SECTIONS[page][0], SECTIONS[page][1])
 
 
 def _plan_room():
@@ -1256,6 +1418,8 @@ SECTIONS = {
     "Today": ("Today's brief", lambda: brief.render(proj)),
     "Plan Room": ("The plan room", _plan_room),
     "Schedule": ("The schedule", lambda: schedule_panel.render(proj)),
+    "Look-ahead": ("The look-ahead", lambda: schedule_panel.render(proj, view="Look-ahead")),
+    "Billing": ("Billing", lambda: changes.render(proj, view="Billing")),
     "Progress": ("Progress", lambda: progress.render(proj, drawing_index, file_bytes)),
     "Inspections": ("Inspections", lambda: inspect_.render(proj)),
     "Submittals": ("Submittals", lambda: submittals.render(proj)),
@@ -1279,26 +1443,29 @@ SECTIONS = {
 
 if POP:
     # One tab by itself, for a second monitor.
-    if POP[0] not in TABS:
+    if POP[0] not in PAGES:
         st.warning(f"“{POP[0]}” is not a tab on this copy's plan.")
         st.stop()
     st.caption(f"**{POP[0]}** in its own window. Changes saved here show in the main window after "
-               f"**2nd screen → Reload saved** there, and the other way round.")
+               f"**{'2nd screen' if ui.CLASSIC else 'Menu'} → Reload saved** there, and the other way round.")
     _section(SECTIONS[POP[0]][0], SECTIONS[POP[0]][1])
     _section("The punch item", punch.maybe_dialog, proj, drawing_index)
     st.stop()
 
 # The tutorial's lesson card sits above the tabs; its "Take me to" button
 # picks the tab the same way "Show on drawing" does.
-_tour_go = tutorial.panel(True, TABS)
+_tour_go = tutorial.panel(True, PAGES)
 if _tour_go:
     st.session_state._goto_tab = _tour_go
 # Work left on a previous issue of the drawings, offered once the new sheets are named.
 _section("The work from the previous set", carry.offer, proj, file_bytes, drawing_index)
 
-for _name, _tab in zip(TABS, _main_tabs()):
-    with _tab:
-        _section(SECTIONS[_name][0], SECTIONS[_name][1])
+if ui.CLASSIC:
+    for _name, _tab in zip(TABS, _main_tabs()):
+        with _tab:
+            _section(SECTIONS[_name][0], SECTIONS[_name][1])
+else:
+    _draw_grouped()
 
 # Last, so it can react to a pin dropped or clicked in the viewer this run
 _section("The punch item", punch.maybe_dialog, proj, drawing_index)

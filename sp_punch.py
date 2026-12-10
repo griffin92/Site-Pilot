@@ -17,6 +17,8 @@ from datetime import date, datetime, timedelta
 
 import pandas as pd
 import streamlit as st
+
+import sp_ui as ui
 from fpdf.enums import XPos, YPos
 
 import sp_compat as compat
@@ -301,7 +303,7 @@ def _pdf_cached(items_json, proj_json, index_json, company, include_photos, _blo
 
 def render(proj, drawing_index):
     pid = proj["id"]
-    st.markdown('<div class="section-title">Punch List</div>', unsafe_allow_html=True)
+    ui.title("Punch List")
     for level, text in st.session_state.pop("punch_msg", []):
         getattr(st, level)(text)
 

@@ -28,6 +28,8 @@ from urllib.parse import quote
 
 import streamlit as st
 
+import sp_ui as ui
+
 import sp_closeout as closeout
 import sp_plan as plans
 import sp_compat as compat
@@ -702,15 +704,16 @@ def _copy_from(pid, rows):
 
 
 def _contacts_table(pid, rows):
-    st.markdown('<div class="section-title">Contacts</div>', unsafe_allow_html=True)
-    with st.form("dir_add", clear_on_submit=True, border=True):
-        c1, c2, c3, c4, c5, c6 = st.columns([2, 1.7, 1.6, 2.2, 1.4, 0.8], vertical_alignment="bottom")
-        company = c1.text_input("Company", placeholder="Bay Electric")
-        name = c2.text_input("Contact", placeholder="Mike Torres")
-        trade = c3.selectbox("Trade", list(TRADES))
-        email = c4.text_input("Email", placeholder="mike@bayelectric.com")
-        phone = c5.text_input("Phone", placeholder="410-555-0142")
-        add = c6.form_submit_button("Add", type="primary", **compat.stretch())
+    ui.title("Contacts")
+    with ui.adder("Add a contact", empty=not rows):
+        with st.form("dir_add", clear_on_submit=True, border=ui.CLASSIC):
+            c1, c2, c3, c4, c5, c6 = st.columns([2, 1.7, 1.6, 2.2, 1.4, 0.8], vertical_alignment="bottom")
+            company = c1.text_input("Company", placeholder="Bay Electric")
+            name = c2.text_input("Contact", placeholder="Mike Torres")
+            trade = c3.selectbox("Trade", list(TRADES))
+            email = c4.text_input("Email", placeholder="mike@bayelectric.com")
+            phone = c5.text_input("Phone", placeholder="410-555-0142")
+            add = c6.form_submit_button("Add", type="primary", **compat.stretch())
     if add:
         if not (company.strip() or name.strip()):
             st.warning("Give the contact a company or a name.")
@@ -793,8 +796,7 @@ def _contacts_table(pid, rows):
 def render(proj, drawing_index=None):
     pid = proj["id"]
     today = date.today()
-    st.markdown('<div class="section-title">Draft an email</div>', unsafe_allow_html=True)
-    st.caption("Pick who it's to and what it's about. The draft is written from this project's own "
+    ui.title("Draft an email", "Pick who it's to and what it's about. The draft is written from this project's own "
                "records, you tick what goes in and fix the wording, and it opens in your mail program "
                "to send. Nothing is sent from here.")
     for level, text in st.session_state.pop("_dir_msgs", []):

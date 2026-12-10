@@ -17,6 +17,8 @@ from datetime import datetime
 import pandas as pd
 import streamlit as st
 
+import sp_ui as ui
+
 import sp_projects as projects
 import sp_compat as compat
 import sp_estimate as estimate
@@ -67,9 +69,8 @@ def render(proj, file_bytes, drawing_index, scope_pages):
     pid = proj["id"]
     label_fn = lambda p: drawing_index.get(str(p), f"Page {p}")
 
-    st.markdown('<div class="section-title">Cost Estimator</div>', unsafe_allow_html=True)
-    st.caption("The AI proposes quantities and starting unit costs. Edit any rate below — "
-               "all totals are calculated in Python from what you enter, never by the model.")
+    ui.title("Cost Estimator", "The AI proposes quantities and starting unit costs. Edit any rate below — "
+               "all totals are calculated in Python from what you enter, never by the model.", modern="Estimator")
 
     # ---- Build or seed the line items -------------------------------------
     c1, c2, c3 = st.columns([1, 1, 1])

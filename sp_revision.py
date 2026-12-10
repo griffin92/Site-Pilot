@@ -26,6 +26,8 @@ from datetime import datetime
 
 import numpy as np
 import streamlit as st
+
+import sp_ui as ui
 from fpdf.enums import XPos, YPos
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
@@ -553,8 +555,7 @@ def render(proj, file_bytes, drawing_index, showing=True):
     Streamlit re-hashes each time it is handed them -- so they are only
     handed over while this tab is the one on screen."""
     pid = proj["id"]
-    st.markdown('<div class="section-title">Revisions</div>', unsafe_allow_html=True)
-    st.caption("Load a re-issued set and see every place it differs from the set this project "
+    ui.title("Revisions", "Load a re-issued set and see every place it differs from the set this project "
                "is built on, clouded or not. Finding the changes is exact (the PDFs' own text "
                "and linework)"
                + ("; AI is only used, when you ask, to put each one into a sentence."

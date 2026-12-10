@@ -25,6 +25,7 @@ import os
 import streamlit as st
 import streamlit.components.v1 as components
 
+import sp_ui as ui
 import sp_compat as compat
 import sp_jobtype as jobtype
 import sp_plan as plans
@@ -534,20 +535,26 @@ def _delete(proj, plan):
 
 # ------------------------------------------------------------------ the page
 
-def render(proj):
+def render(proj, view=None):
+    """view: in the grouped layout each of the two views is a page of its own
+    and says which it is; without it, a switch at the top chooses."""
     pid = proj["id"]
     today = date.today()
     plan = current_plan(pid)
-    st.markdown('<div class="section-title">Schedule</div>', unsafe_allow_html=True)
-    st.caption("The job's schedule, kept by you. Change the table and save. Once a week, fill in what "
-               "actually started and finished: everything not yet started moves to suit, and the "
-               "Today page, the look-ahead and the emails to subs follow it.")
+    if view == "Look-ahead":
+        ui.title("Look-ahead", "The next few weeks of the schedule, set against everything else the job "
+                               "knows: inspections, submittals, open RFIs and holds.")
+        lookahead.render(proj)
+        return
+    ui.title("Schedule", "The job's schedule, kept by you. Change the table and save. Once a week, fill in what "
+                         "actually started and finished: everything not yet started moves to suit, and the "
+                         "Today page, the look-ahead and the emails to subs follow it.")
     for level, text in st.session_state.pop("_sch_msgs", []):
         getattr(st, level, st.info)(text)
     # Two views of one schedule: the whole of it to keep, and the next few
     # weeks set against everything else the job knows.
-    if st.radio("View", ["Schedule", "Look-ahead"], horizontal=True, key="sch_view",
-                label_visibility="collapsed") == "Look-ahead":
+    if ui.CLASSIC and st.radio("View", ["Schedule", "Look-ahead"], horizontal=True, key="sch_view",
+                               label_visibility="collapsed") == "Look-ahead":
         lookahead.render(proj)
         return
 

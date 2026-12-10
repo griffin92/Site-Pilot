@@ -383,6 +383,13 @@ div[data-testid="stTabs"] button[aria-selected="true"] { color: var(--text-color
 .ref-header { background-color: var(--sp-navy); color: #ffffff !important; padding: 7px 13px; border-radius: 3px 3px 0 0; font-weight: 600; font-family: 'IBM Plex Mono', monospace; font-size: 0.73em; letter-spacing: 0.06em; text-transform: uppercase; }
 
 /* ---- Project bar: drawing title block ---- */
+.title-line { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 14px; padding: 4px 0 6px; }
+.title-line .tl-name { font-size: 1.32em; font-weight: 600; color: var(--text-color); line-height: 1.2; }
+.title-line .tl-meta { font-size: 0.86em; opacity: 0.66; }
+.title-line .pill { margin-right: 0; align-self: center; }
+/* The second row of tabs, inside a group: quieter than the row above it. */
+div[data-testid="stTabs"] div[data-testid="stTabs"] [role="tab"] { font-size: 0.92em; opacity: 0.8; }
+div[data-testid="stTabs"] div[data-testid="stTabs"] [role="tab"][aria-selected="true"] { opacity: 1; }
 .title-block { display: flex; border: 1.5px solid var(--sp-steel); border-radius: 2px; overflow: hidden; margin-bottom: 16px; background-color: var(--secondary-background-color); flex-wrap: wrap; }
 .tb-field { padding: 8px 15px; border-right: 1px solid var(--sp-border); display: flex; flex-direction: column; justify-content: center; min-width: 92px; }
 @media (max-width: 1320px) { .tb-date { display: none !important; } }

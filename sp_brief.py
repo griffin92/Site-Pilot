@@ -14,6 +14,8 @@ from datetime import date, datetime, timedelta
 
 import streamlit as st
 
+import sp_ui as ui
+
 import sp_blocking as blocking
 import sp_jobtype as jobtype
 import sp_selections as selections
@@ -298,7 +300,9 @@ def render(proj):
                     st.caption(s["clear"] or "Nothing to report.")
                 if s["tab"] and st.button(f"Open {s['title']}", key=f"brief_go_{s['title']}",
                                           **compat.stretch()):
-                    st.session_state._goto_tab = s["tab"]
+                    st.session_state._goto_tab = (
+                        "Look-ahead" if not ui.CLASSIC and (s.get("set") or {}).get("sch_view") == "Look-ahead"
+                        else s["tab"])
                     for k, v in (s.get("set") or {}).items():      # which view of that tab to land on
                         st.session_state[k] = v
                     st.rerun()

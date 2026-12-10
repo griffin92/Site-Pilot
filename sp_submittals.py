@@ -17,6 +17,8 @@ from datetime import date, datetime, timedelta
 
 import streamlit as st
 
+import sp_ui as ui
+
 import sp_compat as compat
 import sp_jobtype as jobtype
 import sp_firebase as firebase
@@ -169,22 +171,22 @@ DATES = [("Sent", "sent"), ("Back", "back"), ("Needed on site", "need"), ("Order
 def render(proj):
     pid = proj["id"]
     today = date.today()
-    st.markdown('<div class="section-title">Submittals and long lead</div>', unsafe_allow_html=True)
-    st.caption("One line per thing that has to be approved, ordered and on site. Give a line its "
+    ui.title("Submittals and long lead", "One line per thing that has to be approved, ordered and on site. Give a line its "
                "lead time and the date it's needed, and the page works out the order-by date "
-               "and tells you where it stands. Late ones show on the Today page.")
+               "and tells you where it stands. Late ones show on the Today page.", modern="Submittals")
     for level, text in st.session_state.pop("_subm_msgs", []):
         getattr(st, level, st.info)(text)
     items = _items(pid)
 
-    with st.form("subm_add", clear_on_submit=True, border=True):
-        c1, c2, c3, c4, c5, c6 = st.columns([2.6, 1.1, 1.8, 1, 1.4, 0.9], vertical_alignment="bottom")
-        item = c1.text_input("Item", placeholder=jobtype.example("submittal_item"))
-        spec = c2.text_input("Spec section", placeholder="11 41 00")
-        vendor = c3.text_input("Sub or vendor", placeholder="American Door")
-        lead = c4.number_input("Lead (weeks)", min_value=0.0, max_value=104.0, value=0.0, step=1.0)
-        need = c5.date_input("Needed on site", value=None, format="MM/DD/YYYY")
-        add = c6.form_submit_button("Add", type="primary", **compat.stretch())
+    with ui.adder("Add a submittal or long-lead item", empty=not items):
+        with st.form("subm_add", clear_on_submit=True, border=ui.CLASSIC):
+            c1, c2, c3, c4, c5, c6 = st.columns([2.6, 1.1, 1.8, 1, 1.4, 0.9], vertical_alignment="bottom")
+            item = c1.text_input("Item", placeholder=jobtype.example("submittal_item"))
+            spec = c2.text_input("Spec section", placeholder="11 41 00")
+            vendor = c3.text_input("Sub or vendor", placeholder="American Door")
+            lead = c4.number_input("Lead (weeks)", min_value=0.0, max_value=104.0, value=0.0, step=1.0)
+            need = c5.date_input("Needed on site", value=None, format="MM/DD/YYYY")
+            add = c6.form_submit_button("Add", type="primary", **compat.stretch())
     if add:
         if item.strip():
             _, status = _new(pid, item, spec, vendor, lead, need.isoformat() if need else "")

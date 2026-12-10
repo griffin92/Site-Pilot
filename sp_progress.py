@@ -19,6 +19,8 @@ import time
 from datetime import date, datetime, timedelta
 
 import streamlit as st
+
+import sp_ui as ui
 from fpdf.enums import XPos, YPos
 from PIL import Image, ImageDraw
 
@@ -516,8 +518,7 @@ def build_report(proj, company, rows, by_page, file_bytes, drawing_index, today=
 
 def render(proj, drawing_index, file_bytes=None):
     pid, sig = proj["id"], proj.get("pdf_sig", "")
-    st.markdown('<div class="section-title">Progress</div>', unsafe_allow_html=True)
-    st.caption("What has been marked off on the drawings, added up. Mark items in the Plan "
+    ui.title("Progress", "What has been marked off on the drawings, added up. Mark items in the Plan "
                "Room with the **Track** tool: place markers, find walls, draw runs and areas, "
                "then tap each one as it moves through its stages.")
     msg = st.session_state.pop("_prog_msg", None)

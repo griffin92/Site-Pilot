@@ -20,6 +20,8 @@ from datetime import date, datetime, timedelta
 
 import pandas as pd
 import streamlit as st
+
+import sp_ui as ui
 from fpdf.enums import XPos, YPos
 
 import sp_ai as ai
@@ -406,7 +408,7 @@ def _pick_date(iso):
 
 def render(proj):
     pid = proj["id"]
-    st.markdown('<div class="section-title">Daily Report</div>', unsafe_allow_html=True)
+    ui.title("Daily Report")
 
     msg = st.session_state.pop("daily_msg", None)
     if msg:

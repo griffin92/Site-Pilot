@@ -4,6 +4,7 @@
 import os, sys, time
 if os.environ.get("SP_REALRUN"):
     os.environ.setdefault("SP_TEXT_INDEX", "0")
+    os.environ.setdefault("SP_CLASSIC", "1")        # and the layout from before the tidy-up (see sp_ui)
     os.environ.setdefault("SP_AUTOLOAD", "0")       # they press "Load saved drawings"     # see tests/app.py
     sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
     try:

@@ -17,6 +17,8 @@ it ends. Any lesson can be opened from the list, so nothing is lost by that.
 """
 import streamlit as st
 
+import sp_ui as ui
+
 import sp_compat as compat
 import sp_plan as plans
 
@@ -511,9 +513,32 @@ NO_AI = {
 }
 
 
+# Where things sit in the tidy layout (tabs in groups, the AI panel on a switch).
+TIDY = [
+    ("Open **Schedule** and switch the view at the top to **Look-ahead**.", "Open **Schedule**, then **Look-ahead**."),
+    ("Abre **Schedule** y cambia la vista de arriba a **Look-ahead**.", "Abre **Schedule** y luego **Look-ahead**."),
+    ("In the left panel, choose the scope", "Press **AI panel** at the top to open it. In the panel, choose the scope"),
+    ("En el panel izquierdo, elige el alcance", "Presiona **AI panel** arriba para abrirlo. En el panel, elige el alcance"),
+    ("This one is in the panel on the left side of the screen.",
+     "This one is in the panel that **AI panel** (or **Find**) at the top opens."),
+    ("Esta está en el panel del lado izquierdo de la pantalla.",
+     "Esta está en el panel que abre **AI panel** (o **Find**) arriba."),
+    ("from the **Tutorial** button", "from **Menu**, **Tutorial**"),
+]
+TIDY_TAB = {"lookahead": "Look-ahead"}
+
+
+def tidy(text):
+    if ui.CLASSIC or not isinstance(text, str):
+        return text
+    for old, new in TIDY:
+        text = text.replace(old, new)
+    return text
+
+
 def steps(lid, lang):
     """A lesson's steps as this copy's plan should read them."""
-    out = list(LESSONS[lid]["steps"][lang])
+    out = [tidy(x) for x in LESSONS[lid]["steps"][lang]]
     if plans.has_ai():
         return out
     swap = NO_AI.get(lid, {})
@@ -546,7 +571,7 @@ def plan(profile):
 
 
 def _t(key, lang):
-    return T[key].get(lang) or T[key]["en"]
+    return tidy(T[key].get(lang) or T[key]["en"])
 
 
 def tips(lesson, profile, lang):
@@ -656,6 +681,8 @@ def panel(has_drawings, tabs=()):
         for label, text in tips(lesson, tour, lang):
             st.info(f"**{label}:** {text}")
         tab = lesson.get("tab")
+        if not ui.CLASSIC:
+            tab = TIDY_TAB.get(order[i], tab)
         needs = bool(tab or lesson.get("side"))
         if needs and not has_drawings:
             st.caption(_t("need_project", lang))

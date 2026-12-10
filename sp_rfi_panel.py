@@ -17,6 +17,8 @@ from datetime import datetime, timedelta
 import pandas as pd
 import streamlit as st
 
+import sp_ui as ui
+
 import sp_compat as compat
 import sp_jobtype as jobtype
 import sp_plan as plans
@@ -118,8 +120,7 @@ def start_from_finding(proj, finding, drawing_index):
 
 def render(proj, drawing_index):
     pid = proj["id"]
-    st.markdown('<div class="section-title">Request for Information</div>',
-                unsafe_allow_html=True)
+    ui.title("Request for Information", modern="RFIs")
 
     msg = st.session_state.pop("rfi_msg", None)
     if msg:
@@ -141,8 +142,8 @@ def render(proj, drawing_index):
 # ------------------------------------------------------------------ step 1
 
 def _notes_form(pid, proj, drawing_index):
-    st.caption("Enter it the way you'd say it in the field. The draft comes back in formal "
-               "RFI language for you to review before anything is issued.")
+    ui.about("Enter it the way you'd say it in the field. The draft comes back in formal "
+             "RFI language for you to review before anything is issued.")
     last = (_rfis(pid) or [{}])[0].get("recipient", {})      # same architect as last time
     seed = st.session_state.get("_rfi_seed") or {}           # started from a markup in the Plan Room
     if seed:
@@ -154,56 +155,57 @@ def _notes_form(pid, proj, drawing_index):
             st.session_state.pop("_rfi_seed", None)
             st.rerun()
 
-    with st.form("rfi_form"):
-        st.markdown('<div class="module-tag">Recipient</div>', unsafe_allow_html=True)
-        c1, c2, c3 = st.columns(3)
-        with c1:
-            to_name = st.text_input("To (name)", value=last.get("name", ""),
-                                    placeholder="Jane Doe, AIA")
-        with c2:
-            to_company = st.text_input("Company", value=last.get("company", ""),
-                                       placeholder="Doe Architecture")
-        with c3:
-            to_email = st.text_input("Email", value=last.get("email", ""),
-                                     placeholder="jane@doearch.com")
+    with ui.adder("Write a new RFI", empty=not _rfis(pid) or bool(seed)):
+        with st.form("rfi_form"):
+            st.markdown('<div class="module-tag">Recipient</div>', unsafe_allow_html=True)
+            c1, c2, c3 = st.columns(3)
+            with c1:
+                to_name = st.text_input("To (name)", value=last.get("name", ""),
+                                        placeholder="Jane Doe, AIA")
+            with c2:
+                to_company = st.text_input("Company", value=last.get("company", ""),
+                                           placeholder="Doe Architecture")
+            with c3:
+                to_email = st.text_input("Email", value=last.get("email", ""),
+                                         placeholder="jane@doearch.com")
 
-        c4, c5, c6 = st.columns(3)
-        with c4:
-            from_name = st.text_input("From (you)", value=last.get("from_name", ""),
-                                      placeholder="Your name")
-        with c5:
-            priority = st.selectbox("Priority", ["Normal", "High", "Urgent"])
-        with c6:
-            due = st.date_input("Response needed by", format="MM/DD/YYYY",
-                                value=(datetime.now() + timedelta(days=7)).date())
+            c4, c5, c6 = st.columns(3)
+            with c4:
+                from_name = st.text_input("From (you)", value=last.get("from_name", ""),
+                                          placeholder="Your name")
+            with c5:
+                priority = st.selectbox("Priority", ["Normal", "High", "Urgent"])
+            with c6:
+                due = st.date_input("Response needed by", format="MM/DD/YYYY",
+                                    value=(datetime.now() + timedelta(days=7)).date())
 
-        st.markdown('<div class="module-tag">The Question</div>', unsafe_allow_html=True)
-        subject = st.text_input("Subject (optional — AI will refine)" if plans.has_ai() else "Subject",
-                                placeholder=jobtype.example("rfi_subject"))
-        notes = st.text_area(
-            "What's the issue? Write it however you'd say it out loud.", height=120,
-            value=seed.get("notes", ""),
-            placeholder=jobtype.example("rfi_notes"))
+            st.markdown('<div class="module-tag">The Question</div>', unsafe_allow_html=True)
+            subject = st.text_input("Subject (optional — AI will refine)" if plans.has_ai() else "Subject",
+                                    placeholder=jobtype.example("rfi_subject"))
+            notes = st.text_area(
+                "What's the issue? Write it however you'd say it out loud.", height=120,
+                value=seed.get("notes", ""),
+                placeholder=jobtype.example("rfi_notes"))
 
-        sheet_opts = [str(drawing_index[k]) for k in sorted(drawing_index, key=lambda x: int(x))]
-        sheet_opts = list(dict.fromkeys(sheet_opts))
-        c7, c8 = st.columns(2)
-        with c7:
-            sheets = st.multiselect("Drawing references", sheet_opts,
-                                    default=[s for s in [seed.get("sheet")] if s in sheet_opts])
-        with c8:
-            spec = st.text_input("Spec section (optional)", placeholder="11 40 00")
+            sheet_opts = [str(drawing_index[k]) for k in sorted(drawing_index, key=lambda x: int(x))]
+            sheet_opts = list(dict.fromkeys(sheet_opts))
+            c7, c8 = st.columns(2)
+            with c7:
+                sheets = st.multiselect("Drawing references", sheet_opts,
+                                        default=[s for s in [seed.get("sheet")] if s in sheet_opts])
+            with c8:
+                spec = st.text_input("Spec section (optional)", placeholder="11 40 00")
 
-        c9, c10 = st.columns(2)
-        with c9:
-            impact = st.text_area("Schedule/cost impact (optional)", height=68,
-                                  placeholder=jobtype.example("rfi_impact"))
-        with c10:
-            suggested = st.text_area("Your suggested fix (optional)", height=68,
-                                     placeholder=jobtype.example("rfi_fix"))
+            c9, c10 = st.columns(2)
+            with c9:
+                impact = st.text_area("Schedule/cost impact (optional)", height=68,
+                                      placeholder=jobtype.example("rfi_impact"))
+            with c10:
+                suggested = st.text_area("Your suggested fix (optional)", height=68,
+                                         placeholder=jobtype.example("rfi_fix"))
 
-        submitted = st.form_submit_button("Draft RFI" if plans.has_ai() else "Review RFI",
-                                          type="primary")
+            submitted = st.form_submit_button("Draft RFI" if plans.has_ai() else "Review RFI",
+                                              type="primary")
 
     if submitted:
         if not notes.strip():

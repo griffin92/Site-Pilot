@@ -30,6 +30,8 @@ import json
 from datetime import datetime
 
 import streamlit as st
+
+import sp_ui as ui
 from fpdf.enums import XPos, YPos
 
 import sp_analysis as analysis
@@ -416,8 +418,7 @@ def _add_form(proj, file_bytes, drawing_index):
 
 def render(proj, file_bytes, drawing_index, scope_pages):
     pid = proj["id"]
-    st.markdown('<div class="section-title">Blocking</div>', unsafe_allow_html=True)
-    st.caption("Finds everything on the drawings that fastens to a wall or hangs from a "
+    ui.title("Blocking", "Finds everything on the drawings that fastens to a wall or hangs from a "
                "ceiling, because each of those needs backing whether or not the drawings "
                "say so. Heights are quoted only where they are printed; anything typical is "
                "labeled typical.")

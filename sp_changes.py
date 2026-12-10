@@ -29,6 +29,7 @@ from datetime import date, datetime, timedelta
 import streamlit as st
 from fpdf.enums import XPos, YPos
 
+import sp_ui as ui
 import sp_compat as compat
 import sp_firebase as firebase
 import sp_projects as projects
@@ -395,28 +396,30 @@ def _log(proj):
          "act" if r["going_n"] else ""),
     ]), unsafe_allow_html=True)
 
-    with st.form("chg_add", clear_on_submit=True, border=True):
-        st.markdown("**Add a change**")
-        rfis = rfi_panel._rfis(pid)
-        c1, c2, c3, c4 = st.columns([3, 1.5, 1.6, 0.8], vertical_alignment="bottom")
-        title = c1.text_input("What changed", placeholder="Relocate floor sink at the dish area")
-        origin = c2.selectbox("Came from", ORIGINS)
-        picks = ["—"] + [f"RFI {x.get('number')}: {str(x.get('subject', ''))[:40]}" for x in rfis]
-        from_rfi = c3.selectbox("Or start from an RFI", picks)
-        if c4.form_submit_button("Add", type="primary", **compat.stretch()):
-            ref = ""
-            if from_rfi != "—":
-                chosen = rfis[picks.index(from_rfi) - 1]
-                title = title.strip() or str(chosen.get("subject", ""))
-                origin, ref = "RFI answer", f"RFI {chosen.get('number')}"
-            if not title.strip():
-                _say("warning", "Give the change a name, or pick the RFI it comes from.")
-            else:
-                item, status = _new(pid, title, origin, ref, today)
-                warn = projects.save_note(status)
-                _say("warning", warn) if warn else _say("success", f"**Change {item['n']} added.** Price it in the table when you can.")
-                st.session_state._chg_ver = st.session_state.get("_chg_ver", 0) + 1
-            st.rerun()
+    with ui.adder("Add a change", empty=not items):
+        with st.form("chg_add", clear_on_submit=True, border=ui.CLASSIC):
+            if ui.CLASSIC:
+                st.markdown("**Add a change**")
+            rfis = rfi_panel._rfis(pid)
+            c1, c2, c3, c4 = st.columns([3, 1.5, 1.6, 0.8], vertical_alignment="bottom")
+            title = c1.text_input("What changed", placeholder="Relocate floor sink at the dish area")
+            origin = c2.selectbox("Came from", ORIGINS)
+            picks = ["—"] + [f"RFI {x.get('number')}: {str(x.get('subject', ''))[:40]}" for x in rfis]
+            from_rfi = c3.selectbox("Or start from an RFI", picks)
+            if c4.form_submit_button("Add", type="primary", **compat.stretch()):
+                ref = ""
+                if from_rfi != "—":
+                    chosen = rfis[picks.index(from_rfi) - 1]
+                    title = title.strip() or str(chosen.get("subject", ""))
+                    origin, ref = "RFI answer", f"RFI {chosen.get('number')}"
+                if not title.strip():
+                    _say("warning", "Give the change a name, or pick the RFI it comes from.")
+                else:
+                    item, status = _new(pid, title, origin, ref, today)
+                    warn = projects.save_note(status)
+                    _say("warning", warn) if warn else _say("success", f"**Change {item['n']} added.** Price it in the table when you can.")
+                    st.session_state._chg_ver = st.session_state.get("_chg_ver", 0) + 1
+                st.rerun()
     if not items:
         st.info("No changes logged yet. Add one the day it is spotted, even before it has a price: "
                 "the date it was found is what a notice deadline is counted from.")
@@ -673,15 +676,23 @@ def _tm(proj):
                    "signed a month later is an argument, not a record.")
 
 
-def render(proj):
-    st.markdown('<div class="section-title">Changes</div>', unsafe_allow_html=True)
-    st.caption("Every change to the job, in dollars and days, from the day it is spotted to the day it is "
-               "signed, the T&M tickets behind them, and the monthly billing. The totals are added up here, "
-               "not by the AI.")
+def render(proj, view=None):
+    """view="Billing": in the grouped layout billing is a page of its own."""
+    if view == "Billing":
+        ui.title("Billing", "The schedule of values and each month's application for payment. Approved "
+                            "changes come across from the change log. The totals are added up here, not by the AI.")
+        for level, text in st.session_state.pop("_chg_msgs", []):
+            getattr(st, level, st.info)(text)
+        import sp_billing
+        sp_billing.render(proj)
+        return
+    ui.title("Changes", "Every change to the job, in dollars and days, from the day it is spotted to the day it is "
+                        "signed, the T&M tickets behind them, and the monthly billing. The totals are added up here, "
+                        "not by the AI.")
     for level, text in st.session_state.pop("_chg_msgs", []):
         getattr(st, level, st.info)(text)
-    view = st.radio("View", ["Change log", "T&M tickets", "Billing"], horizontal=True, key="chg_view",
-                    label_visibility="collapsed")
+    view = st.radio("View", ["Change log", "T&M tickets"] + (["Billing"] if ui.CLASSIC else []),
+                    horizontal=True, key="chg_view", label_visibility="collapsed")
     if view == "T&M tickets":
         _tm(proj)
     elif view == "Billing":

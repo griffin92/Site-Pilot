@@ -13,6 +13,8 @@ import uuid
 from datetime import datetime
 
 import streamlit as st
+
+import sp_ui as ui
 from PIL import Image, ImageOps
 
 import sp_ai as ai
@@ -135,7 +137,7 @@ def _label(meta):
 
 
 def render(pid):
-    st.markdown('<div class="section-title">Photo Library</div>', unsafe_allow_html=True)
+    ui.title("Photo Library", modern="Photos")
 
     if not firebase.has_storage():
         st.caption("Photos are held for this session only. Connect Firebase Storage "

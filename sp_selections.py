@@ -23,6 +23,8 @@ from datetime import date, datetime
 
 import streamlit as st
 
+import sp_ui as ui
+
 import sp_compat as compat
 import sp_firebase as firebase
 import sp_projects as projects
@@ -174,23 +176,23 @@ def _csv(items, today):
 def render(proj):
     pid = proj["id"]
     today = date.today()
-    st.markdown('<div class="section-title">Selections</div>', unsafe_allow_html=True)
-    st.caption("What the owner still has to choose, the date each answer is needed to hold the schedule, "
+    ui.title("Selections", "What the owner still has to choose, the date each answer is needed to hold the schedule, "
                "and how each choice lands against its allowance.")
     for level, text in st.session_state.pop("_sel_msgs", []):
         getattr(st, level, st.info)(text)
     items = _items(pid)
 
-    with st.form("sel_add", clear_on_submit=True, border=True):
-        c1, c2, c3, c4, c5 = st.columns([1.3, 3.0, 1.4, 1.3, 0.9], vertical_alignment="bottom")
-        area = c1.selectbox("Area", AREAS)
-        item = c2.text_input("Selection", placeholder="Primary bath floor tile")
-        need = c3.date_input("Decide by", value=None, format="MM/DD/YYYY",
-                             help="The date the answer is needed: the order date for long-lead items, "
-                                  "or the rough-in it holds.")
-        allow = c4.number_input("Allowance ($)", value=None, min_value=0.0, step=100.0, format="%.2f",
-                                help="What the contract carries for it. Leave blank if it isn't an allowance item.")
-        add = c5.form_submit_button("Add", type="primary", **compat.stretch())
+    with ui.adder("Add a selection", empty=not items):
+        with st.form("sel_add", clear_on_submit=True, border=ui.CLASSIC):
+            c1, c2, c3, c4, c5 = st.columns([1.3, 3.0, 1.4, 1.3, 0.9], vertical_alignment="bottom")
+            area = c1.selectbox("Area", AREAS)
+            item = c2.text_input("Selection", placeholder="Primary bath floor tile")
+            need = c3.date_input("Decide by", value=None, format="MM/DD/YYYY",
+                                 help="The date the answer is needed: the order date for long-lead items, "
+                                      "or the rough-in it holds.")
+            allow = c4.number_input("Allowance ($)", value=None, min_value=0.0, step=100.0, format="%.2f",
+                                    help="What the contract carries for it. Leave blank if it isn't an allowance item.")
+            add = c5.form_submit_button("Add", type="primary", **compat.stretch())
     if add:
         if item.strip():
             _, status = _new(pid, area, item, need.isoformat() if need else "", allow)

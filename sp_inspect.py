@@ -18,6 +18,8 @@ from datetime import date, datetime
 
 import streamlit as st
 
+import sp_ui as ui
+
 import sp_compat as compat
 import sp_jobtype as jobtype
 import re
@@ -178,20 +180,20 @@ def _csv(items):
 
 def render(proj):
     pid, sig = proj["id"], proj.get("pdf_sig", "")
-    st.markdown('<div class="section-title">Inspections</div>', unsafe_allow_html=True)
-    st.caption("Every inspection from not requested to passed. Electrical and plumbing rough-in "
+    ui.title("Inspections", "Every inspection from not requested to passed. Electrical and plumbing rough-in "
                "are tied to the markers on the drawings: this page says when they are ready to "
                "call in, and a pass can move those markers on to Inspected.")
     for level, text in st.session_state.pop("_insp_msgs", []):
         getattr(st, level, st.info)(text)
     items = _items(pid)
 
-    with st.form("insp_add", clear_on_submit=True, border=True):
-        c1, c2, c3, c4 = st.columns([2.4, 1.6, 1.8, 1], vertical_alignment="bottom")
-        kind = c1.selectbox("Inspection", jobtype.usual("inspections", TYPES) + ["Other (name it in Area)"])
-        area = c2.text_input("Area or name", placeholder=jobtype.example("inspection_area"))
-        auth = c3.selectbox("By", jobtype.usual("authorities", AUTHORITIES))
-        add = c4.form_submit_button("Add", type="primary", **compat.stretch())
+    with ui.adder("Add an inspection", empty=not items):
+        with st.form("insp_add", clear_on_submit=True, border=ui.CLASSIC):
+            c1, c2, c3, c4 = st.columns([2.4, 1.6, 1.8, 1], vertical_alignment="bottom")
+            kind = c1.selectbox("Inspection", jobtype.usual("inspections", TYPES) + ["Other (name it in Area)"])
+            area = c2.text_input("Area or name", placeholder=jobtype.example("inspection_area"))
+            auth = c3.selectbox("By", jobtype.usual("authorities", AUTHORITIES))
+            add = c4.form_submit_button("Add", type="primary", **compat.stretch())
     if add:
         name, where = (area or "Other inspection", "") if kind.startswith("Other") else (kind, area)
         _, status = _new(pid, name, where, auth)

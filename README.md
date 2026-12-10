@@ -18,6 +18,10 @@ No settings to touch, no manual step.
 - **Secrets** live in the Streamlit dashboard, never in this repo:
   `GEMINI_API_KEY`, `FIREBASE_SERVICE_ACCOUNT`, `FIREBASE_STORAGE_BUCKET`, and
   `APP_PASSWORD` (without it the app is open to anyone with the URL, and says so)
+- **Layout:** the pages sit in six groups (Today, Drawings, Schedule, Field,
+  Office, Team); `sp_ui.py` is the one place that says which page is in which.
+  `SP_CLASSIC=1` brings back the single row of tabs the older test scripts
+  were written against.
 - **People:** until the first account is made (Settings -> People), the copy
   runs on the shared `APP_PASSWORD`. After that everyone signs in with their own
   email and password; the first account is the owner, who adds people, shares
