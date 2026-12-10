@@ -788,15 +788,81 @@ def _tutorial_auto():
     return st.session_state._tour_auto
 
 
+# ------------------------------------------------------- a second screen
+#
+# Any tab can be opened in a browser window of its own, to sit on another
+# monitor: the address carries which tab and which project. A new window is a
+# new visit as far as Streamlit is concerned, so the link also carries a pass
+# that stands in for typing the password again. The pass is made from the
+# password itself, names the project, and stops working after eight hours.
+# Each window keeps its own copy of what it has read; "Reload saved" in either
+# one picks up what the other has saved since.
+
+_POP_HOURS = 8
+
+
+def _pop_pass(pid, expires):
+    try:
+        secret = str(st.secrets.get("APP_PASSWORD") or "")
+    except Exception:
+        secret = ""
+    return hmac.new(("pop|" + secret).encode(), f"{pid}|{expires}".encode(), "sha256").hexdigest()[:32]
+
+
+def _pop_url(pid, tab):
+    from urllib.parse import quote
+    expires = int(time.time()) + _POP_HOURS * 3600
+    return f"?pop={quote(tab)}&p={pid}&x={expires}&k={_pop_pass(pid, expires)}"
+
+
+def _pop_arrive():
+    """A window opened from such a link: let it in and note which tab it is for."""
+    try:
+        q = st.query_params
+        tab, pid, expires, key = q.get("pop"), q.get("p"), q.get("x"), q.get("k")
+    except Exception:
+        return
+    if not (tab and pid):
+        return
+    st.session_state["_pop"] = (tab, pid)
+    try:
+        good = int(expires) > time.time() and hmac.compare_digest(str(key), _pop_pass(pid, int(expires)))
+    except Exception:
+        good = False
+    if good:
+        st.session_state["_authed"] = True      # otherwise the password is asked for, as usual
+
+
+def _reload_saved():
+    """Forget what this window has read and read it again, keeping the project
+    open: how one window picks up what another has saved."""
+    pid = (st.session_state.get("active_project") or {}).get("id")
+    keep = set(projects.KEEP_ON_SWITCH) | {"file_bytes", "main_tab", "_tabs_tracked", "_pop",
+                                           "_autoload_tried", "sch_view", "chg_view"}
+    for k in list(st.session_state.keys()):
+        if k not in keep:
+            st.session_state.pop(k, None)
+    fresh = projects.get_project(pid) if pid else None
+    if fresh:
+        st.session_state.active_project = fresh
+
+
 # --------------------------------------------------------------------- main
 
+_pop_arrive()
+POP = st.session_state.get("_pop")
 protected = _require_password()
 _require_terms()
 _notice = license_.notice()
 if _notice:
     getattr(st, _notice[0])(_notice[1])
-tutorial.welcome(auto=_tutorial_auto(), on_no_auto=_tutorial_auto_off)
+if not POP:
+    tutorial.welcome(auto=_tutorial_auto(), on_no_auto=_tutorial_auto_off)
 proj = st.session_state.get("active_project")
+if POP and (not proj or proj.get("id") != POP[1]):
+    proj = projects.get_project(POP[1])           # the window was opened for this project
+    if proj:
+        st.session_state.active_project = proj
 
 if not proj:
     if not protected:
@@ -813,7 +879,20 @@ if not proj:
 file_bytes = st.session_state.get("file_bytes")
 
 # Top bar
-c_tb, c_tut, c_set, c_sw = st.columns([6.5, 1.0, 1.15, 1.15], vertical_alignment="center")
+c_tb, c_two, c_tut, c_set, c_sw = st.columns([5.3, 1.25, 1.0, 1.15, 1.15], vertical_alignment="center")
+with c_two:
+    # Kept up here, off the tabs, so the drawings lose no room to it.
+    with st.popover("2nd screen", **compat.stretch()):
+        st.caption("Open a tab in a browser tab of its own and drag it to your other monitor. "
+                   "No password is asked for the next eight hours.")
+        if not POP:
+            for _t in plans.tabs():
+                st.link_button(_t, _pop_url(proj["id"], _t), **compat.stretch())
+        st.caption("Each window keeps its own copy of the job. After saving in one, press this "
+                   "in the other to pick it up.")
+        if st.button("Reload saved", key="reload_saved", **compat.stretch()):
+            _reload_saved()
+            st.rerun()
 c_tut.button("Tutorial", key="tour_btn", on_click=tutorial.open_welcome, **compat.stretch(),
              help="A guided walk through the program, in English or Spanish.")
 with c_tb:
@@ -864,12 +943,14 @@ except ValueError as e:
 drawing_index = _ensure_index(proj, file_bytes, total_pages)
 
 # The drawer in the collapsible sidebar; drawings own the canvas. On a plan
-# without the AI tools it holds Find and nothing else.
-with st.sidebar:
-    if plans.has_ai():
-        _section("The AI panel", ai_panel.render, proj, file_bytes, drawing_index)
-    else:
-        _section("Find", ai_panel.render_find, proj, file_bytes, drawing_index)
+# without the AI tools it holds Find and nothing else. A second-screen window
+# is one tab by itself and has no drawer.
+if not POP:
+    with st.sidebar:
+        if plans.has_ai():
+            _section("The AI panel", ai_panel.render, proj, file_bytes, drawing_index)
+        else:
+            _section("Find", ai_panel.render_find, proj, file_bytes, drawing_index)
 
 TABS = plans.tabs()          # what this copy's plan includes (sp_plan is the one place that says)
 
@@ -896,29 +977,11 @@ def _main_tabs():
         return st.tabs(TABS)
 
 
-# The tutorial's lesson card sits above the tabs; its "Take me to" button
-# picks the tab the same way "Show on drawing" does.
-_tour_go = tutorial.panel(True, TABS)
-if _tour_go:
-    st.session_state._goto_tab = _tour_go
-# Work left on a previous issue of the drawings, offered once the new sheets are named.
-_section("The work from the previous set", carry.offer, proj, file_bytes, drawing_index)
-
-_tab = dict(zip(TABS, _main_tabs()))
-
-
 def _showing(name):
     """Is this tab the one in front? True when that can't be known."""
-    if not st.session_state.get("_tabs_tracked"):
+    if POP or not st.session_state.get("_tabs_tracked"):
         return True
     return (st.session_state.get("main_tab") or TABS[0]) == name
-
-
-def _in_tab(name, title, draw, *args, **kwargs):
-    """Draw one tab's section, if this plan has that tab."""
-    if name in _tab:
-        with _tab[name]:
-            _section(title, draw, *args, **kwargs)
 
 
 def _plan_room():
@@ -928,7 +991,7 @@ def _plan_room():
                       drawing_index.get(str(active), f"Page {active}"), drawing_index,
                       pins=punch.pins_for(proj["id"], proj.get("pdf_sig", ""), active),
                       marks=(blocking.marks_for(proj["id"], proj.get("pdf_sig", ""), active)
-                             if "Blocking" in _tab else None),
+                             if "Blocking" in TABS else None),
                       track={"gate": inspect_.cover_gate(proj["id"]),
                              "photo_ids": progress.photo_ids(proj["id"], proj.get("pdf_sig", ""), active)})
         progress.photo_panel(proj, active)
@@ -939,26 +1002,53 @@ def _plan_room():
             viewer.thumbnail_rail(file_bytes, drawing_index, active)
 
 
-_in_tab("Today", "Today's brief", brief.render, proj)
-_in_tab("Plan Room", "The plan room", _plan_room)
-_in_tab("Schedule", "The schedule", schedule_panel.render, proj)
-_in_tab("Progress", "Progress", progress.render, proj, drawing_index, file_bytes)
-_in_tab("Inspections", "Inspections", inspect_.render, proj)
-_in_tab("Submittals", "Submittals", submittals.render, proj)
-_in_tab("Changes", "Changes", changes.render, proj)
-_in_tab("Closeout", "Closeout", closeout.render, proj)
-_in_tab("Directory", "Directory", directory.render, proj, drawing_index)
-_in_tab("Revisions", "Revision compare", lambda: revision.render(
-    proj, file_bytes, drawing_index, showing=_showing("Revisions")))
-_in_tab("Daily Report", "The daily report", daily.render, proj)
-_in_tab("Notes", "Notes", notes.render, proj)
-_in_tab("Punch List", "The punch list", punch.render, proj, drawing_index)
-_in_tab("Blocking", "Blocking", lambda: blocking.render(
-    proj, file_bytes, drawing_index, ai_panel.current_scope(drawing_index)))
-_in_tab("Photos", "Photos", photos.render, proj["id"])
-_in_tab("RFIs", "The RFI log", rfi_panel.render, proj, drawing_index)
-_in_tab("Estimator", "The estimator", lambda: estimator.render(
-    proj, file_bytes, drawing_index, ai_panel.current_scope(drawing_index)))
+# Every tab: what to call it when it fails, and what draws it.
+SECTIONS = {
+    "Today": ("Today's brief", lambda: brief.render(proj)),
+    "Plan Room": ("The plan room", _plan_room),
+    "Schedule": ("The schedule", lambda: schedule_panel.render(proj)),
+    "Progress": ("Progress", lambda: progress.render(proj, drawing_index, file_bytes)),
+    "Inspections": ("Inspections", lambda: inspect_.render(proj)),
+    "Submittals": ("Submittals", lambda: submittals.render(proj)),
+    "Changes": ("Changes", lambda: changes.render(proj)),
+    "Closeout": ("Closeout", lambda: closeout.render(proj)),
+    "Directory": ("Directory", lambda: directory.render(proj, drawing_index)),
+    "Revisions": ("Revision compare", lambda: revision.render(
+        proj, file_bytes, drawing_index, showing=_showing("Revisions"))),
+    "Daily Report": ("The daily report", lambda: daily.render(proj)),
+    "Notes": ("Notes", lambda: notes.render(proj)),
+    "Punch List": ("The punch list", lambda: punch.render(proj, drawing_index)),
+    "Blocking": ("Blocking", lambda: blocking.render(
+        proj, file_bytes, drawing_index, ai_panel.current_scope(drawing_index))),
+    "Photos": ("Photos", lambda: photos.render(proj["id"])),
+    "RFIs": ("The RFI log", lambda: rfi_panel.render(proj, drawing_index)),
+    "Estimator": ("The estimator", lambda: estimator.render(
+        proj, file_bytes, drawing_index, ai_panel.current_scope(drawing_index))),
+}
+
+
+if POP:
+    # One tab by itself, for a second monitor.
+    if POP[0] not in TABS:
+        st.warning(f"“{POP[0]}” is not a tab on this copy's plan.")
+        st.stop()
+    st.caption(f"**{POP[0]}** in its own window. Changes saved here show in the main window after "
+               f"**2nd screen → Reload saved** there, and the other way round.")
+    _section(SECTIONS[POP[0]][0], SECTIONS[POP[0]][1])
+    _section("The punch item", punch.maybe_dialog, proj, drawing_index)
+    st.stop()
+
+# The tutorial's lesson card sits above the tabs; its "Take me to" button
+# picks the tab the same way "Show on drawing" does.
+_tour_go = tutorial.panel(True, TABS)
+if _tour_go:
+    st.session_state._goto_tab = _tour_go
+# Work left on a previous issue of the drawings, offered once the new sheets are named.
+_section("The work from the previous set", carry.offer, proj, file_bytes, drawing_index)
+
+for _name, _tab in zip(TABS, _main_tabs()):
+    with _tab:
+        _section(SECTIONS[_name][0], SECTIONS[_name][1])
 
 # Last, so it can react to a pin dropped or clicked in the viewer this run
 _section("The punch item", punch.maybe_dialog, proj, drawing_index)
