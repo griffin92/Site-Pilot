@@ -18,6 +18,12 @@ No settings to touch, no manual step.
 - **Secrets** live in the Streamlit dashboard, never in this repo:
   `GEMINI_API_KEY`, `FIREBASE_SERVICE_ACCOUNT`, `FIREBASE_STORAGE_BUCKET`, and
   `APP_PASSWORD` (without it the app is open to anyone with the URL, and says so)
+- **People:** until the first account is made (Settings -> People), the copy
+  runs on the shared `APP_PASSWORD`. After that everyone signs in with their own
+  email and password; the first account is the owner, who adds people, shares
+  projects with them ("can work on it" or "can look only") and resets
+  passwords. `APP_PASSWORD` stays as the owner's way back in if their own
+  password is lost. Passwords are stored only as salted scrypt hashes.
 - `.streamlit/config.toml` only sets the accent colour. It defines the light
   and dark variants separately on purpose — a plain `[theme]` block would stop
   the app following the viewer's dark/light setting.

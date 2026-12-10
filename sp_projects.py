@@ -21,6 +21,7 @@ from datetime import datetime
 import streamlit as st
 
 import sp_firebase as firebase
+import sp_users as users
 import sp_license as license_
 from sp_config import COL_PROJECTS, COL_ARTIFACTS
 
@@ -32,7 +33,9 @@ KEEP_ON_SWITCH = {"_authed", "_local_projects", "_local_artifacts",
                   "_session_photos", "_session_rfis", "_local_docs",
                   # about the person and the copy, not the project: the tutorial
                   # they are part-way through, and the accepted terms
-                  "_tour", "_tour_offered", "_tour_auto", "_terms_rec"}
+                  "_tour", "_tour_offered", "_tour_auto", "_terms_rec",
+                  # who is signed in (sp_users): changing project is not signing out
+                  "_user", "_users_all", "_people_msgs"}
 
 
 def close_project():
@@ -66,6 +69,8 @@ def create_project(name, number="", client="", location="", notes="", job_type="
         "location": location.strip(),
         "notes": notes.strip(),
         "job_type": job_type,              # commercial | residential (sp_jobtype)
+        "owner_email": users.email(),      # who made it ('' on a copy with no accounts)
+        "members": [],                     # [{"email", "access": "edit" | "view"}]  (sp_users)
         "created": now,
         "updated": now,
         "drawing_index": {},
@@ -276,6 +281,8 @@ def save_note(status):
     """Warning text for a save status, or None when it landed in the cloud."""
     if status == "lost" and license_.read_only():
         return firebase.VIEW_ONLY
+    if status == "lost" and users.view_only():
+        return users.VIEW_ONLY
     if status == "lost":
         err = firebase.last_error()
         return SAVE_NOTES["lost"] + (f" ({err[:140]})" if err else "")

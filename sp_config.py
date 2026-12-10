@@ -85,6 +85,7 @@ COL_NOTES = "notes"           # job notes, with optional due dates
 COL_LESSONS = "lessons"       # dismissed audit findings and the reasons given
 COL_BLOCKING = "blocking"     # items that need in-wall or overhead backing
 COL_CONTACTS = "contacts"      # the job directory: subs, suppliers, architect, owner
+COL_USERS = "users"              # accounts: who can sign in to this copy
 COL_SOV = "sov_lines"            # schedule of values, one doc per line
 COL_PAYAPPS = "pay_apps"         # applications for payment
 COL_SELECTIONS = "selections"  # residential: owner's choices and their allowances

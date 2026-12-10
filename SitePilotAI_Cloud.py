@@ -47,7 +47,7 @@ _MODULES = ["sp_config", "sp_compat", "sp_firebase", "sp_ai", "sp_projects", "sp
             "sp_rfi_panel", "sp_notes", "sp_blocking", "sp_brief", "sp_revision",
             "sp_progress", "sp_inspect", "sp_markup", "sp_submittals", "sp_closeout", "sp_directory",
             "sp_license", "sp_tutorial", "sp_schedule", "sp_schedule_import", "sp_schedule_panel",
-            "sp_find", "sp_carry", "sp_lookahead", "sp_changes", "sp_plan", "sp_sheetread", "sp_jobtype", "sp_selections", "sp_billing"]
+            "sp_find", "sp_carry", "sp_lookahead", "sp_changes", "sp_plan", "sp_sheetread", "sp_jobtype", "sp_selections", "sp_billing", "sp_users"]
 _IMPORT_LOCK = sys.__dict__.setdefault("_sitepilot_import_lock", threading.RLock())
 
 
@@ -111,6 +111,7 @@ carry = _m["sp_carry"]
 changes = _m["sp_changes"]
 plans, sheetread = _m["sp_plan"], _m["sp_sheetread"]
 jobtype, selections = _m["sp_jobtype"], _m["sp_selections"]
+users = _m["sp_users"]
 
 st.markdown(THEME_CSS, unsafe_allow_html=True)
 
@@ -196,11 +197,18 @@ def _project_gate():
         st.info(f"**{firebase.status_note()}** — the app works fully, but projects "
                 f"won't persist after you close it.")
 
-    existing = projects.list_projects()
+    existing = users.visible(projects.list_projects())
     if firebase.is_live() and not existing and firebase.last_error():
         st.error(f"**Couldn't load your projects from the cloud.** They are not gone — "
                  f"the lookup failed: {firebase.last_error()}")
 
+    if users.current():
+        c_who, c_out = st.columns([6, 1], vertical_alignment="center")
+        c_who.caption(f"Signed in as **{users.current().get('name', '')}** ({users.email()})"
+                      + ("" if users.is_owner() else ". You see the projects shared with you and the ones you make."))
+        if c_out.button("Sign out", key="sign_out_gate", **compat.stretch()):
+            users.sign_out()
+            st.rerun()
     c_left, c_right = st.columns([1, 1], gap="large")
 
     with c_left:
@@ -675,28 +683,7 @@ def _ensure_index(proj, file_bytes, total):
 
 # ------------------------------------------------------------------- access
 
-def _require_password():
-    """Password gate. Returns True when the app is protected.
-
-    This app is deployed publicly on Streamlit Community Cloud, so without a
-    gate anyone with the URL sees the full project list -- client names,
-    addresses, RFIs -- and can spend the Gemini and Firestore quota.
-
-    Deliberately fails OPEN with a visible warning rather than closed: locking
-    the owner out of his own app over a missing secret would be worse than the
-    exposure it prevents. Set APP_PASSWORD in Streamlit secrets to turn the
-    gate on.
-    """
-    try:
-        expected = st.secrets.get("APP_PASSWORD")
-    except Exception:
-        expected = None
-
-    if not expected:
-        return False
-    if st.session_state.get("_authed"):
-        return True
-
+def _hero():
     st.markdown("""
         <div style="text-align:center;padding:70px 20px 24px;">
             <div class="hero-eyebrow">Field Intelligence System</div>
@@ -704,6 +691,90 @@ def _require_password():
         </div>
     """, unsafe_allow_html=True)
 
+
+def _copy_password():
+    try:
+        return st.secrets.get("APP_PASSWORD")
+    except Exception:
+        return None
+
+
+def _sign_in():
+    """The front door once this copy has accounts: an email and that person's own password."""
+    user = users.current()
+    if user and not user.get("must_change"):
+        return True
+    _hero()
+    _, mid, _ = st.columns([1, 1.1, 1])
+    with mid:
+        if user:                                   # in on a temporary password: choose a real one
+            st.markdown(f"**Welcome, {user.get('name', '')}.** Choose a password of your own to finish signing in.")
+            with st.form("new_password"):
+                p1 = st.text_input("New password", type="password",
+                                   help=f"At least {users.MIN_PASSWORD} characters. A few words run together is fine.")
+                p2 = st.text_input("Again", type="password")
+                if st.form_submit_button("Save and continue", type="primary"):
+                    problem = "Those two don't match." if p1 != p2 else users.set_password(user["email"], p1)
+                    if problem:
+                        st.error(problem)
+                    else:
+                        users.set_current(users.find(user["email"]))
+                        st.rerun()
+            st.stop()
+        with st.form("login"):
+            email = st.text_input("Email", placeholder="you@company.com", autocomplete="username")
+            pw = st.text_input("Password", type="password", autocomplete="current-password")
+            if st.form_submit_button("Sign in", type="primary"):
+                got, said = users.sign_in(email, pw)
+                if got:
+                    users.set_current(got)
+                    st.rerun()
+                else:
+                    st.error(said)
+        st.caption("Forgot your password? Whoever runs this copy can give you a new temporary one.")
+        if _copy_password():
+            with st.expander("Owner locked out?"):
+                st.caption("The copy's own password (the one in its Secrets) can set a new temporary "
+                           "password on an owner's account.")
+                with st.form("recover"):
+                    r_email = st.text_input("Owner's email")
+                    r_pw = st.text_input("The copy's password", type="password")
+                    if st.form_submit_button("Reset that account"):
+                        who = users.find(r_email)
+                        if (hmac.compare_digest(str(r_pw), str(_copy_password())) and who
+                                and who.get("role") == users.OWNER):
+                            temp, problem = users.reset(who["email"])
+                            if problem:
+                                st.error(problem)
+                            else:
+                                users.set_active(who["email"], True)
+                                st.success(f"Temporary password for {who['email']}: **{temp}**  \n"
+                                           f"Sign in with it above; you'll be asked to choose a new one.")
+                        else:
+                            st.error("That password and owner's email don't match this copy.")
+    st.stop()
+
+
+def _require_password():
+    """The front door. Returns True when the app is protected.
+
+    With accounts on the copy (sp_users), each person signs in as themselves.
+    Until the first account is made it is the one shared password it always
+    was. This app is deployed publicly, so without a gate anyone with the URL
+    sees the full project list and can spend the Gemini and Firestore quota.
+
+    With NO accounts and NO password it deliberately fails OPEN with a
+    visible warning rather than closed: locking the owner out of his own app
+    over a missing secret would be worse than the exposure it prevents.
+    """
+    if users.on():
+        return _sign_in()
+    expected = _copy_password()
+    if not expected:
+        return False
+    if st.session_state.get("_authed"):
+        return True
+    _hero()
     _, mid, _ = st.columns([1, 1.1, 1])
     with mid:
         with st.form("login"):
@@ -761,6 +832,149 @@ def _require_terms():
     st.stop()
 
 
+def _people_settings(proj):
+    """In Settings: accounts on this copy, and who can open this project."""
+    st.divider()
+    st.markdown("**People**")
+    # These stay until put away. Settings is drawn on every run whether or not it
+    # is open, so a notice shown once could come and go unseen, and one of them
+    # is a temporary password that exists nowhere else.
+    notes = st.session_state.setdefault("_people_msgs", [])
+    for kind, text in notes:
+        getattr(st, kind, st.info)(text)
+    if notes and st.button("Put these notes away", key="people_notes_done"):
+        st.session_state["_people_msgs"] = []
+        st.rerun()
+    say = lambda kind, text: st.session_state.setdefault("_people_msgs", []).append((kind, text))
+    me = users.current()
+
+    if not users.on():
+        st.caption("Right now everyone who has the password sees every project. Make your own account to "
+                   "switch to sign-ins: from then on each person signs in as themselves, and you choose "
+                   "which projects each one can open. You will be the owner of this copy.")
+        with st.form("first_account", border=False):
+            name = st.text_input("Your name")
+            email = st.text_input("Your email")
+            p1 = st.text_input("Choose a password", type="password",
+                               help=f"At least {users.MIN_PASSWORD} characters.")
+            p2 = st.text_input("Password again", type="password")
+            if st.form_submit_button("Make my account and turn on sign-ins", type="primary"):
+                if p1 != p2:
+                    st.error("Those two passwords don't match.")
+                else:
+                    made, _, problem = users.create(email, name, users.OWNER, password=p1)
+                    if problem:
+                        st.error(problem)
+                    else:
+                        users.set_current(made)
+                        _flash("success", f"Sign-ins are on. You are signed in as {made['email']}, the owner of "
+                                          f"this copy. Add people under Settings → People.")
+                        st.rerun()
+        return
+
+    st.caption(f"Signed in as **{me.get('name', '')}** ({me.get('email', '')})"
+               + (", owner of this copy." if users.is_owner() else "."))
+    if st.button("Sign out", key="sign_out"):
+        users.sign_out()
+        st.rerun()
+
+    # -- who can open THIS project
+    level = users.access(proj)
+    if level == users.OWNER:
+        others = [u for u in users.everyone() if u.get("role") != users.OWNER and u.get("active", True)
+                  and users.norm(u["email"]) != users.norm(proj.get("owner_email"))]
+        now = {m["email"]: m["access"] for m in users.members(proj)}
+        with st.expander(f"Who can open {proj.get('name', 'this project')}", expanded=False):
+            if not others:
+                st.caption("Nobody else has an account yet." + (" Add people below." if users.is_owner() else ""))
+            else:
+                label = lambda e: next((f"{u.get('name', '')} ({e})" for u in others if users.norm(u["email"]) == e), e)
+                emails = [users.norm(u["email"]) for u in others]
+                with st.form("share_form", border=False):
+                    can_edit = st.multiselect("Can work on it", emails, format_func=label,
+                                              default=[e for e in emails if now.get(e) == users.EDIT])
+                    can_view = st.multiselect("Can look only", emails, format_func=label,
+                                              default=[e for e in emails if now.get(e) == users.VIEW],
+                                              help="Sees everything and can download, but nothing they do is saved.")
+                    if st.form_submit_button("Save who can open it", type="primary"):
+                        both = set(can_edit) & set(can_view)
+                        if both:
+                            st.error(f"{', '.join(sorted(both))} is in both lists. Pick one.")
+                        else:
+                            new = ([{"email": e, "access": users.EDIT} for e in can_edit]
+                                   + [{"email": e, "access": users.VIEW} for e in can_view])
+                            note = projects.save_note(projects.update_project(proj["id"], members=new))
+                            say("warning" if note else "success", note or "Saved who can open this project.")
+                            st.rerun()
+            st.caption("Owners of this copy can open every project.")
+    elif level == users.VIEW:
+        st.caption("You can look at this project but not change it.")
+
+    if not users.is_owner():
+        with st.expander("Change my password"):
+            _own_password(me, say)
+        return
+
+    # -- accounts (owner)
+    with st.expander(f"Accounts on this copy ({len(users.everyone())})", expanded=False):
+        for u in sorted(users.everyone(), key=lambda u: (u.get("role") != users.OWNER, u.get("name", "").lower())):
+            e = users.norm(u["email"])
+            mine = e == users.email()
+            c1, c2, c3 = st.columns([3.2, 1.3, 1.3], vertical_alignment="center")
+            c1.markdown(f"**{u.get('name', '')}**  \n{e} · {'owner' if u.get('role') == users.OWNER else 'member'}"
+                        + ("" if u.get("active", True) else " · **turned off**")
+                        + (" · has a temporary password" if u.get("must_change") else ""))
+            if not mine:
+                if c2.button("New password", key=f"pw_{e}", help="Makes a new temporary password to give them.",
+                             **compat.stretch()):
+                    temp, problem = users.reset(e)
+                    say("error" if problem else "success", problem or
+                        f"Temporary password for {e}: **{temp}**  \nGive it to them. They choose their own when they sign in.")
+                    st.rerun()
+                on_ = u.get("active", True)
+                if c3.button("Turn off" if on_ else "Turn on", key=f"act_{e}", **compat.stretch(),
+                             help="Turned off, they can't sign in. Their work stays."):
+                    users.set_active(e, not on_)
+                    st.rerun()
+        st.markdown("**Add a person**")
+        with st.form("add_person", clear_on_submit=True, border=False):
+            n_name = st.text_input("Name")
+            n_email = st.text_input("Email")
+            n_role = st.radio("They are", [users.MEMBER, users.OWNER], horizontal=True,
+                              format_func={users.MEMBER: "A member: sees only projects shared with them",
+                                           users.OWNER: "An owner: sees and runs everything"}.get)
+            if st.form_submit_button("Add them"):
+                made, temp, problem = users.create(n_email, n_name, n_role)
+                say("error" if problem else "success", problem or
+                    f"Account made for {made['email']}. Temporary password: **{temp}**  \n"
+                    f"Give them the address of this app, their email and that password. They choose their own "
+                    f"password when they first sign in. Then share projects with them above.")
+                st.rerun()
+    with st.expander("Change my password"):
+        _own_password(me, say)
+
+
+def _own_password(me, say):
+    with st.form("my_password", clear_on_submit=True, border=False):
+        old = st.text_input("Current password", type="password")
+        p1 = st.text_input("New password", type="password")
+        p2 = st.text_input("New password again", type="password")
+        if st.form_submit_button("Change it"):
+            got, _ = users.sign_in(me["email"], old)
+            if not got:
+                st.error("The current password isn't right.")
+            elif p1 != p2:
+                st.error("The two new passwords don't match.")
+            else:
+                problem = users.set_password(me["email"], p1)
+                if problem:
+                    st.error(problem)
+                else:
+                    users.set_current(users.find(me["email"]))
+                    say("success", "Password changed.")
+                    st.rerun()
+
+
 def _license_settings():
     """In Settings: what this copy is licensed for, in plain words."""
     lic = license_.info()
@@ -810,18 +1024,23 @@ def _tutorial_auto():
 _POP_HOURS = 8
 
 
-def _pop_pass(pid, expires):
+def _pop_pass(pid, expires, who=""):
+    """Made from things only this copy knows: its password and, with accounts
+    on, that person's own password hash (so it dies when they change it)."""
     try:
         secret = str(st.secrets.get("APP_PASSWORD") or "")
     except Exception:
         secret = ""
-    return hmac.new(("pop|" + secret).encode(), f"{pid}|{expires}".encode(), "sha256").hexdigest()[:32]
+    person = users.find(who) if who else None
+    secret += "|" + str((person or {}).get("hash") or "")
+    return hmac.new(("pop|" + secret).encode(), f"{pid}|{expires}|{who}".encode(), "sha256").hexdigest()[:32]
 
 
 def _pop_url(pid, tab):
     from urllib.parse import quote
     expires = int(time.time()) + _POP_HOURS * 3600
-    return f"?pop={quote(tab)}&p={pid}&x={expires}&k={_pop_pass(pid, expires)}"
+    who = users.email()
+    return f"?pop={quote(tab)}&p={pid}&x={expires}&k={_pop_pass(pid, expires, who)}" + (f"&u={quote(who)}" if who else "")
 
 
 def _pop_arrive():
@@ -829,24 +1048,29 @@ def _pop_arrive():
     try:
         q = st.query_params
         tab, pid, expires, key = q.get("pop"), q.get("p"), q.get("x"), q.get("k")
+        who = users.norm(q.get("u"))
     except Exception:
         return
     if not (tab and pid):
         return
     st.session_state["_pop"] = (tab, pid)
     try:
-        good = int(expires) > time.time() and hmac.compare_digest(str(key), _pop_pass(pid, int(expires)))
+        good = int(expires) > time.time() and hmac.compare_digest(str(key), _pop_pass(pid, int(expires), who))
     except Exception:
         good = False
-    if good:
-        st.session_state["_authed"] = True      # otherwise the password is asked for, as usual
+    if good and users.on():
+        person = users.find(who)
+        if person and person.get("active", True) and not person.get("must_change") and not users.current():
+            users.set_current(person)           # the same person, in their other window
+    elif good:
+        st.session_state["_authed"] = True      # otherwise the front door asks, as usual
 
 
 def _reload_saved():
     """Forget what this window has read and read it again, keeping the project
     open: how one window picks up what another has saved."""
     pid = (st.session_state.get("active_project") or {}).get("id")
-    keep = set(projects.KEEP_ON_SWITCH) | {"file_bytes", "main_tab", "_tabs_tracked", "_pop",
+    keep = set(projects.KEEP_ON_SWITCH) | {"file_bytes", "main_tab", "_tabs_tracked", "_pop", "_user", "_authed",
                                            "_autoload_tried", "sch_view", "chg_view"}
     for k in list(st.session_state.keys()):
         if k not in keep:
@@ -870,6 +1094,8 @@ if not POP:
 proj = st.session_state.get("active_project")
 if POP and (not proj or proj.get("id") != POP[1]):
     proj = projects.get_project(POP[1])           # the window was opened for this project
+    if proj and not users.access(proj):
+        proj = None                               # not one of theirs
     if proj:
         st.session_state.active_project = proj
 
@@ -933,8 +1159,10 @@ with c_set:
                 else:
                     st.warning("The project needs a name.")
         _drawings_settings(proj, bool(file_bytes))
-        _plan_settings()
-        _license_settings()
+        _people_settings(proj)
+        if not users.on() or users.is_owner():       # how the copy runs is the owner's to set
+            _plan_settings()
+            _license_settings()
 with c_sw:
     if st.button("Projects", key="switch", help="Close this project and open another",
                  **compat.stretch()):

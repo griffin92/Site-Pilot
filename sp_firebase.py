@@ -255,6 +255,20 @@ def guard(fn, refused=False):
         if _view_only():
             _fail(VIEW_ONLY)
             return refused
+        # People (sp_users): someone given a project to VIEW saves nothing on it,
+        # and whoever does save leaves their name on the record. A person's own
+        # account (a new password, the time they signed in) is not project work.
+        own = bool(args) and args[0] == "users"
+        if not own:
+            try:
+                import sp_users
+                if sp_users.view_only():
+                    _fail(sp_users.VIEW_ONLY)
+                    return refused
+                if fn.__name__ in ("doc_set", "doc_update") and len(args) >= 3 and isinstance(args[2], dict):
+                    args = (args[0], args[1], {**args[2], **sp_users.stamp()}) + tuple(args[3:])
+            except Exception:
+                pass                    # never in the way of a save
         return fn(*args, **kwargs)
     inner._guarded = True
     return inner
