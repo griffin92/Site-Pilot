@@ -676,11 +676,16 @@ def _tm(proj):
 def render(proj):
     st.markdown('<div class="section-title">Changes</div>', unsafe_allow_html=True)
     st.caption("Every change to the job, in dollars and days, from the day it is spotted to the day it is "
-               "signed, and the T&M tickets behind them. The totals are added up here, not by the AI.")
+               "signed, the T&M tickets behind them, and the monthly billing. The totals are added up here, "
+               "not by the AI.")
     for level, text in st.session_state.pop("_chg_msgs", []):
         getattr(st, level, st.info)(text)
-    if st.radio("View", ["Change log", "T&M tickets"], horizontal=True, key="chg_view",
-                label_visibility="collapsed") == "T&M tickets":
+    view = st.radio("View", ["Change log", "T&M tickets", "Billing"], horizontal=True, key="chg_view",
+                    label_visibility="collapsed")
+    if view == "T&M tickets":
         _tm(proj)
+    elif view == "Billing":
+        import sp_billing                    # it reads the approved changes from here
+        sp_billing.render(proj)
     else:
         _log(proj)
