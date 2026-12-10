@@ -233,12 +233,15 @@ def _project_gate():
         with st.container(border=True, key="spcard_new"):
             st.markdown('<div class="module-tag">New Project</div>', unsafe_allow_html=True)
             with st.form("new_proj", border=False):
-                kind = st.radio("Kind of job", [jobtype.COMMERCIAL, jobtype.RESIDENTIAL], horizontal=True,
+                # Starts on the kind of the job made last: most people build one kind of work.
+                newest = max(existing, key=lambda r: r.get("created", ""), default=None)
+                kind = st.radio("Kind of job", jobtype.KINDS, horizontal=True,
+                                index=jobtype.KINDS.index(jobtype.of(newest)),
                                 format_func=jobtype.LABELS.get,
                                 help="Sets the starting lists (inspections, long-lead items, closeout), adds the "
                                      "Selections tab on a residential job, and tells the AI what it is reading. "
                                      "It can be changed later in Settings.")
-                name = st.text_input("Project name", placeholder="Riverside Commons Tenant Fit-Out")
+                name = st.text_input("Project name", placeholder="Riverside Commons Tenant Fit-Out", key="new_proj_name")
                 cc1, cc2 = st.columns(2)
                 with cc1:
                     number = st.text_input("Project number", placeholder="2026-014")
@@ -911,8 +914,8 @@ with c_set:
             s_num = st.text_input("Project number", value=proj.get("number", ""))
             s_client = st.text_input("Client", value=proj.get("client", ""))
             s_loc = st.text_input("Location", value=proj.get("location", ""))
-            s_kind = st.radio("Kind of job", [jobtype.COMMERCIAL, jobtype.RESIDENTIAL], horizontal=True,
-                              index=1 if jobtype.residential(proj) else 0, format_func=jobtype.LABELS.get,
+            s_kind = st.radio("Kind of job", jobtype.KINDS, index=jobtype.KINDS.index(jobtype.of(proj)),
+                              format_func=jobtype.LABELS.get,
                               help="Changing this deletes nothing. It changes what the 'usual list' buttons "
                                    "add from here on, and shows or hides the Selections tab.")
             s_co = st.text_input("Your company", value=projects.company(proj),

@@ -138,7 +138,7 @@ def render(proj):
                 "and delete what this job doesn't have.")
         if st.button(f"Add the usual closeout list for {jobtype.words()}", key="close_seed"):
             status = "cloud"
-            for kind, name in (jobtype.RES_CLOSEOUT if jobtype.residential() else USUAL):
+            for kind, name in jobtype.usual("closeout", USUAL):
                 _, got = _new(pid, kind, name)
                 status = got if got != "cloud" else status
             warn = projects.save_note(status)

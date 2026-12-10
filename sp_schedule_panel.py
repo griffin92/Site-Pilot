@@ -566,16 +566,16 @@ def render(proj):
             st.info("**No schedule yet.** Two ways to start one:\n\n"
                     "1. **Bring in the one you have** — open *Import a schedule* below.\n"
                     "2. **Type it in** — add rows to the table below and save.")
-        if jobtype.residential(proj):
-            st.caption("Or start from a typical addition: sitework and foundation through framing, the tie-in "
-                       "to the house, rough-ins, finishes and turnover. 36 tasks, linked, to cut down to this job.")
+        if jobtype.schedule_name(proj):
+            st.caption(f"Or start from a {jobtype.schedule_name(proj)}: {len(jobtype.schedule_tasks(proj))} tasks, "
+                       f"linked in building order, to cut down to this job.")
             c_a, c_b, _ = st.columns([1.4, 2.2, 3], vertical_alignment="bottom")
             t_start = c_a.date_input("Start", value=today, format="MM/DD/YYYY", key="sch_tpl_start")
-            if c_b.button("Start from a typical addition schedule", key="sch_tpl"):
-                tasks, _n = schedule.normalize_tasks(jobtype.schedule_tasks())
+            if c_b.button(f"Start from a {jobtype.schedule_name(proj)} schedule", key="sch_tpl"):
+                tasks, _n = schedule.normalize_tasks(jobtype.schedule_tasks(proj))
                 new = schedule.build_plan("", tasks, t_start, schedule.CAL_STANDARD, source="manual")
-                _saved(store_plan(pid, new, plan_label(new, "typical addition")),
-                       f"**Schedule started from the typical addition: {len(tasks)} tasks.** The durations are "
+                _saved(store_plan(pid, new, plan_label(new, jobtype.schedule_name(proj))),
+                       f"**Schedule started from the {jobtype.schedule_name(proj)}: {len(tasks)} tasks.** The durations are "
                        f"placeholders. Change them, delete what this job doesn't have, and add what it does.")
                 st.rerun()
         if plan and plan.get("text") and plans.has_ai():

@@ -199,7 +199,7 @@ def render(proj):
                 "and delete what this job doesn't have.")
         if st.button(f"Add the usual long-lead items for {jobtype.words()}", key="subm_seed"):
             status = "cloud"
-            for name, spec, weeks in (jobtype.RES_LONG_LEAD if jobtype.residential() else USUAL):
+            for name, spec, weeks in jobtype.usual("long_lead", USUAL):
                 rec, got = _new(pid, name, spec, "", weeks)
                 rec["notes"] = "Lead time is typical; replace with the supplier's quote."
                 got = _save(pid, rec)
