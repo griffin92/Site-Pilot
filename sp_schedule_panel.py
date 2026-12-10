@@ -423,6 +423,38 @@ def _versions(proj, plan):
         st.rerun()
 
 
+def _delete(proj, plan):
+    """Throw the schedule away, every version of it, after asking."""
+    pid = proj["id"]
+    n = len(projects.list_artifacts(pid, "timeline"))
+    st.caption("For a schedule that is wrong from the start. To undo one bad save, open the "
+               "list of versions just above and bring back the one before it.")
+    if not st.session_state.get("_sch_del_ask"):
+        if st.button("Delete this schedule", key="sch_del"):
+            st.session_state["_sch_del_ask"] = True
+            st.rerun()
+        return
+    st.warning(f"Delete the whole schedule: {len(plan.get('tasks') or [])} tasks, the baseline and "
+               f"all {n} saved version{'s' if n != 1 else ''}? This can't be undone. The look-ahead, "
+               f"Today and the emails to subs will have no dates until a new schedule is brought in.")
+    yes, no, _ = st.columns([1.2, 1, 3])
+    if no.button("Keep it", key="sch_del_no", **compat.stretch()):
+        st.session_state.pop("_sch_del_ask", None)
+        st.rerun()
+    if yes.button("Yes, delete it", key="sch_del_yes", type="primary", **compat.stretch()):
+        st.session_state.pop("_sch_del_ask", None)
+        gone, clean = projects.delete_artifacts(pid, "timeline")
+        st.session_state.last_plan = False
+        st.session_state.pop("gantt_cache", None)
+        st.session_state._sch_ver = st.session_state.get("_sch_ver", 0) + 1
+        if clean:
+            _say("success", "**Schedule deleted.** Bring one in or type one below to start again.")
+        else:
+            _say("error", "**Not fully deleted.** A saved copy could not be removed from the cloud, so it "
+                          "may come back. Check your connection and delete it again.")
+        st.rerun()
+
+
 # ------------------------------------------------------------------ the page
 
 def render(proj):
@@ -593,6 +625,9 @@ def render(proj):
                 st.rerun()
         with st.expander("Earlier versions"):
             _versions(proj, plan)
+        # Open while it is asking, or the question would be folded away unseen.
+        with st.expander("Delete this schedule", expanded=bool(st.session_state.get("_sch_del_ask"))):
+            _delete(proj, plan)
 
 
 # ------------------------------------------------------------ for other pages

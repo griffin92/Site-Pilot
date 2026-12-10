@@ -106,4 +106,12 @@ with sync_playwright() as p:
     pg.emulate_media(color_scheme="light"); settle(pg, 2); pg.screenshot(path=f"{S}/sch5_light.png")
     pg.set_viewport_size({"width": 390, "height": 844}); settle(pg, 2.5); exc(pg, "phone"); pg.screenshot(path=f"{S}/sch6_phone.png")
     print("phone: chart", main.locator(".sch").first.bounding_box()["width"], "wide in a", 390, "screen | page scrolls sideways:", pg.evaluate("document.documentElement.scrollWidth > window.innerWidth + 2"))
+    print("errors", errs[:3]); # delete the schedule: asks first, then every version goes
+    print("errors", errs[:3]); n_before = len(plans())
+    print("errors", errs[:3]); main.get_by_text("Delete this schedule", exact=True).first.click(); settle(pg, 1)
+    print("errors", errs[:3]); main.get_by_role("button", name="Delete this schedule").click(); settle(pg, 2)
+    print("errors", errs[:3]); print(("ok  " if len(plans()) == n_before and main.get_by_text("Delete the whole schedule").count() == 1 else "!!  ") + "Delete asks first and removes nothing yet")
+    print("errors", errs[:3]); main.get_by_role("button", name="Yes, delete it").click(); settle(pg, 3)
+    print("errors", errs[:3]); print(("ok  " if len(plans()) == 0 and main.get_by_text("No schedule yet").count() >= 1 else "!!  ") + f"after confirming, all {n_before} versions are gone and the page is back to 'No schedule yet' ({len(plans())} left)")
+    print("errors", errs[:3]); exc(pg, "delete")
     print("errors", errs[:3]); b.close()

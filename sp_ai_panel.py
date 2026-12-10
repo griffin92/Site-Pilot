@@ -160,7 +160,9 @@ def render(proj, file_bytes, drawing_index):
             st.error(text)
         history = _history(pid)
         for n, turn in enumerate(reversed(history[-8:])):
-            with st.expander(turn["q"][:60], expanded=(n == 0)):
+            del_key = f"qa_{_fid(turn['q'] + turn.get('time', ''))}"
+            # Open while it is asking about this one, or the question would be folded away unseen.
+            with st.expander(turn["q"][:60], expanded=(n == 0 or st.session_state.get("_del_ask") == del_key)):
                 st.markdown(turn["a"])
                 _evidence(turn, n)
                 st.caption(f"{'Routed to' if turn.get('routed') else 'Searched'}: "
@@ -169,7 +171,7 @@ def render(proj, file_bytes, drawing_index):
                 same = lambda a, turn=turn: (isinstance(a.get("payload"), dict)
                                              and a["payload"].get("q") == turn["q"]
                                              and a["payload"].get("time", "") == turn.get("time", ""))
-                if _delete(pid, f"qa_{_fid(turn['q'] + turn.get('time', ''))}", "this question and its answer",
+                if _delete(pid, del_key, "this question and its answer",
                            "qa", match=same):
                     history.remove(turn)
                     st.rerun()
