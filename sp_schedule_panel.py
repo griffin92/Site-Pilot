@@ -26,6 +26,7 @@ import streamlit as st
 import streamlit.components.v1 as components
 
 import sp_compat as compat
+import sp_jobtype as jobtype
 import sp_plan as plans
 import sp_lookahead as lookahead
 import sp_projects as projects
@@ -565,6 +566,18 @@ def render(proj):
             st.info("**No schedule yet.** Two ways to start one:\n\n"
                     "1. **Bring in the one you have** — open *Import a schedule* below.\n"
                     "2. **Type it in** — add rows to the table below and save.")
+        if jobtype.residential(proj):
+            st.caption("Or start from a typical addition: sitework and foundation through framing, the tie-in "
+                       "to the house, rough-ins, finishes and turnover. 36 tasks, linked, to cut down to this job.")
+            c_a, c_b, _ = st.columns([1.4, 2.2, 3], vertical_alignment="bottom")
+            t_start = c_a.date_input("Start", value=today, format="MM/DD/YYYY", key="sch_tpl_start")
+            if c_b.button("Start from a typical addition schedule", key="sch_tpl"):
+                tasks, _n = schedule.normalize_tasks(jobtype.schedule_tasks())
+                new = schedule.build_plan("", tasks, t_start, schedule.CAL_STANDARD, source="manual")
+                _saved(store_plan(pid, new, plan_label(new, "typical addition")),
+                       f"**Schedule started from the typical addition: {len(tasks)} tasks.** The durations are "
+                       f"placeholders. Change them, delete what this job doesn't have, and add what it does.")
+                st.rerun()
         if plan and plan.get("text") and plans.has_ai():
             st.caption("There is a written timeline from the AI with no dated tasks yet. In the side panel, "
                        "**Plan**, use **Build schedule from this timeline**.")

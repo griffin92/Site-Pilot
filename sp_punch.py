@@ -20,6 +20,7 @@ import streamlit as st
 from fpdf.enums import XPos, YPos
 
 import sp_compat as compat
+import sp_jobtype as jobtype
 import sp_firebase as firebase
 import sp_photos as photos
 import sp_projects as projects
@@ -129,7 +130,7 @@ def _editor(proj, drawing_index, req):
     desc = st.text_area("What needs fixing", value=base.get("description", ""), height=90,
                         placeholder="Outlet cover plate missing, north wall by pass-through")
     c1, c2 = st.columns(2)
-    location = c1.text_input("Location", value=base.get("location", ""), placeholder="Kitchen")
+    location = c1.text_input("Location", value=base.get("location", ""), placeholder=jobtype.example("punch_location"))
     trades = sorted({i.get("trade") for i in items if i.get("trade")})
     trade = c2.text_input("Responsible trade / sub", value=base.get("trade", ""),
                           placeholder="Electrical",

@@ -12,6 +12,7 @@ from datetime import date, datetime
 import streamlit as st
 
 import sp_compat as compat
+import sp_jobtype as jobtype
 import sp_firebase as firebase
 import sp_projects as projects
 from sp_config import COL_CLOSEOUT
@@ -119,8 +120,8 @@ def render(proj):
     with st.form("close_add", clear_on_submit=True, border=True):
         c1, c2, c3, c4, c5 = st.columns([1.6, 2.8, 1.8, 1.4, 0.9], vertical_alignment="bottom")
         kind = c1.selectbox("Type", KINDS)
-        item = c2.text_input("Closeout item", placeholder="Walk-in cooler warranty")
-        source = c3.text_input("From (sub or vendor)", placeholder="Mechanical sub")
+        item = c2.text_input("Closeout item", placeholder=jobtype.example("closeout_item"))
+        source = c3.text_input("From (sub or vendor)", placeholder=jobtype.example("closeout_from"))
         due = c4.date_input("Due", value=None, format="MM/DD/YYYY")
         add = c5.form_submit_button("Add", type="primary", **compat.stretch())
     if add:
@@ -135,9 +136,9 @@ def render(proj):
     if not items:
         st.info("Nothing here yet. Add items one at a time above, or start from the usual list "
                 "and delete what this job doesn't have.")
-        if st.button("Add the usual closeout list for a restaurant build-out", key="close_seed"):
+        if st.button(f"Add the usual closeout list for {jobtype.words()}", key="close_seed"):
             status = "cloud"
-            for kind, name in USUAL:
+            for kind, name in (jobtype.RES_CLOSEOUT if jobtype.residential() else USUAL):
                 _, got = _new(pid, kind, name)
                 status = got if got != "cloud" else status
             warn = projects.save_note(status)

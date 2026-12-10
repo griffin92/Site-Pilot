@@ -623,7 +623,8 @@ def _response_text(res):
 
 def generate(contents, system_prompt, temperature=0.2, json_mode=False, retries=2):
     """Single call with backoff. Returns text, or raises the last exception."""
-    cfg = {"system_instruction": system_prompt, "temperature": temperature}
+    import sp_jobtype                      # every instruction is told what kind of job this is
+    cfg = {"system_instruction": system_prompt + sp_jobtype.ai_note(), "temperature": temperature}
     if json_mode:
         cfg["response_mime_type"] = "application/json"
 

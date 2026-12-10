@@ -15,6 +15,8 @@ from datetime import date, datetime, timedelta
 import streamlit as st
 
 import sp_blocking as blocking
+import sp_jobtype as jobtype
+import sp_selections as selections
 import sp_plan as plans
 import sp_closeout as closeout
 import sp_compat as compat
@@ -136,6 +138,16 @@ def gather(proj, today=None):
                     "count": len(chg["act"]) + len(chg["watch"]), "lines": money_line + chg["act"] + chg["watch"],
                     "clear": (f"{changes.money(roll['approved'])} approved, {changes.money(roll['sent'])} with the "
                               f"owner, {changes.money(roll['desk'])} not yet sent. Nothing needs you today.")})
+
+    # ---- selections (a residential job's decisions, once there is a list) --------
+    if jobtype.residential(proj):
+        s_act, s_watch, s_open, s_all = selections.brief(pid, today)
+        if s_all:
+            out.append({"title": "Selections", "tab": "Selections",
+                        "tone": "act" if s_act else "watch" if s_watch else "info",
+                        "count": len(s_act) + len(s_watch), "lines": s_act + s_watch,
+                        "clear": f"{s_open} of {s_all} still to be chosen, none past the date needed or due soon."
+                                 if s_open else f"All {s_all} selections are made."})
 
     # ---- closeout (only once there is a list: it is noise in month one) ---------
     c_act, c_watch, c_out, c_all = closeout.brief(pid, today)

@@ -55,7 +55,7 @@ def _art_cache():
 
 # ----------------------------------------------------------------- projects
 
-def create_project(name, number="", client="", location="", notes=""):
+def create_project(name, number="", client="", location="", notes="", job_type="commercial"):
     pid = uuid.uuid4().hex[:12]
     now = datetime.now().isoformat()
     record = {
@@ -65,6 +65,7 @@ def create_project(name, number="", client="", location="", notes=""):
         "client": client.strip(),
         "location": location.strip(),
         "notes": notes.strip(),
+        "job_type": job_type,              # commercial | residential (sp_jobtype)
         "created": now,
         "updated": now,
         "drawing_index": {},

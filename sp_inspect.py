@@ -19,6 +19,7 @@ from datetime import date, datetime
 import streamlit as st
 
 import sp_compat as compat
+import sp_jobtype as jobtype
 import re
 
 import sp_firebase as firebase
@@ -188,8 +189,8 @@ def render(proj):
     with st.form("insp_add", clear_on_submit=True, border=True):
         c1, c2, c3, c4 = st.columns([2.4, 1.6, 1.8, 1], vertical_alignment="bottom")
         kind = c1.selectbox("Inspection", TYPES + ["Other (name it in Area)"])
-        area = c2.text_input("Area or name", placeholder="Kitchen, or the name if Other")
-        auth = c3.selectbox("By", AUTHORITIES)
+        area = c2.text_input("Area or name", placeholder=jobtype.example("inspection_area"))
+        auth = c3.selectbox("By", jobtype.RES_AUTHORITIES if jobtype.residential() else AUTHORITIES)
         add = c4.form_submit_button("Add", type="primary", **compat.stretch())
     if add:
         name, where = (area or "Other inspection", "") if kind.startswith("Other") else (kind, area)
@@ -200,10 +201,11 @@ def render(proj):
         st.rerun()
     if not items:
         st.info("No inspections yet. Add them one at a time above, or start from the usual list.")
-        if st.button("Add the usual list for a restaurant build-out", key="insp_seed"):
+        if st.button(f"Add the usual list for {jobtype.words()}", key="insp_seed"):
             status = "cloud"
-            for t in TYPES:
-                _, got = _new(pid, t, "", "Health department" if t == "Health department"
+            for t in (jobtype.RES_INSPECTIONS if jobtype.residential() else TYPES):
+                _, got = _new(pid, t, "", "Building department" if jobtype.residential()
+                              else "Health department" if t == "Health department"
                               else "Fire marshal" if "Fire" in t or "hood" in t.lower()
                               else "Building department")
                 status = got if got != "cloud" else status

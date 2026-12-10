@@ -32,7 +32,7 @@ class _Models:
         sysi = str(getattr(config, "system_instruction", "") or "")
         with open(LOG, "a") as f:
             k = text.find("FIELD KNOWLEDGE")
-            f.write(json.dumps({"t": time.time(), "prompt": text[:300], "sys": sysi[:60], "imgs": imgs,
+            f.write(json.dumps({"t": time.time(), "prompt": text[:300], "sys": sysi[:60], "res": "ABOUT THIS JOB: it is RESIDENTIAL" in sysi, "imgs": imgs,
                                 "known": text[k:][:900] if k >= 0 else ""}) + "\n")
         mode = MODE()
         if mode == "quota": raise FakeErr(429, "RESOURCE_EXHAUSTED: Quota exceeded for metric generate_content_free_tier_requests per day")

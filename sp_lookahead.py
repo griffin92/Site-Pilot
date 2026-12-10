@@ -36,6 +36,8 @@ import streamlit as st
 from fpdf.enums import XPos, YPos
 
 import sp_blocking as blocking
+import sp_jobtype as jobtype
+import sp_selections as selections
 import sp_plan as plans
 import sp_changes as changes
 import sp_compat as compat
@@ -362,6 +364,12 @@ def build(proj, today=None, weeks=3):
         said, tone = submittals.standing(i, today)
         if tone == "act" and ("subm", i.get("n")) not in used:
             loose.append({"tone": "act", "tab": "Submittals", "text": f"{i.get('item', 'Item')}: {said}"})
+    if jobtype.residential(proj) and plans.has_tab("Selections"):
+        # A choice the owner hasn't made, needed inside these weeks, holds whatever waits on it.
+        for i in selections.due_within(pid, today, end):
+            said, tone = selections.standing(i, today)
+            loose.append({"tone": "act" if tone == "act" else "watch", "tab": "Selections",
+                          "text": f"Owner's selection, {i.get('item', 'item')}: {said[0].lower() + said[1:]}"})
     for r in rfis:
         _, days, late = rfi_panel._standing(r, today)
         if late and ("rfi", r.get("number")) not in used:

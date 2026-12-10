@@ -18,6 +18,7 @@ import pandas as pd
 import streamlit as st
 
 import sp_compat as compat
+import sp_jobtype as jobtype
 import sp_plan as plans
 import sp_firebase as firebase
 import sp_projects as projects
@@ -178,13 +179,11 @@ def _notes_form(pid, proj, drawing_index):
 
         st.markdown('<div class="module-tag">The Question</div>', unsafe_allow_html=True)
         subject = st.text_input("Subject (optional — AI will refine)" if plans.has_ai() else "Subject",
-                                placeholder="Conflict between kitchen hood and structural beam")
+                                placeholder=jobtype.example("rfi_subject"))
         notes = st.text_area(
             "What's the issue? Write it however you'd say it out loud.", height=120,
             value=seed.get("notes", ""),
-            placeholder="The hood on A-401 sits right where the W12 beam runs on S-201. "
-                        "No way to hang it as drawn. Need to know if we can drop the hood "
-                        "6 inches or if the beam moves.")
+            placeholder=jobtype.example("rfi_notes"))
 
         sheet_opts = [str(drawing_index[k]) for k in sorted(drawing_index, key=lambda x: int(x))]
         sheet_opts = list(dict.fromkeys(sheet_opts))
@@ -198,10 +197,10 @@ def _notes_form(pid, proj, drawing_index):
         c9, c10 = st.columns(2)
         with c9:
             impact = st.text_area("Schedule/cost impact (optional)", height=68,
-                                  placeholder="Holds hood rough-in, 3 day float left")
+                                  placeholder=jobtype.example("rfi_impact"))
         with c10:
             suggested = st.text_area("Your suggested fix (optional)", height=68,
-                                     placeholder="Drop hood 6in, still meets 6'-6\" clearance")
+                                     placeholder=jobtype.example("rfi_fix"))
 
         submitted = st.form_submit_button("Draft RFI" if plans.has_ai() else "Review RFI",
                                           type="primary")

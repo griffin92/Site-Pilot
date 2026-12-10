@@ -47,7 +47,7 @@ _MODULES = ["sp_config", "sp_compat", "sp_firebase", "sp_ai", "sp_projects", "sp
             "sp_rfi_panel", "sp_notes", "sp_blocking", "sp_brief", "sp_revision",
             "sp_progress", "sp_inspect", "sp_markup", "sp_submittals", "sp_closeout", "sp_directory",
             "sp_license", "sp_tutorial", "sp_schedule", "sp_schedule_import", "sp_schedule_panel",
-            "sp_find", "sp_carry", "sp_lookahead", "sp_changes", "sp_plan", "sp_sheetread"]
+            "sp_find", "sp_carry", "sp_lookahead", "sp_changes", "sp_plan", "sp_sheetread", "sp_jobtype", "sp_selections"]
 _IMPORT_LOCK = sys.__dict__.setdefault("_sitepilot_import_lock", threading.RLock())
 
 
@@ -110,6 +110,7 @@ schedule_panel = _m["sp_schedule_panel"]
 carry = _m["sp_carry"]
 changes = _m["sp_changes"]
 plans, sheetread = _m["sp_plan"], _m["sp_sheetread"]
+jobtype, selections = _m["sp_jobtype"], _m["sp_selections"]
 
 st.markdown(THEME_CSS, unsafe_allow_html=True)
 
@@ -232,6 +233,11 @@ def _project_gate():
         with st.container(border=True, key="spcard_new"):
             st.markdown('<div class="module-tag">New Project</div>', unsafe_allow_html=True)
             with st.form("new_proj", border=False):
+                kind = st.radio("Kind of job", [jobtype.COMMERCIAL, jobtype.RESIDENTIAL], horizontal=True,
+                                format_func=jobtype.LABELS.get,
+                                help="Sets the starting lists (inspections, long-lead items, closeout), adds the "
+                                     "Selections tab on a residential job, and tells the AI what it is reading. "
+                                     "It can be changed later in Settings.")
                 name = st.text_input("Project name", placeholder="Riverside Commons Tenant Fit-Out")
                 cc1, cc2 = st.columns(2)
                 with cc1:
@@ -241,7 +247,7 @@ def _project_gate():
                 location = st.text_input("Location", placeholder="1200 Market St, Wilmington DE")
                 if st.form_submit_button("Create", type="primary"):
                     if name.strip():
-                        record = projects.create_project(name, number, client, location)
+                        record = projects.create_project(name, number, client, location, job_type=kind)
                         projects.close_project()
                         st.session_state.active_project = record
                         st.rerun()
@@ -877,6 +883,7 @@ if not proj:
     st.stop()
 
 file_bytes = st.session_state.get("file_bytes")
+jobtype.seen(proj)
 
 # Top bar
 c_tb, c_two, c_tut, c_set, c_sw = st.columns([5.3, 1.25, 1.0, 1.15, 1.15], vertical_alignment="center")
@@ -886,7 +893,7 @@ with c_two:
         st.caption("Open a tab in a browser tab of its own and drag it to your other monitor. "
                    "No password is asked for the next eight hours.")
         if not POP:
-            for _t in plans.tabs():
+            for _t in [t for t in plans.tabs() if t != "Selections" or jobtype.residential(proj)]:
                 st.link_button(_t, _pop_url(proj["id"], _t), **compat.stretch())
         st.caption("Each window keeps its own copy of the job. After saving in one, press this "
                    "in the other to pick it up.")
@@ -904,6 +911,10 @@ with c_set:
             s_num = st.text_input("Project number", value=proj.get("number", ""))
             s_client = st.text_input("Client", value=proj.get("client", ""))
             s_loc = st.text_input("Location", value=proj.get("location", ""))
+            s_kind = st.radio("Kind of job", [jobtype.COMMERCIAL, jobtype.RESIDENTIAL], horizontal=True,
+                              index=1 if jobtype.residential(proj) else 0, format_func=jobtype.LABELS.get,
+                              help="Changing this deletes nothing. It changes what the 'usual list' buttons "
+                                   "add from here on, and shows or hides the Selections tab.")
             s_co = st.text_input("Your company", value=projects.company(proj),
                                  help="Printed on the letterhead of every RFI, daily report "
                                       "and punch list this project issues.")
@@ -911,7 +922,8 @@ with c_set:
                 if s_name.strip():
                     status = projects.update_project(
                         proj["id"], name=s_name.strip(), number=s_num.strip(),
-                        client=s_client.strip(), location=s_loc.strip(), company=s_co.strip())
+                        client=s_client.strip(), location=s_loc.strip(), company=s_co.strip(),
+                        job_type=s_kind)
                     note = projects.save_note(status)
                     _flash("warning" if note else "success", note or "Project settings saved.")
                     st.rerun()
@@ -953,6 +965,12 @@ if not POP:
             _section("Find", ai_panel.render_find, proj, file_bytes, drawing_index)
 
 TABS = plans.tabs()          # what this copy's plan includes (sp_plan is the one place that says)
+if jobtype.residential(proj):
+    # The owner's choices drive a house job; they sit next to the schedule they hold up.
+    TABS = [t for t in TABS if t != "Selections"]
+    TABS.insert(TABS.index("Schedule") + 1 if "Schedule" in TABS else len(TABS), "Selections")
+else:
+    TABS = [t for t in TABS if t != "Selections"]
 
 
 def _main_tabs():
@@ -1011,6 +1029,7 @@ SECTIONS = {
     "Inspections": ("Inspections", lambda: inspect_.render(proj)),
     "Submittals": ("Submittals", lambda: submittals.render(proj)),
     "Changes": ("Changes", lambda: changes.render(proj)),
+    "Selections": ("Selections", lambda: selections.render(proj)),
     "Closeout": ("Closeout", lambda: closeout.render(proj)),
     "Directory": ("Directory", lambda: directory.render(proj, drawing_index)),
     "Revisions": ("Revision compare", lambda: revision.render(

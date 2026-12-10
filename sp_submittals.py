@@ -18,6 +18,7 @@ from datetime import date, datetime, timedelta
 import streamlit as st
 
 import sp_compat as compat
+import sp_jobtype as jobtype
 import sp_firebase as firebase
 import sp_projects as projects
 from sp_config import COL_SUBMITTALS
@@ -178,7 +179,7 @@ def render(proj):
 
     with st.form("subm_add", clear_on_submit=True, border=True):
         c1, c2, c3, c4, c5, c6 = st.columns([2.6, 1.1, 1.8, 1, 1.4, 0.9], vertical_alignment="bottom")
-        item = c1.text_input("Item", placeholder="Walk-in cooler")
+        item = c1.text_input("Item", placeholder=jobtype.example("submittal_item"))
         spec = c2.text_input("Spec section", placeholder="11 41 00")
         vendor = c3.text_input("Sub or vendor", placeholder="American Door")
         lead = c4.number_input("Lead (weeks)", min_value=0.0, max_value=104.0, value=0.0, step=1.0)
@@ -196,9 +197,9 @@ def render(proj):
     if not items:
         st.info("Nothing here yet. Add items one at a time above, or start from the usual list "
                 "and delete what this job doesn't have.")
-        if st.button("Add the usual long-lead items for a restaurant build-out", key="subm_seed"):
+        if st.button(f"Add the usual long-lead items for {jobtype.words()}", key="subm_seed"):
             status = "cloud"
-            for name, spec, weeks in USUAL:
+            for name, spec, weeks in (jobtype.RES_LONG_LEAD if jobtype.residential() else USUAL):
                 rec, got = _new(pid, name, spec, "", weeks)
                 rec["notes"] = "Lead time is typical; replace with the supplier's quote."
                 got = _save(pid, rec)
