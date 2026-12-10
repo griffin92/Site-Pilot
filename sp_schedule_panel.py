@@ -20,7 +20,10 @@ import html
 import json
 from datetime import date, datetime, timedelta
 
+import os
+
 import streamlit as st
+import streamlit.components.v1 as components
 
 import sp_compat as compat
 import sp_plan as plans
@@ -32,7 +35,10 @@ import sp_schedule_import as sched_import
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 ORDER = ["#", "Task", "Standing", "Days", "After", "Start", "Finish", "Actual start", "Actual finish",
          "Days left", "Trade", "Not before", "Phase"]
-LOCKED = ["#", "Start", "Finish", "Standing"]
+LOCKED = ["#", "Standing"]
+
+_sorter = components.declare_component(
+    "sp_sorter", path=os.path.join(os.path.dirname(os.path.abspath(__file__)), "sp_sort_component"))
 
 
 # ------------------------------------------------------------- the saved plan
@@ -248,6 +254,76 @@ def _typed(rows):
                     "not_before": schedule.iso(r.get("Not before")),
                     "phase": " ".join(str(r.get("Phase") or "").split())})
     return out
+
+
+def _hand_dates(edited, base, hols):
+    """A Start or Finish typed over the worked-out one, turned into the things
+    that produce it, so the date holds and the tasks after it still follow.
+
+      Start   becomes "Not before" that date. If the date is EARLIER than the
+              tasks it follows allow, those links are what was holding it, so
+              they are dropped (and that is said).
+      Finish  becomes Days: the working days from its start to that date.
+
+    Work already under way has an Actual start; its start is not a plan any
+    more, so a typed Start is left alone there. -> (rows, notes)"""
+    was = {r["id"]: r for r in base if r.get("id")}
+    out, notes = [], []
+    for row in edited:
+        r = dict(row)
+        b = was.get(r.get("id")) or {}
+        name = str(r.get("Task") or "this task")
+        s_new, f_new = schedule.as_date(r.get("Start")), schedule.as_date(r.get("Finish"))
+        s_old, f_old = b.get("Start"), b.get("Finish")
+        s_use = s_old
+        if s_new and s_new != s_old:
+            if schedule.as_date(r.get("Actual start")):
+                notes.append(f"“{name}” has already started, so its Start was left as it is. "
+                             f"Change **Actual start** instead.")
+                r["Start"] = s_old
+            else:
+                r["Not before"] = s_new
+                s_use = s_new
+                if s_old and s_new < s_old and str(r.get("After") or "").strip():
+                    notes.append(f"“{name}” starts {_md(s_new)}, before the tasks it followed "
+                                 f"({r['After']}) finish, so it no longer follows them.")
+                    r["After"] = ""
+        if f_new and f_new != f_old:
+            if s_use and f_new >= s_use:
+                first = s_use if schedule._is_workday(s_use, hols) else schedule.next_business_day(s_use, hols)
+                r["Days"] = max(1, schedule.business_days_between(first, f_new, hols) + 1)
+            elif s_use:
+                notes.append(f"“{name}”: a Finish of {_md(f_new)} is before its start, so it was ignored.")
+        out.append(r)
+    return out, notes
+
+
+def _reorder(proj, plan, found, dirty):
+    """Drag the tasks into the order you want them listed."""
+    pid = proj["id"]
+    rows = found["rows"]
+    st.caption("Drag a task by its handle, or use the arrows. This changes the order the tasks are "
+               "listed and numbered in. It does not move any dates: those come from **After**, "
+               "**Start** and **Days**.")
+    if dirty:
+        st.caption("Save or undo the changes in the table first.")
+        return
+    ver = st.session_state.get("_sch_ver", 0)
+    got = _sorter(items=[{"id": t["id"], "label": f"{t['task']}",
+                          "sub": f"{t['start']:%b} {t['start'].day} – {t['end']:%b} {t['end'].day}"} for t in rows],
+                  version=ver, key=f"sch_sort_drag_{ver}", default=None)
+    now = [t["id"] for t in rows]
+    want = (got or {}).get("order") if isinstance(got, dict) and (got or {}).get("version") == ver else None
+    if not want or want == now or sorted(want) != sorted(now):
+        return
+    if st.button("Save this order", key="sch_order_save", type="primary"):
+        by = {t["id"]: t for t in rows}
+        tasks, _ = schedule.normalize_tasks([by[i] for i in want])
+        new = schedule.revise(plan, tasks=tasks, edited=True)
+        _saved(store_plan(pid, new, plan_label(new, "reordered")),
+               "**Order saved.** The tasks are renumbered and the links follow the new numbers.")
+        st.rerun()
+    st.caption("**New order not saved yet.**")
 
 
 def _save(proj, plan, typed, start, cal, through, today):
@@ -550,8 +626,10 @@ def render(proj):
                                                   help="Working days: Monday to Friday, less the holidays."),
             "After": st.column_config.TextColumn(width=74, help="The numbers of the tasks this one follows, "
                                                                  "like 3, 5. It starts the working day after the last of them finishes."),
-            "Start": dcol(help="Worked out. Change Days, After or Not before to move it."),
-            "Finish": dcol(help="Worked out."),
+            "Start": dcol(help="Worked out from what it follows. Type a date to fix it: that sets "
+                               "“Not before”, and if the date is earlier than the tasks it follows allow, "
+                               "it stops following them."),
+            "Finish": dcol(help="Worked out from Start and Days. Type a date and Days is changed to suit."),
             "Actual start": dcol(help="The day it really started."),
             "Actual finish": dcol(help="The day it was really done."),
             "Days left": st.column_config.NumberColumn(min_value=1, max_value=400, step=1, width=82,
@@ -567,6 +645,8 @@ def render(proj):
             "Phase": st.column_config.TextColumn(width=130),
         })
 
+    hols = found["hols"] if has else schedule.holiday_set(today.year, calendar=(plan or {}).get("calendar", schedule.CAL_STANDARD))
+    edited, date_notes = _hand_dates(edited, base, hols)
     typed, was = _typed(edited), _typed(base)
     p_start = schedule.plan_start(plan) if has else today
     p_cal = (plan or {}).get("calendar", schedule.CAL_STANDARD)
@@ -587,6 +667,8 @@ def render(proj):
         st.rerun()
     if dirty:
         st.caption("**Unsaved changes.** Nothing above moves until you save.")
+        for n in date_notes:
+            st.caption("• " + n)
         if typed:
             _preview(plan, typed, start, cal, through, today, found)
     elif not has:
@@ -623,6 +705,10 @@ def render(proj):
                 _saved(store_plan(pid, new, plan_label(new, "new baseline")),
                        "**Baseline taken.** From here on the page measures against today's dates.")
                 st.rerun()
+        # Open once something has been moved, or the Save button would be folded away unseen.
+        with st.expander("Reorder tasks", expanded=bool(
+                st.session_state.get(f"sch_sort_drag_{st.session_state.get('_sch_ver', 0)}"))):
+            _reorder(proj, plan, found, dirty)
         with st.expander("Earlier versions"):
             _versions(proj, plan)
         # Open while it is asking, or the question would be folded away unseen.

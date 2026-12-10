@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  /* A list you drag into order. Talks to Streamlit by hand (component protocol v1),
+     the same way the plan viewer does, so there is nothing to build. */
+  html, body { margin: 0; padding: 0; background: transparent; font: 14px/1.3 "Source Sans Pro", system-ui, sans-serif; color: #e8eaed; }
+  body.light { color: #1f2430; }
+  #list { list-style: none; margin: 0; padding: 0; user-select: none; -webkit-user-select: none; }
+  li { display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 6px; margin: 0 0 3px;
+       border: 1px solid rgba(128,128,128,.35); border-radius: 5px; background: rgba(128,128,128,.10); }
+  li.moving { opacity: .35; }
+  li.over-top { box-shadow: 0 -3px 0 #3b82f6; }
+  li.over-bot { box-shadow: 0 3px 0 #3b82f6; }
+  li.changed { border-color: #3b82f6; }
+  .grip { cursor: grab; padding: 4px 6px; font-size: 16px; opacity: .7; touch-action: none; }
+  .grip:active { cursor: grabbing; }
+  .num { width: 30px; text-align: right; opacity: .65; font-variant-numeric: tabular-nums; }
+  .name { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .sub { opacity: .6; font-size: 12.5px; white-space: nowrap; }
+  button { width: 28px; height: 26px; border: 1px solid rgba(128,128,128,.4); border-radius: 4px; background: transparent;
+           color: inherit; cursor: pointer; font-size: 12px; }
+  button:hover { background: rgba(128,128,128,.25); }
+  button:focus-visible, .grip:focus-visible { outline: 2px solid #3b82f6; outline-offset: 1px; }
+</style>
+</head>
+<body>
+<ul id="list" aria-label="Tasks, in order"></ul>
+<script>
+(function () {
+  function post(type, data) {
+    var msg = { isStreamlitMessage: true, type: type };
+    for (var k in (data || {})) msg[k] = data[k];
+    window.parent.postMessage(msg, "*");
+  }
+  var list = document.getElementById("list");
+  var items = [], start = [], version = null, moving = null;
+
+  function draw() {
+    list.innerHTML = "";
+    items.forEach(function (it, i) {
+      var li = document.createElement("li");
+      li.dataset.id = it.id;
+      if (start[i] !== it.id) li.className = "changed";
+      li.innerHTML = '<span class="grip" title="Drag to move" aria-hidden="true">⠿</span>' +
+        '<span class="num"></span><span class="name"></span><span class="sub"></span>' +
+        '<button type="button" class="up" aria-label="Move up">▲</button>' +
+        '<button type="button" class="down" aria-label="Move down">▼</button>';
+      li.querySelector(".num").textContent = (i + 1);
+      li.querySelector(".name").textContent = it.label;
+      li.querySelector(".sub").textContent = it.sub || "";
+      li.querySelector(".up").onclick = function () { move(i, i - 1); };
+      li.querySelector(".down").onclick = function () { move(i, i + 1); };
+      li.querySelector(".grip").addEventListener("pointerdown", function (e) { grab(e, li); });
+      list.appendChild(li);
+    });
+    post("streamlit:setFrameHeight", { height: items.length * 37 + 4 });
+  }
+  function send() {
+    post("streamlit:setComponentValue", { value: { order: items.map(function (x) { return x.id; }), version: version }, dataType: "json" });
+  }
+  function move(from, to) {
+    if (to < 0 || to >= items.length || from === to) return;
+    var x = items.splice(from, 1)[0];
+    items.splice(to, 0, x);
+    draw(); send();
+  }
+  function rowAt(y) {
+    var rows = list.children;
+    for (var i = 0; i < rows.length; i++) {
+      var r = rows[i].getBoundingClientRect();
+      if (y < r.top + r.height / 2) return i;
+    }
+    return rows.length;
+  }
+  function grab(e, li) {
+    e.preventDefault();
+    moving = li; li.classList.add("moving");
+    var grip = e.target; grip.setPointerCapture(e.pointerId);
+    function mark(y) {
+      Array.prototype.forEach.call(list.children, function (r) { r.classList.remove("over-top", "over-bot"); });
+      var at = rowAt(y);
+      if (at < list.children.length) list.children[at].classList.add("over-top");
+      else if (list.lastChild) list.lastChild.classList.add("over-bot");
+      return at;
+    }
+    function onMove(ev) { mark(ev.clientY); }
+    function onUp(ev) {
+      grip.removeEventListener("pointermove", onMove); grip.removeEventListener("pointerup", onUp); grip.removeEventListener("pointercancel", onUp);
+      var from = Array.prototype.indexOf.call(list.children, li), at = mark(ev.clientY);
+      moving = null;
+      var to = at > from ? at - 1 : at;
+      if (to === from) { draw(); return; }
+      move(from, to);
+    }
+    grip.addEventListener("pointermove", onMove); grip.addEventListener("pointerup", onUp); grip.addEventListener("pointercancel", onUp);
+  }
+  window.addEventListener("message", function (e) {
+    if (!e.data || e.data.type !== "streamlit:render") return;
+    var a = e.data.args || {};
+    document.body.className = a.light ? "light" : "";
+    if (a.version !== version) {            // a new list from the server: start again from it
+      version = a.version;
+      items = (a.items || []).slice();
+      start = items.map(function (x) { return x.id; });
+    }
+    draw();
+  });
+  post("streamlit:componentReady", { apiVersion: 1 });
+})();
+</script>
+</body>
+</html>
