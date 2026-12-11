@@ -268,7 +268,7 @@ def _view_only():
 # Accounts and the license record are merged field by field and left alone.
 
 CONFLICT = "Not saved: "
-_NO_CHECK = ("users", "license")
+_NO_CHECK = ("users", "license", "signins")
 _BY_DAY = ("daily_reports",)             # one record per project per day
 _OWN = ("_by", "_at", "_id", "_rev")
 _REV = "\x00rev"                        # where a record's mark is kept among its fingerprints

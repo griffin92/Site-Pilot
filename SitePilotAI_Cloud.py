@@ -740,11 +740,48 @@ def _copy_password():
 def _sign_in():
     """The front door once this copy has accounts: an email and that person's own password."""
     user = users.current()
-    if user and not user.get("must_change"):
+    if user:
+        why = users.still_good()                   # idle too long, turned off, or password changed elsewhere
+        if why:
+            st.session_state["_out_why"] = why
+            st.rerun()
+        user = users.current()
+    if user and not user.get("must_change") and not users.must_enroll(user):
         return True
     _hero()
     _, mid, _ = st.columns([1, 1.1, 1])
     with mid:
+        if st.session_state.get("_out_why"):
+            st.info(st.session_state.pop("_out_why"))
+        if user and not user.get("must_change"):   # the owner requires the second step and they have none yet
+            st.markdown(f"**One more step, {user.get('name', '')}.** This copy requires a code from an "
+                        f"authenticator app as well as your password. Set it up once, now.")
+            _totp_setup(user, lambda level, text: _flash(level, text))
+            if st.button("Sign out", key="enroll_out"):
+                users.sign_out()
+                st.rerun()
+            st.stop()
+        pending = st.session_state.get("_totp_for")
+        if pending and not user:                   # the password was right: now the code
+            st.markdown("**Enter the 6-digit code** from your authenticator app.")
+            with st.form("totp_login"):
+                code = st.text_input("Code", max_chars=7, placeholder="123 456", autocomplete="one-time-code",
+                                     label_visibility="collapsed")
+                c1, c2 = st.columns(2)
+                go = c1.form_submit_button("Sign in", type="primary", **compat.stretch())
+                back = c2.form_submit_button("Start over", **compat.stretch())
+            if back:
+                st.session_state.pop("_totp_for", None)
+                st.rerun()
+            if go:
+                got, said = users.totp_check(pending, code)
+                if got:
+                    st.session_state.pop("_totp_for", None)
+                    users.set_current(got)
+                    st.rerun()
+                st.error(said)
+            st.caption("Lost the phone? Whoever runs this copy can reset your second step.")
+            st.stop()
         if user:                                   # in on a temporary password: choose a real one
             st.markdown(f"**Welcome, {user.get('name', '')}.** Choose a password of your own to finish signing in.")
             with st.form("new_password"):
@@ -764,7 +801,10 @@ def _sign_in():
             pw = st.text_input("Password", type="password", autocomplete="current-password")
             if st.form_submit_button("Sign in", type="primary"):
                 got, said = users.sign_in(email, pw)
-                if got:
+                if got and got.get("totp_on"):
+                    st.session_state["_totp_for"] = got["email"]
+                    st.rerun()
+                elif got:
                     users.set_current(got)
                     st.rerun()
                 else:
@@ -779,16 +819,24 @@ def _sign_in():
                     r_pw = st.text_input("The copy's password", type="password")
                     if st.form_submit_button("Reset that account"):
                         who = users.find(r_email)
-                        if (hmac.compare_digest(str(r_pw), str(_copy_password())) and who
+                        wait = users.gate_wait("recover")
+                        if wait:
+                            st.error(f"Too many wrong tries. This is locked for another {wait} "
+                                     f"minute{'s' if wait != 1 else ''}.")
+                        elif (hmac.compare_digest(str(r_pw), str(_copy_password())) and who
                                 and who.get("role") == users.OWNER):
+                            users.gate_right("recover")
                             temp, problem = users.reset(who["email"])
                             if problem:
                                 st.error(problem)
                             else:
                                 users.set_active(who["email"], True)
+                                users.totp_turn_off(who["email"], by="the copy's password")
+                                users.log(who["email"], True, "owner reset with the copy's password")
                                 st.success(f"Temporary password for {who['email']}: **{temp}**  \n"
                                            f"Sign in with it above; you'll be asked to choose a new one.")
                         else:
+                            users.gate_wrong("recover")
                             st.error("That password and owner's email don't match this copy.")
     st.stop()
 
@@ -805,6 +853,14 @@ def _require_password():
     visible warning rather than closed: locking the owner out of his own app
     over a missing secret would be worse than the exposure it prevents.
     """
+    if users.unknown():
+        _hero()
+        st.error("The accounts for this copy can't be read right now, so nobody can be signed in. "
+                 "Nothing is lost. Try again in a minute.")
+        if st.button("Try again"):
+            users.everyone(fresh=True)
+            st.rerun()
+        st.stop()
     if users.on():
         return _sign_in()
     expected = _copy_password()
@@ -819,11 +875,17 @@ def _require_password():
             pw = st.text_input("Password", type="password", label_visibility="collapsed",
                                placeholder="Password")
             if st.form_submit_button("Sign in", type="primary"):
+                wait = users.gate_wait("shared")
+                if wait:
+                    st.error(f"Too many wrong tries. Sign-in is locked for another {wait} "
+                             f"minute{'s' if wait != 1 else ''}.")
                 # compare_digest avoids leaking length/prefix via timing
-                if hmac.compare_digest(str(pw), str(expected)):
+                elif hmac.compare_digest(str(pw), str(expected)):
+                    users.gate_right("shared")
                     st.session_state._authed = True
                     st.rerun()
                 else:
+                    users.gate_wrong("shared")
                     st.error("Incorrect password.")
     st.stop()
 
@@ -952,6 +1014,8 @@ def _people_settings(proj):
     if not users.is_owner():
         with st.expander("Change my password"):
             _own_password(me, say)
+        with st.expander("Two-step sign-in" + (" (on)" if me.get("totp_on") else " (off)")):
+            _two_step(me, say)
         return
 
     # -- accounts (owner)
@@ -962,7 +1026,16 @@ def _people_settings(proj):
             c1, c2, c3 = st.columns([3.2, 1.3, 1.3], vertical_alignment="center")
             c1.markdown(f"**{u.get('name', '')}**  \n{e} · {'owner' if u.get('role') == users.OWNER else 'member'}"
                         + ("" if u.get("active", True) else " · **turned off**")
-                        + (" · has a temporary password" if u.get("must_change") else ""))
+                        + (" · has a temporary password" if u.get("must_change") else "")
+                        + (" · two-step on" if u.get("totp_on") else " · no second step"))
+            if not mine and u.get("totp_on"):
+                if c1.button("Reset their second step", key=f"totp_{e}",
+                             help="For a lost or replaced phone. They set it up again when they next sign in "
+                                  "(straight away, if you require it for everyone)."):
+                    users.totp_turn_off(e, by=users.email())
+                    say("success", f"The second step is off for {e}. Give them a new temporary password too if "
+                                   f"the phone was stolen.")
+                    st.rerun()
             if not mine:
                 if c2.button("New password", key=f"pw_{e}", help="Makes a new temporary password to give them.",
                              **compat.stretch()):
@@ -991,6 +1064,93 @@ def _people_settings(proj):
                 st.rerun()
     with st.expander("Change my password"):
         _own_password(me, say)
+    with st.expander("Two-step sign-in" + (" (on)" if me.get("totp_on") else " (off)")):
+        _two_step(me, say)
+    with st.expander("Security for the whole copy"):
+        _security(say)
+
+
+def _totp_setup(me, say):
+    """Set up the second step: scan the square (or type the key), then prove it with one code."""
+    secret = st.session_state.setdefault("_totp_new", users.totp_new())
+    uri = users.totp_uri(me["email"], secret)
+    st.caption("1. Open an authenticator app on your phone (Google Authenticator, Microsoft Authenticator, "
+               "1Password, Authy) and add an account.  \n2. Scan this square, or type the key in by hand.  \n"
+               "3. Enter the 6-digit code the app shows.")
+    png = users.totp_qr(uri)
+    c1, c2 = st.columns([1, 1.5], vertical_alignment="center")
+    if png:
+        c1.image(png, width=190)
+    c2.markdown("Key, if you can't scan:")
+    c2.code(" ".join(secret[i:i + 4] for i in range(0, len(secret), 4)), language=None)
+    with st.form("totp_setup", clear_on_submit=True, border=False):
+        code = st.text_input("Code from the app", max_chars=7, placeholder="123 456")
+        if st.form_submit_button("Turn it on", type="primary"):
+            problem = users.totp_turn_on(me["email"], secret, code)
+            if problem:
+                st.error(problem)
+            else:
+                st.session_state.pop("_totp_new", None)
+                users.set_current(users.find(me["email"]))
+                say("success", "Two-step sign-in is on. From now on you'll be asked for a code after your password.")
+                st.rerun()
+
+
+def _two_step(me, say):
+    """In Settings: a person's own second step."""
+    required = bool(users.copy_setting("require_totp"))
+    if not me.get("totp_on"):
+        st.caption("A password alone can be guessed, phished, or reused from a site that was broken into. "
+                   "With this on, signing in also takes a code from your phone.")
+        _totp_setup(me, say)
+        return
+    st.success("On. You are asked for a code from your authenticator app each time you sign in.")
+    if required:
+        st.caption("The owner of this copy requires it, so it can't be turned off here.")
+        return
+    with st.form("totp_off", clear_on_submit=True, border=False):
+        code = st.text_input("To turn it off, enter a current code", max_chars=7)
+        if st.form_submit_button("Turn it off"):
+            if users.totp_step(code, me.get("totp_secret")):
+                users.totp_turn_off(me["email"], by="themselves")
+                users.set_current(users.find(me["email"]))
+                say("info", "Two-step sign-in is off.")
+                st.rerun()
+            else:
+                st.error("That code isn't right.")
+
+
+def _security(say):
+    """In Settings, for the owner: the copy's own password, the rule for everyone, and the record."""
+    weak = users.weak(_copy_password() or "") if _copy_password() else "There is none."
+    if weak or len(str(_copy_password() or "")) < 16:
+        st.warning("**The copy's own password (APP_PASSWORD in Secrets) is weaker than it should be.** It is the "
+                   "way back in if an owner is locked out, so it can reset an owner's account. Make it at least "
+                   "16 characters that are used nowhere else, keep it in a password manager, and give it to nobody.")
+    required = bool(users.copy_setting("require_totp"))
+    st.markdown("**Authenticator app:** " + ("required of everyone on this copy." if required
+                                             else "each person's own choice."))
+    if st.button("Make it optional again" if required else "Require it of everyone", key="require_totp_btn",
+                 help="Anyone who hasn't set one up is walked through it the next time they sign in."):
+        if not required and not (users.current() or {}).get("totp_on"):
+            st.error("Set up your own first (under **Two-step sign-in**), so you aren't the one locked out.")
+        else:
+            users.set_copy_setting("require_totp", not required)
+            users.log(users.email(), True, f"two-step sign-in {'made optional' if required else 'required for everyone'}")
+            say("success", "The second step is now each person's choice." if required
+                else "Everyone will be asked to set up an authenticator app the next time they sign in.")
+            st.rerun()
+    if st.checkbox("Show the sign-in record", key="show_signins"):
+        rows = users.recent(80)
+        if not rows:
+            st.caption("Nothing recorded yet.")
+        else:
+            bad = sum(1 for r in rows if not r.get("ok"))
+            st.caption(f"The latest {len(rows)} entries, newest first; {bad} of them failed tries. A run of failed "
+                       f"tries on one account, or on the copy's password, is somebody guessing.")
+            st.dataframe([{"When": str(r.get("at", "")).replace("T", " "), "Who": r.get("email", ""),
+                           "What": r.get("what", ""), "": "" if r.get("ok") else "FAILED"} for r in rows],
+                         hide_index=True, height=260, **compat.stretch())
 
 
 def _own_password(me, say):

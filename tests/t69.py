@@ -40,7 +40,7 @@ with sync_playwright() as p:
     f.get_by_role("textbox", name="Your name", exact=True).fill("Taylor Owner"); f.get_by_role("textbox", name="Your email", exact=True).fill("Owner@Example.com")
     f.get_by_role("textbox", name="Choose a password", exact=True).fill("short"); f.get_by_role("textbox", name="Password again", exact=True).fill("short")
     f.get_by_role("button", name="Make my account and turn on sign-ins").click(); settle(pg, 2)
-    ok(len(rows("users")) == 0 and pg.get_by_text("Use at least 10 characters").count() >= 1, "a short password is refused")
+    ok(len(rows("users")) == 0 and pg.get_by_text("Use at least 12 characters").count() >= 1, "a short password is refused")
     f.get_by_role("textbox", name="Choose a password", exact=True).fill("granite-harbor-77"); f.get_by_role("textbox", name="Password again", exact=True).fill("granite-harbor-77")
     f.get_by_role("button", name="Make my account and turn on sign-ins").click(); settle(pg, 4)
     us = rows("users")

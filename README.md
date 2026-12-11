@@ -23,6 +23,13 @@ No settings to touch, no manual step.
   lien waivers), `sp_budget.py` (budget against committed and spent, in cost
   dollars) and `sp_update.py` (the weekly update for the owner). None of them
   uses the AI; every figure is added up in Python.
+- **Security:** passwords are salted scrypt hashes; an authenticator-app code
+  (TOTP) can be added per person or required of everyone; wrong tries lock an
+  account, and lock the copy's own password for longer each time; a visit is
+  signed out after 12 idle hours or when its account is turned off; every
+  sign-in and failed try is on record for the owner (Settings -> People). If
+  the accounts can't be read, nobody is let in. `APP_PASSWORD` can reset an
+  owner, so it should be long, unique and known to one person.
 - **Two people, one record:** a save is refused, and says who and when, if
   someone else has changed the same field of the same record since this
   window read it (`sp_firebase.guard`). Their change stays; "Load the latest"

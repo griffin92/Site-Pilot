@@ -35,7 +35,8 @@ KEEP_ON_SWITCH = {"_authed", "_local_projects", "_local_artifacts",
                   # they are part-way through, and the accepted terms
                   "_tour", "_tour_offered", "_tour_auto", "_terms_rec",
                   # who is signed in (sp_users): changing project is not signing out
-                  "_user", "_users_all", "_people_msgs"}
+                  "_user", "_users_all", "_people_msgs", "_seen_at", "_checked_at", "_copy_settings",
+                  "_totp_new", "_users_unknown"}
 
 
 def close_project():
