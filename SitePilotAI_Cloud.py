@@ -48,7 +48,7 @@ _MODULES = ["sp_config", "sp_compat", "sp_firebase", "sp_ai", "sp_projects", "sp
             "sp_progress", "sp_inspect", "sp_markup", "sp_submittals", "sp_closeout", "sp_directory",
             "sp_license", "sp_tutorial", "sp_schedule", "sp_schedule_import", "sp_schedule_panel",
             "sp_find", "sp_carry", "sp_lookahead", "sp_changes", "sp_plan", "sp_sheetread", "sp_jobtype", "sp_selections", "sp_billing", "sp_users", "sp_ui",
-            "sp_meetings", "sp_subpay", "sp_budget", "sp_update"]
+            "sp_meetings", "sp_subpay", "sp_budget", "sp_update", "sp_favorites"]
 _IMPORT_LOCK = sys.__dict__.setdefault("_sitepilot_import_lock", threading.RLock())
 
 
@@ -115,6 +115,7 @@ jobtype, selections = _m["sp_jobtype"], _m["sp_selections"]
 users = _m["sp_users"]
 ui, lookahead, billing = _m["sp_ui"], _m["sp_lookahead"], _m["sp_billing"]
 meetings, subpay, budget, update = _m["sp_meetings"], _m["sp_subpay"], _m["sp_budget"], _m["sp_update"]
+favorites = _m["sp_favorites"]
 
 st.markdown(THEME_CSS, unsafe_allow_html=True)
 
@@ -1411,7 +1412,9 @@ def _draw_grouped():
 
 
 def _plan_room():
-    active = viewer.sheet_picker(drawing_index)
+    active = viewer.sheet_picker(
+        drawing_index, favorites=favorites.pages(proj, drawing_index),
+        on_favorite=None if users.view_only() else (lambda page: favorites.toggle(proj, drawing_index, page)))
     if active:
         viewer.render(proj, file_bytes, active,
                       drawing_index.get(str(active), f"Page {active}"), drawing_index,

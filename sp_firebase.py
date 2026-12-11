@@ -269,6 +269,7 @@ def _view_only():
 
 CONFLICT = "Not saved: "
 _NO_CHECK = ("users", "license")
+_BY_DAY = ("daily_reports",)             # one record per project per day
 _OWN = ("_by", "_at", "_id", "_rev")
 _REV = "\x00rev"                        # where a record's mark is kept among its fingerprints
 
@@ -339,9 +340,13 @@ def _clash(collection, doc_id, data):
     if seen is None or collection in _NO_CHECK:
         return None
     mine = seen.get((collection, doc_id))
-    # A whole record this window never read but which is already there: two
-    # people took the same number at the same moment, or wrote up the same day.
-    fresh = mine is None and "project_id" in data
+    # A record this window never read but which is already there. That is only
+    # a clash where the name of the record is something two people can both
+    # arrive at by themselves: the next number on a list, or the day's report.
+    # Anything else saved without being read first (a drawing set's fingerprint,
+    # a photo's own id) is the program writing what it means to write.
+    fresh = mine is None and "project_id" in data and (
+        ("n" in data and str(doc_id).endswith(f"_{data['n']}")) or collection in _BY_DAY)
     if mine is None and not fresh:
         return None
     now = getattr(doc_get, "_raw", doc_get)(collection, doc_id)

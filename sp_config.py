@@ -86,6 +86,7 @@ COL_LESSONS = "lessons"       # dismissed audit findings and the reasons given
 COL_BLOCKING = "blocking"     # items that need in-wall or overhead backing
 COL_CONTACTS = "contacts"      # the job directory: subs, suppliers, architect, owner
 COL_USERS = "users"              # accounts: who can sign in to this copy
+COL_FAVS = "favorites"            # each person's favorite sheets on a project
 COL_MEETINGS = "meetings"        # meeting minutes: who was there, what was discussed
 COL_ACTIONS = "actions"          # action items, carried from meeting to meeting until closed
 COL_SUBS = "subcontracts"        # one per subcontractor: amount, approved changes, retainage held
@@ -374,7 +375,7 @@ div[data-testid="stTabs"] button[aria-selected="true"] { color: var(--text-color
 /* Phones: Streamlit stacks columns, which would turn the sheet bar into four
    full-width rows. Keep the dropdown (and Back), drop the arrows and counter. */
 @media (max-width: 640px) {
-    .st-key-active_sheet_prev, .st-key-active_sheet_next, .sheet-count { display: none !important; }
+    .st-key-active_sheet_prev, .st-key-active_sheet_next, .st-key-active_sheet_star, .sheet-count { display: none !important; }
     .block-container { padding-left: 0.8rem; padding-right: 0.8rem; }
     .tb-field { min-width: 0; padding: 6px 10px; }
 }

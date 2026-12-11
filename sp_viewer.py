@@ -1050,6 +1050,19 @@ def _picked(key, mapping):
         st.session_state[key] = page
 
 
+def _fav_picked(key):
+    """A favorite was tapped: go to it, and leave the row with nothing held down."""
+    page = st.session_state.get(f"{key}_fav")
+    if page is not None:
+        st.session_state[key] = page
+        st.session_state.sheet_disc = None        # it may not be in the trade being shown
+    st.session_state[f"{key}_fav"] = None
+
+
+def _fav_toggle(key, on_favorite, page):
+    st.session_state["_fav_said"] = on_favorite(page)
+
+
 def _back(key):
     trail = st.session_state.get("sheet_trail") or []
     if trail:
@@ -1057,7 +1070,7 @@ def _back(key):
         st.session_state.sheet_disc = None
 
 
-def sheet_picker(drawing_index, key="active_sheet"):
+def sheet_picker(drawing_index, key="active_sheet", favorites=None, on_favorite=None):
     """Discipline filter, sheet selector, prev/next, back. Returns the page.
 
     ONE source of truth: st.session_state[key]. The dropdown is re-pointed at
@@ -1081,8 +1094,21 @@ def sheet_picker(drawing_index, key="active_sheet"):
     # Page height taken up above the drawing, so the viewer can size itself
     # to end exactly at the bottom of the window.
     st.session_state._viewer_chrome = 262
+    favorites = [p for p in (favorites or []) if p in all_pages]
+    said = st.session_state.pop("_fav_said", None)
+    if said == "full":
+        st.warning("That is as many favorites as fit across the top. Take one off to add another.")
+    elif said == "lost":
+        st.warning("That favorite could not be saved. Check the connection and try again.")
+    if favorites and hasattr(st, "pills"):
+        short = lambda p: str(drawing_index.get(str(p)) or f"Page {p}")
+        st.pills("Favorites", favorites, key=f"{key}_fav", label_visibility="collapsed",
+                 format_func=lambda p: "★ " + (short(p) if len(short(p)) <= 26 else short(p)[:25].rstrip() + "…"),
+                 on_change=_fav_picked, args=(key,), help="Your favorite sheets. Tap one to open it.")
+        st.session_state._viewer_chrome += 54
+    row_extra = st.session_state._viewer_chrome - 262
     if len(groups) >= 2 and len(all_pages) >= 8 and hasattr(st, "pills"):
-        st.session_state._viewer_chrome = 316
+        st.session_state._viewer_chrome = 316 + row_extra
         if st.session_state.pop("_clear_disc", False) or \
                 st.session_state.get("sheet_disc") not in groups:
             st.session_state.sheet_disc = None
@@ -1104,8 +1130,17 @@ def sheet_picker(drawing_index, key="active_sheet"):
     st.session_state._sheet_all = [[label_to_page[l], l] for l in all_labels]
     trail = st.session_state.get("sheet_trail") or []
 
-    widths = [0.6, 7, 0.6, 1.1] + ([1.6] if trail else [])
+    star = on_favorite is not None
+    widths = [0.6, 7, 0.6] + ([0.6] if star else []) + [1.1] + ([1.6] if trail else [])
     cols = st.columns(widths, vertical_alignment="center")
+    if star:
+        is_fav = st.session_state[key] in favorites
+        with cols[3]:
+            st.button("★" if is_fav else "☆", key=f"{key}_star", on_click=_fav_toggle,
+                      args=(key, on_favorite, st.session_state[key]), **compat.stretch(),
+                      help="Take this sheet off your favorites." if is_fav
+                      else "Add this sheet to your favorites, for one-tap access from the top of the plan room.")
+        cols = cols[:3] + cols[4:]
     with cols[0]:
         st.button("◀", key=f"{key}_prev", disabled=(pos == 0), help="Previous sheet",
                   on_click=_goto, args=(key, pages[max(0, pos - 1)]), **compat.stretch())
