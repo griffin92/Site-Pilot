@@ -33,6 +33,7 @@ import sp_projects as projects
 import sp_prompts as prompts
 import sp_rfi as pdfkit
 import sp_schedule as schedule
+import sp_users as users
 from sp_config import COL_DAILY
 
 TEXT_FIELDS = [
@@ -160,7 +161,28 @@ def _reports(pid):
     return store[pid]
 
 
-def _save(pid, report):
+def is_locked(report):
+    """Signed: from here on it is added to, not edited."""
+    return bool((report or {}).get("locked_at"))
+
+
+def _me(report=None):
+    person = users.current() or {}
+    return person.get("name") or person.get("email") or (report or {}).get("prepared_by") or ""
+
+
+def _stamp(iso):
+    try:
+        return datetime.fromisoformat(iso).strftime("%b %d, %Y at %I:%M %p").replace(" 0", " ")
+    except Exception:
+        return str(iso)[:16]
+
+
+def _save(pid, report, signed=False):
+    """signed=True is for the three things that may touch a signed report:
+    signing it, adding a correction to it, and reopening it."""
+    if is_locked(_reports(pid).get(report["date"])) and not signed:
+        return "locked"
     _reports(pid)[report["date"]] = report
     ok = firebase.doc_set(COL_DAILY, f"{pid}_{report['date']}", report)
     return "cloud" if ok else ("lost" if firebase.is_live() else "session")
@@ -257,6 +279,8 @@ def add_to_work(pid, iso, lines):
     """Put lines into a day's "work performed", as a draft to be read and
     saved by the user. Lines already there are not added twice. -> how many
     were added."""
+    if is_locked(_reports(pid).get(iso)):
+        return 0                                  # that day is signed
     base = dict(st.session_state.get("_daily_draft", {}).get(iso) or _reports(pid).get(iso) or {})
     have = str(base.get("work", ""))
     new = [l for l in lines if l not in have]
@@ -344,6 +368,11 @@ def build_pdf(report, proj, photo_items=()):
             pdfkit._section(pdf, "Baseline schedule shows for this date",
                             "; ".join(report["scheduled"]))
 
+    if report.get("addenda"):
+        pdfkit._section(pdf, "Added after signing", "\n".join(
+            f"{_stamp(a.get('at', ''))}{' - ' + C(a['by']) if a.get('by') else ''}: {a.get('text', '')}"
+            for a in report["addenda"]))
+
     if photo_items:
         pdf.ln(4)
         if pdf.get_y() > 190:
@@ -379,6 +408,13 @@ def build_pdf(report, proj, photo_items=()):
     pdf.set_text_color(*pdfkit.STEEL)
     pdf.cell(110, 5, f"Prepared by: {C(report.get('prepared_by', ''))}"
                      f"    Signature: __________________________")
+    if is_locked(report):
+        pdf.ln(5)
+        pdf.set_x(14)
+        pdf.cell(180, 5, C(f"Signed and locked {_stamp(report['locked_at'])}"
+                           + (f" by {report['locked_by']}" if report.get("locked_by") else "")
+                           + (f". Reopened and signed again {len(report['reopened'])} time"
+                              f"{'s' if len(report['reopened']) != 1 else ''}." if report.get("reopened") else ".")))
     return bytes(pdf.output())
 
 
@@ -431,6 +467,11 @@ def render(proj):
         refetch = st.button("Get weather", key="daily_wx_btn", **compat.stretch(),
                             help="Looks up that day's conditions for the jobsite. You can "
                                  "correct anything it gets wrong before saving.")
+
+    if is_locked(existing):
+        _locked_panel(pid, proj, existing)
+        _log(pid, proj, reports)
+        return
 
     # ---- weather: fetched once per date into its own fields, which sit
     # OUTSIDE the form so "Get weather" can refill them without touching
@@ -665,6 +706,66 @@ def _saved_panel(proj, report):
                 "application/pdf", key="daily_dl", type="primary", **compat.stretch())
         except Exception as e:
             c2.caption(f"PDF failed: {e}")
+        if not is_locked(report):
+            c3, c4 = st.columns([3, 1.3], vertical_alignment="center")
+            c3.caption("When the day is final, sign it. A signed report can't be edited afterwards: "
+                       "corrections are added underneath with a name and a time, so the record of the "
+                       "day reads the same next month as it does tonight.")
+            if c4.button("Sign and lock", key="daily_sign", **compat.stretch()):
+                report["locked_at"], report["locked_by"] = datetime.now().isoformat(), _me(report)
+                note = projects.save_note(_save(report["project_id"], report, signed=True))
+                if note:
+                    report["locked_at"] = ""
+                st.session_state.daily_msg = ("warning", note) if note else (
+                    "success", f"Signed and locked. Corrections from here on are added underneath it.")
+                st.rerun()
+
+
+def _locked_panel(pid, proj, report):
+    st.info(f"**Signed and locked** {_stamp(report['locked_at'])}"
+            + (f" by {report['locked_by']}" if report.get("locked_by") else "")
+            + ". It can't be edited. Anything to correct or add goes underneath and prints with the report.")
+    _saved_panel(proj, report)
+    for a in report.get("addenda") or []:
+        st.markdown(f"**Added {_stamp(a.get('at', ''))}{' by ' + a['by'] if a.get('by') else ''}:** {a.get('text', '')}")
+    with st.form("daily_addendum", clear_on_submit=True, border=True):
+        text = st.text_area("Correction or addition", height=80,
+                            placeholder="Electrician had 4 on site, not 3. Inspector arrived 2:15, not 1:30.")
+        if st.form_submit_button("Add to the record", type="primary") and text.strip():
+            report.setdefault("addenda", []).append(
+                {"at": datetime.now().isoformat(), "by": _me(), "text": text.strip()})
+            report["updated"] = datetime.now().isoformat()
+            note = projects.save_note(_save(pid, report, signed=True))
+            if note:
+                report["addenda"].pop()
+            st.session_state.daily_msg = ("warning", note) if note else ("success", "Added to the record.")
+            st.rerun()
+    if not users.on() or users.is_owner():
+        with st.expander("Reopen for editing", expanded=bool(st.session_state.get("_daily_reopen_ask"))):
+            st.caption("For a report signed by mistake. The reopening is recorded on the report with "
+                       "your name and the time, and it prints." + (" Only the owner of this copy can do this."
+                                                                   if users.on() else ""))
+            if not st.session_state.get("_daily_reopen_ask"):
+                if st.button("Reopen this report", key="daily_reopen"):
+                    st.session_state["_daily_reopen_ask"] = True
+                    st.rerun()
+            else:
+                c1, c2, _ = st.columns([1.4, 1, 3])
+                if c1.button("Yes, reopen it", key="daily_reopen_yes", type="primary", **compat.stretch()):
+                    was = report["locked_at"]
+                    report.setdefault("reopened", []).append({"at": datetime.now().isoformat(), "by": _me()})
+                    report["locked_at"] = ""
+                    note = projects.save_note(_save(pid, report, signed=True))
+                    if note:
+                        report["locked_at"] = was
+                        report["reopened"].pop()
+                    st.session_state.pop("_daily_reopen_ask", None)
+                    st.session_state.daily_msg = ("warning", note) if note else (
+                        "info", "Reopened. Edit it, save, and sign it again.")
+                    st.rerun()
+                if c2.button("Cancel", key="daily_reopen_no", **compat.stretch()):
+                    st.session_state.pop("_daily_reopen_ask", None)
+                    st.rerun()
 
 
 def _log(pid, proj, reports):
@@ -683,6 +784,7 @@ def _log(pid, proj, reports):
                      "Weather": weather_line(r.get("weather"))[:60],
                      "Impact": r.get("weather_impact", ""),
                      "Delays / issues": str(r.get("delays", ""))[:120],
+                     "Signed": "Yes" if is_locked(r) else "",
                      "By": r.get("prepared_by", "")})
     st.caption(f"{len(reports)} reports · {total_hours:,.0f} man-hours logged"
                + (f" · **{lost} weather day{'s' if lost != 1 else ''} lost**" if lost else ""))

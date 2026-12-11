@@ -16,6 +16,8 @@ if os.environ.get("SP_FAKE_FB"):
         fn = getattr(fake_fb, name)
         if name in ("doc_set", "doc_update", "doc_delete", "upload_bytes", "delete_blob") and hasattr(sp_firebase, "guard"):
             fn = sp_firebase.guard(fn, None if name == "upload_bytes" else False)     # as the real module does
+        if name in ("doc_get", "doc_list") and hasattr(sp_firebase, "watch"):
+            fn = sp_firebase.watch(fn)                                                # as the real module does
         setattr(sp_firebase, name, fn)
 if os.environ.get("SP_TIMING"):
     import sp_viewer, sp_ai_panel, sp_estimator, sp_photos, sp_rfi_panel, sp_daily, sp_punch

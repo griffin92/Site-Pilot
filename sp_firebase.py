@@ -9,6 +9,7 @@ on with no code changes.
 Call is_live() if you need to tell the user which mode they're in.
 """
 import functools
+import hashlib
 import json
 import streamlit as st
 
@@ -248,6 +249,133 @@ def _view_only():
         return False
 
 
+# ------------------------------------------------- two people, one record
+# Each window reads a record once and works from its own copy. Without a
+# check, whoever saves last wins and the other person's change is gone with
+# nothing said. So every read leaves behind a fingerprint of each field as it
+# was read, and a save first looks at the record as it is NOW: if a field
+# being saved has been changed by someone else since this window read it, the
+# save is refused and says who and when. The other person's work stays; this
+# window is asked to load the latest and make its change again.
+#
+# Every save also leaves a fresh mark (_rev) on the record. A field only counts
+# as changed by someone else if that mark has moved since this window read the
+# record, so a number that comes back from the database written a little
+# differently than it went in can never look like another person's edit.
+#
+# It fails open on purpose: a record this window never read, a background
+# thread with no session, or any error in the check lets the save through.
+# Accounts and the license record are merged field by field and left alone.
+
+CONFLICT = "Not saved: "
+_NO_CHECK = ("users", "license")
+_OWN = ("_by", "_at", "_id", "_rev")
+_REV = "\x00rev"                        # where a record's mark is kept among its fingerprints
+
+
+def _plain(value):
+    if hasattr(value, "item"):
+        try:
+            return value.item()         # numpy numbers
+        except Exception:
+            pass
+    if hasattr(value, "isoformat"):
+        return value.isoformat()
+    return str(value)
+
+
+def _print(value):
+    try:
+        return hashlib.md5(json.dumps(value, sort_keys=True, default=_plain).encode()).hexdigest()
+    except Exception:
+        return repr(value)
+
+
+def _seen():
+    try:
+        return st.session_state.setdefault("_seen", {})
+    except Exception:
+        return None                     # a worker thread: no window, nothing to compare
+
+
+def _note_read(collection, doc_id, doc):
+    seen = _seen()
+    if seen is not None and doc_id and isinstance(doc, dict):
+        seen[(collection, doc_id)] = {**{k: _print(v) for k, v in doc.items() if k not in _OWN},
+                                      _REV: doc.get("_rev")}
+
+
+def watch(fn):
+    """Wrap doc_get or doc_list so what it returns is remembered as read."""
+    @functools.wraps(fn)
+    def inner(collection, *args, **kwargs):
+        out = fn(collection, *args, **kwargs)
+        try:
+            if collection not in _NO_CHECK:
+                if isinstance(out, list):
+                    for d in out:
+                        _note_read(collection, (d or {}).get("_id"), d)
+                elif isinstance(out, dict) and args:
+                    _note_read(collection, args[0], out)
+        except Exception:
+            pass
+        return out
+    inner._raw = getattr(fn, "_raw", fn)
+    return inner
+
+
+def _when(iso):
+    try:
+        from datetime import datetime
+        t = datetime.fromisoformat(str(iso))
+        return t.strftime("%b %d at %I:%M %p").replace(" 0", " ")
+    except Exception:
+        return ""
+
+
+def _clash(collection, doc_id, data):
+    """Why this save would undo someone else's change, or None."""
+    seen = _seen()
+    if seen is None or collection in _NO_CHECK:
+        return None
+    mine = seen.get((collection, doc_id))
+    # A whole record this window never read but which is already there: two
+    # people took the same number at the same moment, or wrote up the same day.
+    fresh = mine is None and "project_id" in data
+    if mine is None and not fresh:
+        return None
+    now = getattr(doc_get, "_raw", doc_get)(collection, doc_id)
+    if not now:
+        return None
+    mine = mine or {}
+    if not fresh and now.get("_rev") == mine.get(_REV):
+        return None                     # nobody has saved it since this window read it
+    changed = [k for k, v in data.items() if k not in _OWN
+               and _print(now.get(k)) != mine.get(k, _print(None))
+               and _print(now.get(k)) != _print(v)]
+    if fresh:
+        changed = [k for k in changed if k not in ("updated", "created")]
+    if not changed:
+        return None
+    who, when = now.get("_by") or "someone else", _when(now.get("_at") or now.get("updated"))
+    if fresh and "n" in data:
+        return (f"{CONFLICT}{who} added a record with the same number at the same moment"
+                f"{' (' + when + ')' if when else ''}. Load the latest, then add yours again.")
+    if fresh:
+        return (f"{CONFLICT}{who} saved this{' on ' + when if when else ''} and this window has not "
+                f"loaded it yet. Their work was kept. Load the latest, then make your change to it.")
+    return (f"{CONFLICT}{who} changed this record{' on ' + when if when else ''} after this window "
+            f"opened it. Their change was kept. Load the latest, then make yours again.")
+
+
+def conflicts():
+    """Saves refused in this window since it last loaded the latest."""
+    try:
+        return st.session_state.get("_conflicts", [])
+    except Exception:
+        return []
+
+
 def guard(fn, refused=False):
     """Wrap a function that writes so it refuses on a view-only copy."""
     @functools.wraps(fn)
@@ -255,6 +383,29 @@ def guard(fn, refused=False):
         if _view_only():
             _fail(VIEW_ONLY)
             return refused
+        checked = fn.__name__ in ("doc_set", "doc_update") and len(args) >= 3 and isinstance(args[2], dict)
+        if checked:
+            try:
+                why = _clash(args[0], args[1], args[2])
+            except Exception:
+                why = None
+            if why:
+                _fail(why)
+                try:
+                    import os
+                    if os.environ.get("SP_CONFLICT_LOG"):           # the test suite counts these
+                        with open(os.environ["SP_CONFLICT_LOG"], "a") as f:
+                            f.write(f"{args[0]}/{args[1]}: {why}\n")
+                except Exception:
+                    pass
+                try:
+                    st.session_state.setdefault("_conflicts", []).append(why)
+                except Exception:
+                    pass
+                return refused
+            if args[0] not in _NO_CHECK:
+                import uuid
+                args = (args[0], args[1], {**args[2], "_rev": uuid.uuid4().hex[:12]}) + tuple(args[3:])
         # People (sp_users): someone given a project to VIEW saves nothing on it,
         # and whoever does save leaves their name on the record. A person's own
         # account (a new password, the time they signed in) is not project work.
@@ -269,10 +420,17 @@ def guard(fn, refused=False):
                     args = (args[0], args[1], {**args[2], **sp_users.stamp()}) + tuple(args[3:])
             except Exception:
                 pass                    # never in the way of a save
-        return fn(*args, **kwargs)
+        out = fn(*args, **kwargs)
+        if checked and out:
+            seen = _seen()              # what this window just saved is what it has seen
+            if seen is not None and args[0] not in _NO_CHECK:
+                seen.setdefault((args[0], args[1]), {}).update(
+                    {**{k: _print(v) for k, v in args[2].items() if k not in _OWN}, _REV: args[2].get("_rev")})
+        return out
     inner._guarded = True
     return inner
 
 
+doc_get, doc_list = watch(doc_get), watch(doc_list)
 doc_set, doc_update, doc_delete = guard(doc_set), guard(doc_update), guard(doc_delete)
 upload_bytes, delete_blob = guard(upload_bytes, None), guard(delete_blob)

@@ -128,6 +128,16 @@ def _flash(level, text):
 def _show_flashes():
     for level, text in st.session_state.pop("_flash", []):
         getattr(st, level, st.info)(text)
+    clashes = firebase.conflicts()
+    if clashes:
+        # Stays until they load the latest: until then this window is still
+        # working from the copy that was refused.
+        with st.container(border=True, key="spcard_conflict"):
+            c1, c2 = st.columns([5, 1.3], vertical_alignment="center")
+            c1.warning(clashes[-1] + (f" ({len(clashes)} saves were held back.)" if len(clashes) > 1 else ""))
+            if c2.button("Load the latest", key="conflict_reload", type="primary", **compat.stretch()):
+                _reload_saved()
+                st.rerun()
 
 
 def _section(name, draw, *args, **kwargs):

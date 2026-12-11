@@ -283,6 +283,8 @@ def save_note(status):
         return firebase.VIEW_ONLY
     if status == "lost" and users.view_only():
         return users.VIEW_ONLY
+    if status == "lost" and str(firebase.last_error() or "").startswith(firebase.CONFLICT):
+        return firebase.last_error()
     if status == "lost":
         err = firebase.last_error()
         return SAVE_NOTES["lost"] + (f" ({err[:140]})" if err else "")

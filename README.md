@@ -18,6 +18,10 @@ No settings to touch, no manual step.
 - **Secrets** live in the Streamlit dashboard, never in this repo:
   `GEMINI_API_KEY`, `FIREBASE_SERVICE_ACCOUNT`, `FIREBASE_STORAGE_BUCKET`, and
   `APP_PASSWORD` (without it the app is open to anyone with the URL, and says so)
+- **Two people, one record:** a save is refused, and says who and when, if
+  someone else has changed the same field of the same record since this
+  window read it (`sp_firebase.guard`). Their change stays; "Load the latest"
+  picks it up. A signed daily report is added to, not edited.
 - **Layout:** the pages sit in six groups (Today, Drawings, Schedule, Field,
   Office, Team); `sp_ui.py` is the one place that says which page is in which.
   `SP_CLASSIC=1` brings back the single row of tabs the older test scripts
