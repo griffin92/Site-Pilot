@@ -18,6 +18,11 @@ No settings to touch, no manual step.
 - **Secrets** live in the Streamlit dashboard, never in this repo:
   `GEMINI_API_KEY`, `FIREBASE_SERVICE_ACCOUNT`, `FIREBASE_STORAGE_BUCKET`, and
   `APP_PASSWORD` (without it the app is open to anyone with the URL, and says so)
+- **Meetings, Sub Pay, Budget, Client Update:** `sp_meetings.py` (minutes and
+  action items that carry forward), `sp_subpay.py` (sub invoices, retainage,
+  lien waivers), `sp_budget.py` (budget against committed and spent, in cost
+  dollars) and `sp_update.py` (the weekly update for the owner). None of them
+  uses the AI; every figure is added up in Python.
 - **Two people, one record:** a save is refused, and says who and when, if
   someone else has changed the same field of the same record since this
   window read it (`sp_firebase.guard`). Their change stays; "Load the latest"

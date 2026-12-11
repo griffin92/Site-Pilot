@@ -160,6 +160,42 @@ def gather(proj, today=None):
                     "clear": f"{c_out} of {c_all} still outstanding, none past due or due this week."
                              if c_out else f"All {c_all} items are in hand."})
 
+    # ---- action items from meetings (only once there are some) -------------------
+    try:
+        import sp_meetings
+        m_act, m_watch, m_open, m_all = sp_meetings.brief(pid, today)
+    except Exception:
+        m_act, m_watch, m_open, m_all = [], [], 0, 0
+    if m_all:
+        out.append({"title": "Action items", "tab": "Meetings",
+                    "tone": "act" if m_act else "watch" if m_watch else "info",
+                    "count": len(m_act) + len(m_watch), "lines": m_act + m_watch,
+                    "clear": f"{m_open} open, none late or due this week." if m_open else "Every action item is closed."})
+
+    # ---- sub invoices and lien waivers (only once there are subcontracts) --------
+    try:
+        import sp_subpay
+        sp_act, sp_watch, sp_n = sp_subpay.brief(pid, today)
+    except Exception:
+        sp_act, sp_watch, sp_n = [], [], 0
+    if sp_n:
+        out.append({"title": "Sub pay", "tab": "Sub Pay",
+                    "tone": "act" if sp_act else "watch" if sp_watch else "info",
+                    "count": len(sp_act) + len(sp_watch), "lines": sp_act + sp_watch,
+                    "clear": f"{sp_n} subcontract{'s' if sp_n != 1 else ''}; every accepted invoice has its waiver."})
+
+    # ---- the budget (only once there is one) ------------------------------------
+    try:
+        import sp_budget
+        b_act, b_watch, b_n = sp_budget.brief(proj, today)
+    except Exception:
+        b_act, b_watch, b_n = [], [], 0
+    if b_n:
+        out.append({"title": "Budget", "tab": "Budget",
+                    "tone": "act" if b_act else "watch" if b_watch else "info",
+                    "count": len(b_act) + len(b_watch), "lines": b_act + b_watch,
+                    "clear": f"{b_n} lines, none forecast over budget."})
+
     # ---- emails worth sending (only once there is a directory) -----------------
     e_lines, e_contacts = directory.brief(pid, today)
     if e_contacts and e_lines:

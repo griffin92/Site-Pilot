@@ -393,6 +393,14 @@ def _application(proj, app, fig, latest):
              (f"Retainage ({fig['retain_pct']:g}%)", fig["l5"]), ("Previously certified", fig["l7"]),
              ("Current payment due", fig["l8"])]
     st.markdown(changes._stats([(label, money(v), "", "") for label, v in cells]), unsafe_allow_html=True)
+    if not locked:
+        try:
+            import sp_subpay                     # it reads nothing from here
+            owed = sp_subpay.owner_app_note(pid)
+        except Exception:
+            owed = ""
+        if owed:
+            st.warning(owed)
     if abs(fig["sov_gap"]) >= 0.005:
         st.warning(f"The lines on this application add up to {money(fig['t']['value'])}, but the contract sum to date "
                    f"is {money(fig['l3'])}. Fix the schedule of values before this goes out.")

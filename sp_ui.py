@@ -18,11 +18,14 @@ GROUPS = [
     ("Drawings", ["Plan Room", "Revisions", "Progress", "Blocking"]),
     ("Schedule", ["Schedule", "Look-ahead", "Inspections"]),
     ("Field", ["Daily Report", "Notes", "Photos", "Punch List"]),
-    ("Office", ["RFIs", "Submittals", "Changes", "Billing", "Selections", "Closeout", "Estimator"]),
-    ("Team", ["Directory"]),
+    ("Office", ["RFIs", "Submittals", "Changes", "Billing", "Sub Pay", "Budget", "Selections", "Closeout",
+                "Estimator"]),
+    ("Team", ["Directory", "Meetings", "Client Update"]),
 ]
 # Views that used to be a switch inside another tab, and the tab they belong to.
 SPLIT_OUT = {"Look-ahead": "Schedule", "Billing": "Changes"}
+# Pages added after the tidy-up. The old single row of tabs does not have them.
+TIDY_ONLY = ("Meetings", "Sub Pay", "Budget", "Client Update")
 # Where the AI panel has something to work on. Elsewhere it starts closed.
 AI_SCREENS = {"Plan Room", "Revisions", "Progress", "Blocking", "Estimator"}
 

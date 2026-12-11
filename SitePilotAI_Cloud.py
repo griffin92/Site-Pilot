@@ -47,7 +47,8 @@ _MODULES = ["sp_config", "sp_compat", "sp_firebase", "sp_ai", "sp_projects", "sp
             "sp_rfi_panel", "sp_notes", "sp_blocking", "sp_brief", "sp_revision",
             "sp_progress", "sp_inspect", "sp_markup", "sp_submittals", "sp_closeout", "sp_directory",
             "sp_license", "sp_tutorial", "sp_schedule", "sp_schedule_import", "sp_schedule_panel",
-            "sp_find", "sp_carry", "sp_lookahead", "sp_changes", "sp_plan", "sp_sheetread", "sp_jobtype", "sp_selections", "sp_billing", "sp_users", "sp_ui"]
+            "sp_find", "sp_carry", "sp_lookahead", "sp_changes", "sp_plan", "sp_sheetread", "sp_jobtype", "sp_selections", "sp_billing", "sp_users", "sp_ui",
+            "sp_meetings", "sp_subpay", "sp_budget", "sp_update"]
 _IMPORT_LOCK = sys.__dict__.setdefault("_sitepilot_import_lock", threading.RLock())
 
 
@@ -113,6 +114,7 @@ plans, sheetread = _m["sp_plan"], _m["sp_sheetread"]
 jobtype, selections = _m["sp_jobtype"], _m["sp_selections"]
 users = _m["sp_users"]
 ui, lookahead, billing = _m["sp_ui"], _m["sp_lookahead"], _m["sp_billing"]
+meetings, subpay, budget, update = _m["sp_meetings"], _m["sp_subpay"], _m["sp_budget"], _m["sp_update"]
 
 st.markdown(THEME_CSS, unsafe_allow_html=True)
 
@@ -1182,7 +1184,8 @@ def _second_screen_links():
     st.caption("Open a page in a browser tab of its own and drag it to your other monitor. "
                "No password is asked for the next eight hours.")
     if not POP:
-        _tabs = [t for t in plans.tabs() if t != "Selections" or jobtype.residential(proj)]
+        _tabs = [t for t in plans.tabs() if (t != "Selections" or jobtype.residential(proj))
+                 and not (ui.CLASSIC and t in ui.TIDY_ONLY)]
         for _t in (_tabs if ui.CLASSIC else ui.sections(_tabs)):
             st.link_button(_t, _pop_url(proj["id"], _t), **compat.stretch())
     st.caption("Each window keeps its own copy of the job. After saving in one, press this "
@@ -1282,6 +1285,8 @@ if jobtype.residential(proj):
     TABS.insert(TABS.index("Schedule") + 1 if "Schedule" in TABS else len(TABS), "Selections")
 else:
     TABS = [t for t in TABS if t != "Selections"]
+if ui.CLASSIC:
+    TABS = [t for t in TABS if t not in ui.TIDY_ONLY]
 
 # The tidy layout: the tabs in groups, each with a short second row.
 GROUPS = ui.groups(TABS)
@@ -1430,6 +1435,10 @@ SECTIONS = {
     "Schedule": ("The schedule", lambda: schedule_panel.render(proj)),
     "Look-ahead": ("The look-ahead", lambda: schedule_panel.render(proj, view="Look-ahead")),
     "Billing": ("Billing", lambda: changes.render(proj, view="Billing")),
+    "Meetings": ("Meetings", lambda: meetings.render(proj)),
+    "Sub Pay": ("Sub pay", lambda: subpay.render(proj)),
+    "Budget": ("The budget", lambda: budget.render(proj)),
+    "Client Update": ("The client update", lambda: update.render(proj)),
     "Progress": ("Progress", lambda: progress.render(proj, drawing_index, file_bytes)),
     "Inspections": ("Inspections", lambda: inspect_.render(proj)),
     "Submittals": ("Submittals", lambda: submittals.render(proj)),
