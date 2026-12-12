@@ -49,7 +49,7 @@ with sync_playwright() as p:
             inner.nth(si).click(); settle(pg, 1.2)
             if broken(pg): ok(False, f"{gname} > {subs[si]} draws without a fault")
     ok(seen["Drawings"] == ["Plan Room", "Revisions", "Progress", "Blocking"] and seen["Schedule"] == ["Schedule", "Look-ahead", "Inspections"]
-       and seen["Field"] == ["Daily Report", "Notes", "Photos", "Punch List"]
+       and seen["Field"] == ["Daily Report", "Conditions", "Notes", "Photos", "Punch List"]
        and seen["Office"] == ["RFIs", "Submittals", "Changes", "Billing", "Sub Pay", "Budget", "Closeout", "Estimator"] and seen["Today"] == []
        and seen["Team"] == ["Directory", "Meetings", "Client Update"],
        f"each group holds its pages ({seen})")

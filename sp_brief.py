@@ -160,6 +160,35 @@ def gather(proj, today=None):
                     "clear": f"{c_out} of {c_all} still outstanding, none past due or due this week."
                              if c_out else f"All {c_all} items are in hand."})
 
+    # ---- the playbook: phases coming up with checks still open (house jobs) -------
+    try:
+        import sp_jobtype
+        import sp_playbook
+        if sp_jobtype.residential(proj) and plans.has_tab("Playbook"):
+            p_act, p_watch, p_started = sp_playbook.brief(proj, today)
+        else:
+            p_act, p_watch, p_started = [], [], False
+    except Exception:
+        p_act, p_watch, p_started = [], [], False
+    if p_act or p_watch or p_started:
+        out.append({"title": "Playbook", "tab": "Playbook",
+                    "tone": "act" if p_act else "watch" if p_watch else "info",
+                    "count": len(p_act) + len(p_watch), "lines": p_act + p_watch,
+                    "clear": "The phases under way and coming up have every check ticked."})
+
+    # ---- hidden conditions found (only once one is logged) -------------------------
+    try:
+        import sp_conditions
+        d_act, d_watch, d_open, d_all = sp_conditions.brief(pid, today)
+    except Exception:
+        d_act, d_watch, d_open, d_all = [], [], 0, 0
+    if d_all:
+        out.append({"title": "Discoveries", "tab": "Conditions",
+                    "tone": "act" if d_act else "watch" if d_watch else "info",
+                    "count": len(d_act) + len(d_watch), "lines": d_act + d_watch,
+                    "clear": f"{d_open} open, and the owner has been told about each." if d_open
+                    else "Every discovery is closed."})
+
     # ---- action items from meetings (only once there are some) -------------------
     try:
         import sp_meetings

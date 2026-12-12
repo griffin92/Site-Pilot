@@ -18,6 +18,12 @@ No settings to touch, no manual step.
 - **Secrets** live in the Streamlit dashboard, never in this repo:
   `GEMINI_API_KEY`, `FIREBASE_SERVICE_ACCOUNT`, `FIREBASE_STORAGE_BUCKET`, and
   `APP_PASSWORD` (without it the app is open to anyone with the URL, and says so)
+- **House jobs:** `sp_playbook.py` (what to check at each of sixteen phases,
+  tied to the lines of the house schedule; general good practice, not the
+  code), `sp_conditions.py` (the existing house recorded before work, and a
+  log of hidden conditions with who was told and when), and order-by dates on
+  the Selections page (the schedule line's start, less the lead time, less a
+  week in hand). No AI in any of them.
 - **Meetings, Sub Pay, Budget, Client Update:** `sp_meetings.py` (minutes and
   action items that carry forward), `sp_subpay.py` (sub invoices, retainage,
   lien waivers), `sp_budget.py` (budget against committed and spent, in cost

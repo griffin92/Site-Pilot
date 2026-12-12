@@ -36,7 +36,7 @@ import streamlit as st
 ALL_TABS = ["Today", "Plan Room", "Schedule", "Progress", "Inspections", "Submittals", "Revisions",
             "Daily Report", "Notes", "Punch List", "Blocking", "Photos", "RFIs", "Changes",
             "Closeout", "Directory", "Estimator", "Selections",
-            "Meetings", "Sub Pay", "Budget", "Client Update"]
+            "Meetings", "Sub Pay", "Budget", "Client Update", "Playbook", "Conditions"]
 
 # Tabs a superintendent's plan leaves out. Everything else is in every plan.
 PRO_TABS = ("Submittals", "Blocking", "Changes", "Closeout", "Estimator", "Sub Pay", "Budget")
