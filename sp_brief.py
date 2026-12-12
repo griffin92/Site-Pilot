@@ -189,6 +189,18 @@ def gather(proj, today=None):
                     "clear": f"{d_open} open, and the owner has been told about each." if d_open
                     else "Every discovery is closed."})
 
+    # ---- the owner: decisions not confirmed, walks not signed ----------------------
+    try:
+        import sp_owner
+        o_act, o_watch, o_n = sp_owner.brief(pid, today)
+    except Exception:
+        o_act, o_watch, o_n = [], [], 0
+    if o_n:
+        out.append({"title": "Owner", "tab": "Owner Log",
+                    "tone": "act" if o_act else "watch" if o_watch else "info",
+                    "count": len(o_act) + len(o_watch), "lines": o_act + o_watch,
+                    "clear": "Every decision is confirmed in writing and every walk is signed."})
+
     # ---- action items from meetings (only once there are some) -------------------
     try:
         import sp_meetings

@@ -51,7 +51,7 @@ with sync_playwright() as p:
     ok(seen["Drawings"] == ["Plan Room", "Revisions", "Progress", "Blocking"] and seen["Schedule"] == ["Schedule", "Look-ahead", "Inspections"]
        and seen["Field"] == ["Daily Report", "Conditions", "Notes", "Photos", "Punch List"]
        and seen["Office"] == ["RFIs", "Submittals", "Changes", "Billing", "Sub Pay", "Budget", "Closeout", "Estimator"] and seen["Today"] == []
-       and seen["Team"] == ["Directory", "Meetings", "Client Update"],
+       and seen["Team"] == ["Directory", "Meetings", "Owner Log", "Client Update"],
        f"each group holds its pages ({seen})")
     ok(broken(pg) == 0, "every page draws without a fault")
 

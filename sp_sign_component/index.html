@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  /* A place to sign with a finger or a mouse. Nothing leaves the page until
+     "Use this signature" is pressed; then the drawing goes to the app as a
+     small PNG. No library: a canvas and pointer events. */
+  html, body { margin: 0; padding: 0; background: transparent; font: 14px/1.3 system-ui, -apple-system, "Segoe UI", sans-serif; color: #e6e9ee; }
+  body.light { color: #10151c; }
+  #pad { display: block; width: 100%; height: 150px; background: #fff; border: 1px solid #8a94a3; border-radius: 6px; touch-action: none; cursor: crosshair; }
+  .row { display: flex; gap: 8px; align-items: center; margin-top: 8px; }
+  button { font: inherit; padding: 8px 14px; border-radius: 6px; border: 1px solid #8a94a3; background: transparent; color: inherit; cursor: pointer; min-height: 40px; }
+  button.go { background: #e8590c; border-color: #e8590c; color: #fff; font-weight: 600; }
+  button:disabled { opacity: .45; cursor: default; }
+  button:focus-visible { outline: 2px solid #3b82f6; outline-offset: 1px; }
+  #hint { opacity: .7; font-size: 12.5px; margin-left: auto; }
+</style>
+</head>
+<body>
+<canvas id="pad" aria-label="Sign here"></canvas>
+<div class="row">
+  <button id="use" class="go" disabled>Use this signature</button>
+  <button id="clear">Clear</button>
+  <span id="hint">Sign in the box</span>
+</div>
+<script>
+(function () {
+  function post(type, data) {
+    var msg = { isStreamlitMessage: true, type: type };
+    for (var k in (data || {})) msg[k] = data[k];
+    window.parent.postMessage(msg, "*");
+  }
+  var pad = document.getElementById("pad"), use = document.getElementById("use"),
+      clear = document.getElementById("clear"), hint = document.getElementById("hint");
+  var ctx = pad.getContext("2d"), drawing = false, inked = 0, version = null, last = null;
+
+  function size() {
+    var w = pad.clientWidth, h = pad.clientHeight, r = window.devicePixelRatio || 1;
+    pad.width = Math.round(w * r); pad.height = Math.round(h * r);
+    ctx.setTransform(r, 0, 0, r, 0, 0);
+    ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, w, h);
+    ctx.strokeStyle = "#10151c"; ctx.lineWidth = 2.2; ctx.lineCap = "round"; ctx.lineJoin = "round";
+    inked = 0; use.disabled = true;
+  }
+  function at(e) { var b = pad.getBoundingClientRect(); return { x: e.clientX - b.left, y: e.clientY - b.top }; }
+  pad.addEventListener("pointerdown", function (e) { drawing = true; last = at(e); pad.setPointerCapture(e.pointerId); e.preventDefault(); });
+  pad.addEventListener("pointermove", function (e) {
+    if (!drawing) return;
+    var p = at(e);
+    ctx.beginPath(); ctx.moveTo(last.x, last.y); ctx.lineTo(p.x, p.y); ctx.stroke();
+    inked += Math.abs(p.x - last.x) + Math.abs(p.y - last.y);
+    last = p;
+    if (inked > 60) { use.disabled = false; hint.textContent = ""; }   // more than a dot
+    e.preventDefault();
+  });
+  function up() { drawing = false; }
+  pad.addEventListener("pointerup", up); pad.addEventListener("pointercancel", up);
+  clear.addEventListener("click", function () { size(); hint.textContent = "Sign in the box"; });
+  use.addEventListener("click", function () {
+    // Sent small: 480 px wide is plenty for a signature line on a printed page.
+    var out = document.createElement("canvas"), w = 480, h = Math.round(480 * pad.height / pad.width);
+    out.width = w; out.height = h;
+    var o = out.getContext("2d"); o.fillStyle = "#fff"; o.fillRect(0, 0, w, h); o.drawImage(pad, 0, 0, w, h);
+    post("streamlit:setComponentValue", { value: { png: out.toDataURL("image/png"), version: version, at: Date.now() }, dataType: "json" });
+    hint.textContent = "Signed";
+  });
+  window.addEventListener("message", function (e) {
+    if (!e.data || e.data.type !== "streamlit:render") return;
+    var a = e.data.args || {};
+    document.body.className = a.light ? "light" : "";
+    if (a.version !== version) { version = a.version; size(); }
+    post("streamlit:setFrameHeight", { height: 210 });
+  });
+  window.addEventListener("resize", function () { if (!inked) size(); });
+  post("streamlit:componentReady", { apiVersion: 1 });
+})();
+</script>
+</body>
+</html>

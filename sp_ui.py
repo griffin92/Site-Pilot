@@ -20,12 +20,12 @@ GROUPS = [
     ("Field", ["Daily Report", "Playbook", "Conditions", "Notes", "Photos", "Punch List", "Binder"]),
     ("Office", ["RFIs", "Submittals", "Changes", "Billing", "Sub Pay", "Budget", "Selections", "Closeout",
                 "Estimator"]),
-    ("Team", ["Directory", "Meetings", "Client Update"]),
+    ("Team", ["Directory", "Meetings", "Owner Log", "Client Update"]),
 ]
 # Views that used to be a switch inside another tab, and the tab they belong to.
 SPLIT_OUT = {"Look-ahead": "Schedule", "Billing": "Changes"}
 # Pages added after the tidy-up. The old single row of tabs does not have them.
-TIDY_ONLY = ("Meetings", "Sub Pay", "Budget", "Client Update", "Playbook", "Conditions", "Binder")
+TIDY_ONLY = ("Meetings", "Sub Pay", "Budget", "Client Update", "Playbook", "Conditions", "Binder", "Owner Log")
 # Pages that are only for house jobs.
 HOUSE_ONLY = ("Selections", "Playbook", "Binder")
 # Where the AI panel has something to work on. Elsewhere it starts closed.
