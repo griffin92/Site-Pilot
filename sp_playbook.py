@@ -45,7 +45,7 @@ PHASES = [
     ("precon", "Before breaking ground", ("permit in hand", "site protection"), {
         "before": [
             "Permit is issued and posted where it can be seen from the street; the approved (stamped) drawings are on site",
-            "Utility locate is called in and the marks are on the ground (in Maryland: Miss Utility, 811) before any digging",
+            "Utility locate is called in (811) with the notice your state requires, and the marks are down before any digging",
             "Property lines, setbacks and the addition's corners are staked; a survey stake-out if it is close to a setback",
             "Walked the house with the owner: where crews park, enter, store material, wash out; working hours; pets and gates",
             "Existing house is photographed room by room and outside (use Conditions) before anyone starts work",

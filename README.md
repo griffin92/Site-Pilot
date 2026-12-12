@@ -24,6 +24,11 @@ No settings to touch, no manual step.
   log of hidden conditions with who was told and when), and order-by dates on
   the Selections page (the schedule line's start, less the lead time, less a
   week in hand). No AI in any of them.
+- **Job binder:** `sp_binder.py` prints a three-ring binder for one house job:
+  who to call, safety, the county's own sheets, layout marks with true-size
+  stencils, the Playbook, an inspection record and a document register. A
+  county's rules live in `JURISDICTIONS` with the date they were looked up
+  and their sources; add a county there, never from memory.
 - **Meetings, Sub Pay, Budget, Client Update:** `sp_meetings.py` (minutes and
   action items that carry forward), `sp_subpay.py` (sub invoices, retainage,
   lien waivers), `sp_budget.py` (budget against committed and spent, in cost
