@@ -220,6 +220,21 @@ def download_bytes(path):
         return None
 
 
+def signed_url(path, minutes=120):
+    """A short-lived link straight to a stored file, so a video plays from
+    storage instead of passing through this program. None when one can't be
+    made; the caller falls back to the bytes."""
+    try:
+        _init()
+        if not has_storage():
+            return None
+        from datetime import timedelta
+        return _FB["bucket"].blob(path).generate_signed_url(expiration=timedelta(minutes=minutes),
+                                                            version="v4", method="GET")
+    except Exception:
+        return None
+
+
 def delete_blob(path):
     _init()
     if not has_storage():

@@ -1,4 +1,9 @@
-"""Jobsite photo library with AI analysis.
+"""Jobsite photographs and video, filed by room, with AI analysis of the
+photographs.
+
+A batch from the camera roll (a phone, or glasses that import to it) goes in
+at once: each photograph is dated by when it was taken, and the whole batch is
+filed under one room. A star marks the files worth finding again.
 
 Photos live in Firebase Storage when it's available; otherwise they stay in
 session state for the current session. Either way the analysis path is
@@ -37,6 +42,22 @@ MAX_EDGE = 1600      # downscale on ingest: phone photos are 4000px+ and the
 THUMB_EDGE = 520
 PAGE = 12
 ACCEPT = ["jpg", "jpeg", "png", "webp"] + (["heic", "heif"] if HEIC else [])
+VIDEO = {"mp4": "video/mp4", "mov": "video/quicktime", "m4v": "video/mp4", "webm": "video/webm"}
+VIDEO_MAX = 300 * 1024 * 1024        # matches server.maxUploadSize in .streamlit/config.toml
+VIDEO_SESSION_MAX = 40 * 1024 * 1024  # with no cloud storage a video is held in memory
+NO_ROOM = "(no room)"
+
+
+def is_video(meta):
+    return meta.get("kind") == "video"
+
+
+def _ext(name):
+    return str(name or "").rsplit(".", 1)[-1].lower() if "." in str(name or "") else ""
+
+
+def _mb(n):
+    return f"{n / 1048576:.0f} MB" if n >= 1048576 else f"{max(1, round(n / 1024))} KB"
 
 
 def _session_photos(pid):
@@ -70,22 +91,42 @@ def _prepare(file):
     return buf.getvalue(), taken
 
 
-def add_photos(pid, files, caption="", area=""):
-    """Returns (added, problems)."""
-    added, problems = 0, []
+def add_media(pid, files, caption="", area="", fav=False):
+    """Photographs and videos in one batch -> (added, problems, new_ids)."""
+    added, problems, ids = 0, [], []
     cache = st.session_state.get("_photo_list", {}).get(pid)
     for f in files:
-        try:
-            data, taken = _prepare(f)
-        except Exception as e:
-            problems.append(f"{f.name}: couldn't be read as an image ({str(e)[:80]})")
-            continue
+        ext = _ext(f.name)
         phid = uuid.uuid4().hex[:12]
         now = datetime.now().isoformat()
         meta = {"id": phid, "project_id": pid, "name": f.name, "caption": caption.strip(),
-                "area": area.strip(), "taken": taken or now, "uploaded": now,
-                "dated": bool(taken)}
-        path = firebase.upload_bytes(f"projects/{pid}/photos/{phid}.jpg", data, "image/jpeg")
+                "area": area.strip(), "uploaded": now}
+        if fav:
+            meta["fav"] = True
+        if ext in VIDEO:
+            size = getattr(f, "size", None) or len(f.getvalue())
+            if size > VIDEO_MAX:
+                problems.append(f"{f.name}: {_mb(size)} is over the {_mb(VIDEO_MAX)} limit for one video")
+                continue
+            if not firebase.has_storage() and size > VIDEO_SESSION_MAX:
+                problems.append(f"{f.name}: without cloud storage a video over {_mb(VIDEO_SESSION_MAX)} "
+                                f"can't be held")
+                continue
+            data, mime = f.getvalue(), VIDEO[ext]
+            # a video carries its time in UTC and the job's time zone isn't known
+            # here, so it is filed by the day it was uploaded and says so
+            meta.update(kind="video", mime=mime, size=size, taken=now, dated=False)
+            where = f"projects/{pid}/videos/{phid}.{ext}"
+        else:
+            try:
+                data, taken = _prepare(f)
+            except Exception as e:
+                problems.append(f"{f.name}: couldn't be read as an image ({str(e)[:80]})")
+                continue
+            mime = "image/jpeg"
+            meta.update(taken=taken or now, dated=bool(taken))
+            where = f"projects/{pid}/photos/{phid}.jpg"
+        path = firebase.upload_bytes(where, data, mime)
         if path and firebase.doc_set(COL_PHOTOS, phid, {**meta, "path": path}):
             meta["path"] = path
         else:
@@ -97,10 +138,17 @@ def add_photos(pid, files, caption="", area=""):
         if cache is not None:
             cache.append(meta)
         added += 1
-    return added, problems
+        ids.append(phid)
+    return added, problems, ids
 
 
-def list_photos(pid):
+def add_photos(pid, files, caption="", area=""):
+    """Returns (added, problems)."""
+    return add_media(pid, files, caption, area)[:2]
+
+
+def list_media(pid):
+    """Every photograph and video on the job, newest first."""
     store = st.session_state.setdefault("_photo_list", {})
     if pid not in store:
         remote = firebase.doc_list(COL_PHOTOS, where=("project_id", "==", pid), limit=1000) \
@@ -108,6 +156,50 @@ def list_photos(pid):
         ids = {p.get("id") for p in remote}
         store[pid] = remote + [p for p in _session_photos(pid) if p.get("id") not in ids]
     return sorted(store[pid], key=lambda p: p.get("taken", ""), reverse=True)
+
+
+def list_photos(pid):
+    """Photographs only: what the daily report, the records and the AI use."""
+    return [p for p in list_media(pid) if not is_video(p)]
+
+
+def _write(meta, fields):
+    """Change a few fields of one file -> '' or why it wasn't saved."""
+    meta.update(fields)
+    if not meta.get("path"):
+        return ""
+    if firebase.doc_set(COL_PHOTOS, meta["id"], fields):
+        return ""
+    return "That change wasn't saved to the cloud: " + (firebase.last_error() or "the save was refused") + "."
+
+
+def set_fav(meta, on):
+    return _write(meta, {"fav": bool(on)})
+
+
+def refile(meta, area, caption):
+    return _write(meta, {"area": area.strip(), "caption": caption.strip()})
+
+
+def remove(pid, meta):
+    """Take a file off the job for good -> '' or why not."""
+    if meta.get("path"):
+        if not firebase.doc_delete(COL_PHOTOS, meta["id"]):
+            return "It wasn't removed: " + (firebase.last_error() or "the change was refused") + "."
+        firebase.delete_blob(meta["path"])
+    for held in (st.session_state.get("_photo_list", {}).get(pid, []), _session_photos(pid)):
+        held[:] = [p for p in held if p.get("id") != meta.get("id")]
+    return ""
+
+
+def places(proj, media):
+    """The rooms to file under: the job's room list, then any other place
+    already used on this job."""
+    import sp_photowalk as photowalk       # it imports this module
+    listed = photowalk.rooms(proj)
+    seen = {r.lower() for r in listed}
+    extra = sorted({p.get("area") for p in media if p.get("area") and p["area"].lower() not in seen})
+    return listed + extra
 
 
 @st.cache_data(show_spinner=False, max_entries=300)
@@ -136,76 +228,164 @@ def _label(meta):
     return f"{name} — {when}" + (f" — {meta['caption']}" if meta.get("caption") else "")
 
 
-def render(pid):
-    ui.title("Photo Library", modern="Photos")
+def _play(meta):
+    """Stream from storage when a link can be made; otherwise hand over the bytes."""
+    src = firebase.signed_url(meta["path"]) if meta.get("path") else None
+    if not src:
+        src = photo_bytes(meta)
+    if src:
+        st.video(src, format=meta.get("mime") or "video/mp4")
+    else:
+        st.caption("video unavailable")
+
+
+def render(proj):
+    pid = proj["id"]
+    ui.title("Photo Library", "Photographs and video, filed by room. Pick a whole batch from the camera roll "
+                              "at once; a star marks the ones worth finding again.", modern="Photos")
 
     if not firebase.has_storage():
         st.caption("Photos are held for this session only. Connect Firebase Storage "
                    "to keep them with the project.")
 
-    with st.expander("Add photos", expanded=False):
+    media = list_media(pid)
+    rooms = places(proj, media)
+    last = st.session_state.get("photo_last_room")
+    with st.expander("Add photos and videos", expanded=False):
         with st.form("photo_form", clear_on_submit=True, border=False):
-            files = st.file_uploader("Jobsite photos", type=ACCEPT,
+            files = st.file_uploader("Photographs and videos", type=ACCEPT + list(VIDEO),
                                      accept_multiple_files=True, key="photo_up")
             c1, c2 = st.columns(2)
             with c1:
-                area = st.text_input("Area / location", placeholder="e.g. Kitchen, Level 2 East")
+                room = st.selectbox("File under", [NO_ROOM] + rooms,
+                                    index=(rooms.index(last) + 1) if last in rooms else 0)
+                other = st.text_input("Or a place not on the list", placeholder="e.g. Front porch")
             with c2:
-                caption = st.text_input("Caption", placeholder="e.g. MEP rough-in above ceiling")
+                caption = st.text_input("Caption", placeholder="e.g. Rough plumbing before insulation")
+                star = st.checkbox("Star these as important")
             go = st.form_submit_button("Upload", type="primary")
-        if not HEIC:
-            st.caption("iPhone HEIC files aren't supported here — the iPhone converts to "
-                       "JPEG automatically when you pick photos from the browser.")
+        st.caption(f"Choose as many as you like; the whole batch is filed under the one room. "
+                   f"One video can be up to {_mb(VIDEO_MAX)}."
+                   + ("" if HEIC else " iPhone HEIC files aren't supported here — the iPhone converts to "
+                                      "JPEG automatically when you pick photos from the browser."))
         if go and files:
-            with st.spinner(f"Adding {len(files)} photo{'s' if len(files) != 1 else ''}..."):
-                n, problems = add_photos(pid, files, caption, area)
-            st.session_state.photo_msg = (n, problems)
+            area = " ".join(other.split())[:60] or ("" if room == NO_ROOM else room)
+            with st.spinner(f"Adding {len(files)} file{'s' if len(files) != 1 else ''}..."):
+                n, problems, _ = add_media(pid, files, caption, area, fav=star)
+            st.session_state.photo_last_room = area
+            st.session_state.photo_msg = (n, problems, area)
             st.rerun()
 
     msg = st.session_state.pop("photo_msg", None)
     if msg:
         if msg[0]:
-            st.success(f"Added {msg[0]} photo{'s' if msg[0] != 1 else ''}.")
+            st.success(f"Added {msg[0]} file{'s' if msg[0] != 1 else ''}"
+                       + (f" to {msg[2]}." if len(msg) > 2 and msg[2] else "."))
         for p in msg[1]:
             st.warning(p)
+    note = st.session_state.pop("photo_note", None)
+    if note:
+        st.warning(note)
 
-    photos = list_photos(pid)
-    if not photos:
+    if not media:
         st.info("No photos yet. Add jobsite photos to enable photo analysis and to check "
                 "the two-week look-ahead against the field." if plans.has_ai() else
-                "No photos yet. Add jobsite photos here, filed by area and date.")
+                "No photos or videos yet. Add them here, filed by room and date.")
         return
 
-    areas = sorted({p.get("area") for p in photos if p.get("area")})
-    c_f, c_n = st.columns([2, 3], vertical_alignment="bottom")
+    count = {}
+    for p in media:
+        count[p.get("area") or NO_ROOM] = count.get(p.get("area") or NO_ROOM, 0) + 1
+    used = [r for r in rooms if r in count] + ([NO_ROOM] if NO_ROOM in count else [])
+    stars = sum(1 for p in media if p.get("fav"))
+    vids = sum(1 for p in media if is_video(p))
+    # The counts are part of each label, and a widget whose labels change can
+    # start over, so the choice is also held here and handed back as the default.
+    opts, kinds = ["All rooms"] + used, ["Everything", "Starred", "Videos"]
+    held_room = st.session_state.get("photo_room")
+    held_show = st.session_state.get("photo_kind")
+    c_f, c_s = st.columns([2, 3], vertical_alignment="bottom")
     with c_f:
-        pick = st.selectbox("Area", ["All areas"] + areas, key="photo_area",
-                            label_visibility="collapsed") if areas else "All areas"
-    shown = [p for p in photos if pick == "All areas" or p.get("area") == pick]
+        pick = st.selectbox("Room", opts, key="photo_area", index=opts.index(held_room) if held_room in opts else 0,
+                            format_func=lambda r: r if r == "All rooms" else f"{r} ({count[r]})")
+    with c_s:
+        show = st.radio("Show", kinds, horizontal=True, key="photo_show",
+                        index=kinds.index(held_show) if held_show in kinds else 0,
+                        format_func=lambda v: {"Starred": f"★ Starred ({stars})",
+                                               "Videos": f"Videos ({vids})"}.get(v, v),
+                        label_visibility="collapsed")
+    st.session_state.photo_room, st.session_state.photo_kind = pick, show
+    in_room = [p for p in media if pick == "All rooms" or (p.get("area") or NO_ROOM) == pick]
+    shown = [p for p in in_room if show == "Everything" or (show == "Starred" and p.get("fav"))
+             or (show == "Videos" and is_video(p))]
     limit = st.session_state.get("photo_shown", PAGE)
-    with c_n:
-        st.caption(f"{len(shown)} photo{'s' if len(shown) != 1 else ''}"
-                   f"{'' if pick == 'All areas' else ' in ' + pick} · newest first")
+    st.caption(f"{len(shown)} file{'s' if len(shown) != 1 else ''}"
+               f"{'' if pick == 'All rooms' else ' in ' + pick} · newest first")
+    if not shown:
+        st.info("Nothing starred here yet. The star under a file marks it." if show == "Starred"
+                else "No videos here yet." if show == "Videos" else "Nothing filed here yet.")
 
     visible = shown[:limit]
+    playing = st.session_state.get("photo_playing")
     for row_start in range(0, len(visible), 4):
         cols = st.columns(4)
         for col, meta in zip(cols, visible[row_start:row_start + 4]):
             with col:
-                data = photo_bytes(meta)
-                if data:
-                    st.image(_thumb(meta["id"], data), **compat.stretch())
+                if is_video(meta):
+                    if playing == meta["id"]:
+                        _play(meta)
+                    else:
+                        with st.container(border=True):
+                            st.markdown(f"**▶ Video**  \n{_mb(meta.get('size') or 0)}")
+                            if st.button("Play", key=f"ph_play_{meta['id']}", **compat.stretch()):
+                                st.session_state.photo_playing = meta["id"]
+                                st.rerun()
                 else:
-                    st.caption("image unavailable")
+                    data = photo_bytes(meta)
+                    if data:
+                        st.image(_thumb(meta["id"], data), **compat.stretch())
+                    else:
+                        st.caption("image unavailable")
                 when = str(meta.get("taken", ""))[:10]
                 st.caption(f"**{(meta.get('area') or meta.get('name', ''))[:26]}** · {when}"
                            + ("" if meta.get("dated", True) else " (upload date)")
                            + (f"  \n{meta['caption'][:60]}" if meta.get("caption") else ""))
+                on = bool(meta.get("fav"))
+                if st.button("★ Starred" if on else "☆ Star", key=f"ph_star_{meta['id']}",
+                             help="Starred files are the ones to find again: one tap on "
+                                  "Starred above shows only these."):
+                    why = set_fav(meta, not on)
+                    if why:
+                        st.session_state.photo_note = why
+                    st.rerun()
     if len(shown) > limit:
         if st.button(f"Show {min(PAGE, len(shown) - limit)} more", key="photo_more"):
             st.session_state.photo_shown = limit + PAGE
             st.rerun()
 
+    if shown:
+        with st.expander("Move a file to another room, or remove it"):
+            by_id = {p["id"]: p for p in shown}
+            fid = st.selectbox("File", list(by_id), key="photo_fix",
+                               format_func=lambda i: ("Video: " if is_video(by_id[i]) else "")
+                               + _label(by_id[i]) + f" ({by_id[i].get('name', '')[:30]})")
+            meta = by_id[fid]
+            with st.form(f"photo_fix_{fid}", border=False):
+                c1, c2 = st.columns(2)
+                now_in = meta.get("area") or NO_ROOM
+                opts = [NO_ROOM] + rooms + ([now_in] if now_in not in [NO_ROOM] + rooms else [])
+                to = c1.selectbox("Move to", opts, index=opts.index(now_in))
+                cap = c2.text_input("Its caption", value=meta.get("caption", ""))
+                gone = st.checkbox("Remove this file from the job for good")
+                if st.form_submit_button("Save"):
+                    why = remove(pid, meta) if gone else refile(meta, "" if to == NO_ROOM else to, cap)
+                    if why:
+                        st.session_state.photo_note = why
+                    st.rerun()
+
+    shown = [p for p in shown if not is_video(p)]       # the review below reads photographs
+    if not shown:
+        return
     if not plans.has_ai():
         return
     st.divider()

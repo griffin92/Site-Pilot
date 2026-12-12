@@ -13,3 +13,7 @@ primaryColor = "#E8590C"
 
 [browser]
 gatherUsageStats = false
+
+# One jobsite video can be large; the default is 200 MB.
+[server]
+maxUploadSize = 300

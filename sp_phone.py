@@ -78,20 +78,27 @@ def _note(status):
 
 def _photo(proj):
     pid = proj["id"]
+    rooms = photos.places(proj, photos.list_media(pid))
+    last = st.session_state.get("photo_last_room")
     with st.form("ph_photo", clear_on_submit=True):
-        files = st.file_uploader("Photograph", type=IMG, accept_multiple_files=True)
-        cap = st.text_input("What it is", placeholder="Rough plumbing, primary bath, before insulation")
-        area = st.text_input("Where", placeholder="Primary bath")
+        files = st.file_uploader("Photographs and video", type=IMG + list(photos.VIDEO), accept_multiple_files=True,
+                                 help="Choose as many as you like from the camera roll. They are all filed "
+                                      "under the one room.")
+        room = st.selectbox("Room", [photos.NO_ROOM] + rooms, index=(rooms.index(last) + 1) if last in rooms else 0)
+        cap = st.text_input("What it is", placeholder="Rough plumbing before insulation")
+        star = st.checkbox("Star these as important")
         to_report = st.checkbox("Mention it in today's daily report")
         if st.form_submit_button("Save", type="primary", **compat.stretch()):
             if not files:
                 st.warning("Take or choose a photograph first.")
                 return
-            added, problems = photos.add_photos(pid, files, caption=cap, area=area)
+            area = "" if room == photos.NO_ROOM else room
+            added, problems, _ = photos.add_media(pid, files, caption=cap, area=area, fav=star)
+            st.session_state["photo_last_room"] = area
             if to_report and cap.strip():
                 daily.append_work(pid, date.today().isoformat(), [cap.strip()], site._me())
-            _done(f"{added} photograph{'s' if added != 1 else ''} saved." + (" " + problems[0] if problems else ""),
-                  "warning" if problems else "success")
+            _done(f"{added} file{'s' if added != 1 else ''} saved" + (f" to {area}." if area else ".")
+                  + (" " + problems[0] if problems else ""), "warning" if problems else "success")
             st.rerun()
 
 

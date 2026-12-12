@@ -1642,7 +1642,7 @@ SECTIONS = {
     "Punch List": ("The punch list", lambda: punch.render(proj, drawing_index)),
     "Blocking": ("Blocking", lambda: blocking.render(
         proj, file_bytes, drawing_index, ai_panel.current_scope(drawing_index))),
-    "Photos": ("Photos", lambda: photos.render(proj["id"])),
+    "Photos": ("Photos", lambda: photos.render(proj)),
     "RFIs": ("The RFI log", lambda: rfi_panel.render(proj, drawing_index)),
     "Estimator": ("The estimator", lambda: estimator.render(
         proj, file_bytes, drawing_index, ai_panel.current_scope(drawing_index))),
