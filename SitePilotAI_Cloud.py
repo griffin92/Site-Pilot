@@ -49,7 +49,8 @@ _MODULES = ["sp_config", "sp_compat", "sp_firebase", "sp_ai", "sp_projects", "sp
             "sp_license", "sp_tutorial", "sp_schedule", "sp_schedule_import", "sp_schedule_panel",
             "sp_find", "sp_carry", "sp_lookahead", "sp_changes", "sp_plan", "sp_sheetread", "sp_jobtype", "sp_selections", "sp_billing", "sp_users", "sp_ui",
             "sp_meetings", "sp_subpay", "sp_budget", "sp_update", "sp_favorites",
-            "sp_playbook", "sp_conditions", "sp_binder", "sp_owner"]
+            "sp_playbook", "sp_conditions", "sp_binder", "sp_owner", "sp_site",
+            "sp_tomorrow"]
 _IMPORT_LOCK = sys.__dict__.setdefault("_sitepilot_import_lock", threading.RLock())
 
 
@@ -118,6 +119,7 @@ ui, lookahead, billing = _m["sp_ui"], _m["sp_lookahead"], _m["sp_billing"]
 meetings, subpay, budget, update = _m["sp_meetings"], _m["sp_subpay"], _m["sp_budget"], _m["sp_update"]
 favorites, playbook, conditions = _m["sp_favorites"], _m["sp_playbook"], _m["sp_conditions"]
 binder, owner = _m["sp_binder"], _m["sp_owner"]
+site, tomorrow = _m["sp_site"], _m["sp_tomorrow"]
 
 st.markdown(THEME_CSS, unsafe_allow_html=True)
 
@@ -1603,6 +1605,10 @@ SECTIONS = {
     "Playbook": ("The playbook", lambda: playbook.render(proj)),
     "Conditions": ("Conditions", lambda: conditions.render(proj)),
     "Binder": ("The binder", lambda: binder.render(proj)),
+    "Tomorrow": ("Tomorrow's call list", lambda: tomorrow.render(proj)),
+    "Deliveries": ("Deliveries", lambda: site.render_deliveries(proj)),
+    "Rentals": ("Rentals", lambda: site.render_rentals(proj)),
+    "Lock-up": ("Lock-up", lambda: site.render_lockup(proj)),
     "Meetings": ("Meetings", lambda: meetings.render(proj)),
     "Owner Log": ("The owner log", lambda: owner.render(proj)),
     "Sub Pay": ("Sub pay", lambda: subpay.render(proj)),

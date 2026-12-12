@@ -189,6 +189,28 @@ def gather(proj, today=None):
                     "clear": f"{d_open} open, and the owner has been told about each." if d_open
                     else "Every discovery is closed."})
 
+    # ---- tomorrow: who has not confirmed, and what the weather means for the work ---
+    try:
+        import sp_tomorrow
+        t_act, t_watch, t_any = sp_tomorrow.brief(proj, today) if plans.has_tab("Tomorrow") else ([], [], False)
+    except Exception:
+        t_act, t_watch, t_any = [], [], False
+    if t_act or t_watch:
+        out.append({"title": "Tomorrow", "tab": "Tomorrow", "tone": "act" if t_act else "watch",
+                    "count": len(t_act) + len(t_watch), "lines": t_act + t_watch, "clear": ""})
+
+    # ---- deliveries and rentals (only once there are some) -------------------------
+    try:
+        import sp_site
+        s_act2, s_watch2, s_any2 = sp_site.brief(pid, today)
+    except Exception:
+        s_act2, s_watch2, s_any2 = [], [], False
+    if s_any2:
+        out.append({"title": "Deliveries and rentals", "tab": "Deliveries",
+                    "tone": "act" if s_act2 else "watch" if s_watch2 else "info",
+                    "count": len(s_act2) + len(s_watch2), "lines": s_act2 + s_watch2,
+                    "clear": "Nothing due in the next two days, nothing overdue."})
+
     # ---- the owner: decisions not confirmed, walks not signed ----------------------
     try:
         import sp_owner

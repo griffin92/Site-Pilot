@@ -32,7 +32,7 @@ with sync_playwright() as p:
     b = p.chromium.launch(); pg = b.new_page(viewport={"width": 1440, "height": 950})
     open_project(pg, name="Tidy Job"); settle(pg, 4)
     names = [t.inner_text().strip() for t in outer(pg).all()]
-    ok(names == ["Today", "Drawings", "Schedule", "Field", "Office", "Team"], f"six groups along the top ({names})")
+    ok(names == ["Today", "Drawings", "Schedule", "Field", "Site", "Office", "Team"], f"seven groups along the top ({names})")
     ok(pg.locator(".title-line").count() == 1 and pg.locator(".title-block").count() == 0 and pg.locator(".title-line").inner_text().startswith("Tidy Job"), "the header is one line with the job's name")
     ok(pg.get_by_role("button", name="2nd screen").count() == 0 and pg.get_by_role("button", name="Tutorial").count() == 0, "second screen and tutorial are off the header")
     sel = [t.inner_text().strip() for t in pg.locator(f'{MAIN} [role="tab"][aria-selected="true"]:visible').all()]
@@ -50,7 +50,7 @@ with sync_playwright() as p:
             if broken(pg): ok(False, f"{gname} > {subs[si]} draws without a fault")
     ok(seen["Drawings"] == ["Plan Room", "Revisions", "Progress", "Blocking"] and seen["Schedule"] == ["Schedule", "Look-ahead", "Inspections"]
        and seen["Field"] == ["Daily Report", "Conditions", "Notes", "Photos", "Punch List"]
-       and seen["Office"] == ["RFIs", "Submittals", "Changes", "Billing", "Sub Pay", "Budget", "Closeout", "Estimator"] and seen["Today"] == []
+       and seen["Office"] == ["RFIs", "Submittals", "Changes", "Billing", "Sub Pay", "Budget", "Closeout", "Estimator"] and seen["Today"] == [] and seen["Site"] == ["Tomorrow", "Deliveries", "Rentals", "Lock-up"]
        and seen["Team"] == ["Directory", "Meetings", "Owner Log", "Client Update"],
        f"each group holds its pages ({seen})")
     ok(broken(pg) == 0, "every page draws without a fault")
