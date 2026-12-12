@@ -292,6 +292,27 @@ def add_to_work(pid, iso, lines):
     return len(new)
 
 
+def append_work(pid, iso, lines, by=""):
+    """Add lines to a day's "work performed" and SAVE it, starting the report if
+    there isn't one. For the phone, where a draft kept only in the visit would
+    be gone by the time anyone sat down to finish it. -> (how many added, save status)"""
+    on_file = _reports(pid).get(iso)
+    if is_locked(on_file):
+        return 0, "cloud"
+    report = dict(on_file or {"project_id": pid, "date": iso, "work": "", "manpower": [],
+                              "prepared_by": by, "created": datetime.now().isoformat()})
+    have = str(report.get("work", ""))
+    new = [l for l in lines if l and l not in have]
+    if not new:
+        return 0, "cloud"
+    report["work"] = (have.rstrip() + "\n" if have.strip() else "") + "\n".join(new)
+    report["updated"] = datetime.now().isoformat()
+    status = _save(pid, report)
+    st.session_state.get("_daily_draft", {}).pop(iso, None)       # the saved one is the one to show
+    st.session_state.daily_ver = st.session_state.get("daily_ver", 0) + 1
+    return len(new), status
+
+
 def _merge_spoken(base, spoken):
     """Add what was said to what's already in the report; never replace it."""
     merged = dict(base)

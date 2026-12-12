@@ -86,6 +86,7 @@ COL_LESSONS = "lessons"       # dismissed audit findings and the reasons given
 COL_BLOCKING = "blocking"     # items that need in-wall or overhead backing
 COL_CONTACTS = "contacts"      # the job directory: subs, suppliers, architect, owner
 COL_USERS = "users"              # accounts: who can sign in to this copy
+COL_WALKSHOTS = "photo_walks"      # which walls of which rooms have been photographed, per walk
 COL_DELIVERIES = "deliveries"      # what is coming to site, and what arrived
 COL_RENTALS = "rentals"            # equipment on rent and services on a cycle
 COL_LOCKUPS = "lockups"            # the end-of-day walk, one record a day
@@ -401,6 +402,8 @@ div[data-testid="stTabs"] button[aria-selected="true"] { color: var(--text-color
 .ref-header { background-color: var(--sp-navy); color: #ffffff !important; padding: 7px 13px; border-radius: 3px 3px 0 0; font-weight: 600; font-family: 'IBM Plex Mono', monospace; font-size: 0.73em; letter-spacing: 0.06em; text-transform: uppercase; }
 
 /* ---- Project bar: drawing title block ---- */
+.phone-top { justify-content: space-between; padding-top: 8px; }
+[class*="st-key-phone_"] button { min-height: 58px; font-size: 1.04rem; }
 .title-line { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 14px; padding: 4px 0 6px; }
 .title-line .tl-name { font-size: 1.32em; font-weight: 600; color: var(--text-color); line-height: 1.2; }
 .title-line .tl-meta { font-size: 0.86em; opacity: 0.66; }

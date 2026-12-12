@@ -24,6 +24,13 @@ No settings to touch, no manual step.
   log of hidden conditions with who was told and when), and order-by dates on
   the Selections page (the schedule line's start, less the lead time, less a
   week in hand). No AI in any of them.
+- **On site:** `sp_phone.py` is the program for one thumb (Menu > Phone
+  mode, or `?m=1`): what needs you, then photo, note, daily-report line, what
+  the owner said, what turned up, deliveries, checks, the photo walk,
+  tomorrow, lock-up. `sp_tomorrow.py` (who is due, confirmations, weather
+  against the work), `sp_site.py` (deliveries, rentals, lock-up),
+  `sp_owner.py` (decisions, signed walkthroughs, notices) and
+  `sp_photowalk.py` (every wall of every room, in order). No AI in any.
 - **Job binder:** `sp_binder.py` prints a three-ring binder for one house job:
   who to call, safety, the county's own sheets, layout marks with true-size
   stencils, the Playbook, an inspection record and a document register. A

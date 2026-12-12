@@ -50,7 +50,7 @@ _MODULES = ["sp_config", "sp_compat", "sp_firebase", "sp_ai", "sp_projects", "sp
             "sp_find", "sp_carry", "sp_lookahead", "sp_changes", "sp_plan", "sp_sheetread", "sp_jobtype", "sp_selections", "sp_billing", "sp_users", "sp_ui",
             "sp_meetings", "sp_subpay", "sp_budget", "sp_update", "sp_favorites",
             "sp_playbook", "sp_conditions", "sp_binder", "sp_owner", "sp_site",
-            "sp_tomorrow"]
+            "sp_tomorrow", "sp_photowalk", "sp_phone"]
 _IMPORT_LOCK = sys.__dict__.setdefault("_sitepilot_import_lock", threading.RLock())
 
 
@@ -120,6 +120,7 @@ meetings, subpay, budget, update = _m["sp_meetings"], _m["sp_subpay"], _m["sp_bu
 favorites, playbook, conditions = _m["sp_favorites"], _m["sp_playbook"], _m["sp_conditions"]
 binder, owner = _m["sp_binder"], _m["sp_owner"]
 site, tomorrow = _m["sp_site"], _m["sp_tomorrow"]
+photowalk, phone = _m["sp_photowalk"], _m["sp_phone"]
 
 st.markdown(THEME_CSS, unsafe_allow_html=True)
 
@@ -1318,6 +1319,12 @@ if not proj:
 file_bytes = st.session_state.get("file_bytes")
 jobtype.seen(proj)
 
+# The phone screen stands in for everything below: no drawings are loaded and
+# no tabs are drawn, so it opens fast on a weak signal.
+if not POP and phone.on():
+    _section("The phone screen", phone.render, proj)
+    st.stop()
+
 # Top bar
 def _settings_project():
     with st.form("proj_settings", border=False):
@@ -1417,6 +1424,12 @@ else:
                 _switch_project()
             st.button("Tutorial", key="tour_btn", on_click=tutorial.open_welcome, **compat.stretch(),
                       help="A guided walk through the program, in English or Spanish.")
+            if st.button("Phone mode", key="phone_on", **compat.stretch(),
+                         help="A stripped-down screen for the site: photo, note, what the owner said, what turned "
+                              "up, deliveries, lock-up. Add ?m=1 to the app's address and save it to your "
+                              "phone's home screen to open straight into it."):
+                phone.turn(True)
+                st.rerun()
             if users.current():
                 if st.button("Sign out", key="sign_out_menu", **compat.stretch()):
                     users.sign_out()
@@ -1605,6 +1618,7 @@ SECTIONS = {
     "Playbook": ("The playbook", lambda: playbook.render(proj)),
     "Conditions": ("Conditions", lambda: conditions.render(proj)),
     "Binder": ("The binder", lambda: binder.render(proj)),
+    "Photo Walk": ("The photo walk", lambda: photowalk.render(proj)),
     "Tomorrow": ("Tomorrow's call list", lambda: tomorrow.render(proj)),
     "Deliveries": ("Deliveries", lambda: site.render_deliveries(proj)),
     "Rentals": ("Rentals", lambda: site.render_rentals(proj)),

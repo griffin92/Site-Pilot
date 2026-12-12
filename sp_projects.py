@@ -29,7 +29,7 @@ from sp_config import COL_PROJECTS, COL_ARTIFACTS
 # project-scoped and gets cleared -- an allow-list, because a deny-list of
 # "keys to clear" went stale every time a feature added one, and the last
 # project's results then showed up under the next one.
-KEEP_ON_SWITCH = {"_authed", "_local_projects", "_local_artifacts",
+KEEP_ON_SWITCH = {"_authed", "_local_projects", "_local_artifacts", "_phone",
                   "_session_photos", "_session_rfis", "_local_docs",
                   # about the person and the copy, not the project: the tutorial
                   # they are part-way through, and the accepted terms
