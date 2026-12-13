@@ -475,8 +475,14 @@ def set_current(user):
 
 
 def sign_out():
+    try:
+        import sp_keep                      # it imports this module
+        sp_keep.forget()                    # the browser's pass stops working too
+    except Exception:
+        pass
     for k in list(st.session_state.keys()):
         del st.session_state[k]
+    st.session_state["_keep_tried"] = st.session_state["_keep_drop"] = True
 
 
 def email():

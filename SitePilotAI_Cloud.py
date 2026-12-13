@@ -50,7 +50,7 @@ _MODULES = ["sp_config", "sp_compat", "sp_firebase", "sp_ai", "sp_projects", "sp
             "sp_find", "sp_carry", "sp_lookahead", "sp_changes", "sp_plan", "sp_sheetread", "sp_jobtype", "sp_selections", "sp_billing", "sp_users", "sp_ui",
             "sp_meetings", "sp_subpay", "sp_budget", "sp_update", "sp_favorites",
             "sp_playbook", "sp_conditions", "sp_binder", "sp_owner", "sp_site",
-            "sp_tomorrow", "sp_photowalk", "sp_phone"]
+            "sp_tomorrow", "sp_photowalk", "sp_phone", "sp_keep"]
 _IMPORT_LOCK = sys.__dict__.setdefault("_sitepilot_import_lock", threading.RLock())
 
 
@@ -121,6 +121,7 @@ favorites, playbook, conditions = _m["sp_favorites"], _m["sp_playbook"], _m["sp_
 binder, owner = _m["sp_binder"], _m["sp_owner"]
 site, tomorrow = _m["sp_site"], _m["sp_tomorrow"]
 photowalk, phone = _m["sp_photowalk"], _m["sp_phone"]
+keep = _m["sp_keep"]
 
 st.markdown(THEME_CSS, unsafe_allow_html=True)
 
@@ -1289,6 +1290,8 @@ def _reload_saved():
 
 _pop_arrive()
 POP = st.session_state.get("_pop")
+keep.arrive(_copy_password())                 # a refresh is not a sign-out
+keep.emit()                                   # ...and a sign-out takes the browser's pass back
 protected = _require_password()
 _require_terms()
 _notice = license_.notice()
@@ -1297,6 +1300,16 @@ if _notice:
 if not POP:
     tutorial.welcome(auto=_tutorial_auto(), on_no_auto=_tutorial_auto_off)
 proj = st.session_state.get("active_project")
+_back_to = keep.take_pid()
+if not proj and not POP and _back_to:             # a refresh: back to the project that was open
+    proj = projects.get_project(_back_to)
+    if proj and not users.access(proj):
+        proj = None
+    if proj:
+        st.session_state.active_project = proj
+if protected:
+    keep.hold((proj or {}).get("id") or "", _copy_password())
+    keep.emit()
 if POP and (not proj or proj.get("id") != POP[1]):
     proj = projects.get_project(POP[1])           # the window was opened for this project
     if proj and not users.access(proj):

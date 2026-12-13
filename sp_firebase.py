@@ -283,7 +283,7 @@ def _view_only():
 # Accounts and the license record are merged field by field and left alone.
 
 CONFLICT = "Not saved: "
-_NO_CHECK = ("users", "license", "signins")
+_NO_CHECK = ("users", "license", "signins", "keeps")
 _BY_DAY = ("daily_reports",)             # one record per project per day
 _OWN = ("_by", "_at", "_id", "_rev")
 _REV = "\x00rev"                        # where a record's mark is kept among its fingerprints
@@ -429,7 +429,7 @@ def guard(fn, refused=False):
         # People (sp_users): someone given a project to VIEW saves nothing on it,
         # and whoever does save leaves their name on the record. A person's own
         # account (a new password, the time they signed in) is not project work.
-        own = bool(args) and args[0] == "users"
+        own = bool(args) and args[0] in ("users", "keeps")      # keeps: a browser's sign-in pass
         if not own:
             try:
                 import sp_users
