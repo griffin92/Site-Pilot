@@ -591,6 +591,26 @@ def find_view(file_bytes, page_num, view, drawing_index, need_scale=False):
     return hit[0], hit[1]
 
 
+_ALIKE = str.maketrans({"O": "0", "Q": "0", "D": "0", "I": "1", "L": "1", "Z": "2", "B": "8", "G": "6"})
+
+
+def _canon(text):
+    """A sheet number with the letters and digits that get mistaken for each
+    other when read from a picture made the same."""
+    return _norm(str(text).upper().replace("$", "S").replace("\u00a7", "S")).translate(_ALIKE)
+
+
+def _loose(numbers):
+    """{loose form: page}, leaving out any loose form two sheets share."""
+    out, clash = {}, set()
+    for n, page in numbers.items():
+        c = _canon(n)
+        if c in out and out[c] != page:
+            clash.add(c)
+        out[c] = page
+    return {c: p for c, p in out.items() if c not in clash and len(c) >= 2}
+
+
 @st.cache_data(show_spinner=False, max_entries=400)
 def _sheet_links(key, page_num, index_key, _file_bytes, _drawing_index, _numbers):
     drawing_index, numbers = _drawing_index, _numbers
@@ -609,13 +629,26 @@ def _sheet_links(key, page_num, index_key, _file_bytes, _drawing_index, _numbers
                       "page": target, "view": view,
                       "label": f"{view} / {name}" if view else name})
 
+    # A sheet read from a picture (sp_ocr) can have an S come back as $ or an O
+    # as 0, so on those sheets only a reference is also matched loosely -- and
+    # only when the loose form points at exactly one sheet.
+    loose = _loose(numbers) if ai.was_read(_file_bytes, page_num) else {}
+
+    def which(part):
+        n = _norm(part)
+        if n in numbers:
+            return numbers[n]
+        return loose.get(_canon(part)) if loose else None
+
     for word in words:
         text, x, y, w, h = word
         up = text.upper()
+        if loose:
+            up = up.replace("$", "S").replace("\u00a7", "S")
         if not any(ch.isdigit() for ch in up) or len(up) < 2:
             continue                                    # can't be a sheet number
         parts = re.split(r"[/\\,;()]", up)
-        hit = next((i for i in range(len(parts) - 1, -1, -1) if _norm(parts[i]) in numbers), None)
+        hit = next((i for i in range(len(parts) - 1, -1, -1) if which(parts[i]) is not None), None)
         if hit is None:
             # Looks like a sheet number, sits under a view number like a
             # marker does, and matches no sheet we know: say so.
@@ -623,7 +656,7 @@ def _sheet_links(key, page_num, index_key, _file_bytes, _drawing_index, _numbers
                     any(v is not word and _stacked(v, word) for v in _around(ids, word)):
                 orphans[up] = orphans.get(up, 0) + 1
             continue
-        target = numbers[_norm(parts[hit])]
+        target = which(parts[hit])
 
         view = ""
         if hit > 0 and _VIEW_ID.fullmatch(parts[hit - 1].strip(" .:")):

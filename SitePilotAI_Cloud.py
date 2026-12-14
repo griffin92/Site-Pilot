@@ -50,7 +50,7 @@ _MODULES = ["sp_config", "sp_compat", "sp_firebase", "sp_ai", "sp_projects", "sp
             "sp_find", "sp_carry", "sp_lookahead", "sp_changes", "sp_plan", "sp_sheetread", "sp_jobtype", "sp_selections", "sp_billing", "sp_users", "sp_ui",
             "sp_meetings", "sp_subpay", "sp_budget", "sp_update", "sp_favorites",
             "sp_playbook", "sp_conditions", "sp_binder", "sp_owner", "sp_site",
-            "sp_tomorrow", "sp_photowalk", "sp_phone", "sp_keep"]
+            "sp_tomorrow", "sp_photowalk", "sp_phone", "sp_keep", "sp_ocr"]
 _IMPORT_LOCK = sys.__dict__.setdefault("_sitepilot_import_lock", threading.RLock())
 
 
@@ -122,6 +122,7 @@ binder, owner = _m["sp_binder"], _m["sp_owner"]
 site, tomorrow = _m["sp_site"], _m["sp_tomorrow"]
 photowalk, phone = _m["sp_photowalk"], _m["sp_phone"]
 keep = _m["sp_keep"]
+ocr = _m["sp_ocr"]
 
 st.markdown(THEME_CSS, unsafe_allow_html=True)
 
@@ -522,6 +523,63 @@ def _drawing_setup(proj):
             with st.spinner("Opening drawing set..."):
                 if _accept_drawings(proj, up.getvalue(), up.name, save=True):
                     st.rerun()
+
+
+def _read_textless_sheets(proj, file_bytes, total):
+    """Sheets with no text of their own (lettering drawn as shapes, or a scan)
+    are read as pictures, once per set, so their markers link like the rest.
+    Done a batch at a time with the result saved after each, so a large set
+    that is interrupted picks up where it stopped."""
+    if not ocr.ENABLED:
+        return
+    pid = proj["id"]
+    key = ai.doc_key(file_bytes)
+    sig = proj.get("pdf_sig") or key
+    rec = proj.get("ocr") or {}
+    if rec.get("sig") == sig:
+        ocr.load(proj, file_bytes)
+        if rec.get("done") and (not rec.get("pages") or ai.read_pages(key)):
+            return
+    if st.session_state.get("_ocr_settled") == sig or not ocr.available():
+        return
+    try:
+        todo = [p for p in ocr.textless(file_bytes, total) if p not in ai.read_pages(key)]
+    except Exception:
+        todo = []
+    have = len(ai.read_pages(key))
+    if not todo:
+        st.session_state["_ocr_settled"] = sig
+        if rec.get("sig") != sig or not rec.get("done"):
+            projects.update_project(pid, ocr={"sig": sig, "done": True, "pages": have,
+                                              "path": rec.get("path") if rec.get("sig") == sig else None})
+        return
+    batch, whole = todo[:ocr.BATCH], have + len(todo)
+    bar = st.progress(0, text="Reading the lettering on sheets that have no text in them...")
+
+    def cb(done, tot):
+        bar.progress(min(100, int((have + done - 1) / max(1, whole) * 100)),
+                     text=f"Reading the lettering on sheets that have no text in them: "
+                          f"{have + done} of {whole}. This is done once for this set.")
+
+    try:
+        _, words, path = ocr.run(proj, file_bytes, batch, cb)
+    except Exception:
+        st.session_state["_ocr_settled"] = sig       # never in the way of opening the set
+        bar.empty()
+        return
+    bar.empty()
+    finished = len(todo) <= len(batch)
+    fields = {"ocr": {"sig": sig, "done": finished, "pages": have + len(batch), "words": words, "path": path}}
+    if finished:
+        fields["index_read"] = {"sig": ""}            # sheet numbers can now be read off these sheets too
+        viewer._sheet_links.clear()
+        viewer._view_titles.clear()
+        _flash("success", f"Read the lettering on {whole} sheet{'s' if whole != 1 else ''} that had no text "
+                          f"in {'them' if whole != 1 else 'it'}. Their section and detail markers now link "
+                          f"like the rest. Reading from a picture is not exact: a marker it could not make "
+                          f"out is simply not a link.")
+    projects.update_project(pid, **fields)
+    st.rerun()
 
 
 def _read_names_from_text(proj, file_bytes, total, index):
@@ -1464,6 +1522,7 @@ except ValueError as e:
     st.session_state.pop("file_bytes", None)
     st.stop()
 
+_read_textless_sheets(proj, file_bytes, total_pages)
 drawing_index = _ensure_index(proj, file_bytes, total_pages)
 
 # The drawer in the collapsible sidebar; drawings own the canvas. On a plan

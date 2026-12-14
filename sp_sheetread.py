@@ -95,6 +95,25 @@ class _Sheet:
         self.words = 0
 
 
+def _unsmudge(text):
+    """A word read from a picture: the slips that only ever go one way."""
+    return text.replace("$", "S").replace("\u00a7", "S").replace("\u2014", "-").replace("\u2013", "-")
+
+
+def _take(cur, text, x0, y0, w, h):
+    """One word of a sheet: count it, and keep it if the sheet number or the
+    title could be made of it."""
+    cur.words += 1
+    if len(text) >= 3 and h > 1.6 * w:
+        return                                         # lettering turned on its side
+    num = _shaped(text) if len(text) <= 12 else ""
+    if num and len(cur.shaped) < _KEEP_SHAPED:
+        cur.shaped.append((num, x0, y0, w, h))
+    if (cur.W - x0 <= max(11.0, 0.40 * cur.W) and cur.H - y0 <= max(6.5, 0.45 * cur.H)
+            and len(cur.near) < _KEEP_NEAR):
+        cur.near.append((text, x0, y0, w, h))
+
+
 def _scan(file_bytes, first, last, progress_cb=None, limit=None):
     """One pass of pdftotext over the pages, keeping only what is needed."""
     key = ai.doc_key(file_bytes)
@@ -119,17 +138,8 @@ def _scan(file_bytes, first, last, progress_cb=None, limit=None):
                 text = html.unescape(m.group(5)).strip()
                 if not text:
                     continue
-                cur.words += 1
                 x0, y0, x1, y1 = (float(m.group(i)) / 72.0 for i in range(1, 5))
-                w, h = x1 - x0, y1 - y0
-                if len(text) >= 3 and h > 1.6 * w:
-                    continue                                   # lettering turned on its side
-                num = _shaped(text) if len(text) <= 12 else ""
-                if num and len(cur.shaped) < _KEEP_SHAPED:
-                    cur.shaped.append((num, x0, y0, w, h))
-                if (cur.W - x0 <= max(11.0, 0.40 * cur.W) and cur.H - y0 <= max(6.5, 0.45 * cur.H)
-                        and len(cur.near) < _KEEP_NEAR):
-                    cur.near.append((text, x0, y0, w, h))
+                _take(cur, text, x0, y0, x1 - x0, y1 - y0)
             elif "<page" in line:
                 m = _PAGE.search(line)
                 n += 1
@@ -145,6 +155,14 @@ def _scan(file_bytes, first, last, progress_cb=None, limit=None):
             proc.kill()
         except Exception:
             pass
+    # A sheet with no text of its own may have been read as a picture (sp_ocr):
+    # its title block is then read the same way as any other.
+    seen = ai.read_pages(key)
+    for s in sheets:
+        if s.words < 6 and seen.get(s.n):
+            s.words, s.shaped, s.near = 0, [], []
+            for (text, x0, y0, w, h) in seen[s.n]:
+                _take(s, _unsmudge(text), x0, y0, w, h)
     return sheets
 
 

@@ -234,6 +234,38 @@ def page_inches(file_bytes, page_num=1):
 # tuples on a busy sheet. cache_data hands back a fresh COPY on every call,
 # and copying that list dozens of times per click is what made the whole app
 # stutter.
+# Sheets with no text of their own, read as pictures (sp_ocr): {doc key: {page: words}}.
+# Held for the life of the process and shared by everyone looking at the set.
+@st.cache_resource(show_spinner=False)
+def _read_store():
+    return {}
+
+
+def read_pages(key):
+    return _read_store().get(key) or {}
+
+
+def was_read(file_bytes, page_num):
+    """True when this sheet's words came from reading a picture, not from its text."""
+    return int(page_num) in read_pages(doc_key(file_bytes))
+
+
+def set_read(key, pages):
+    store = _read_store()
+    store[key] = dict(pages)
+    while len(store) > 6:
+        store.pop(next(iter(store)))
+    _page_words.clear()
+    _page_text.clear()
+
+
+def _reference_words(words):
+    """Keep what a reference is built from: anything with a digit, one- and
+    two-character tags, and SCALE, which marks a view's title."""
+    return [w for w in words if len(w[0]) <= 18 and (re.search(r"\d", w[0]) or len(w[0]) <= 2
+                                                     or w[0].upper().startswith("SCALE"))][:12000]
+
+
 @st.cache_resource(show_spinner=False, max_entries=400)
 def _page_words(key, page_num, _file_bytes):
     """[(text, x, y, w, h)] in inches from the sheet's top-left, for words
@@ -261,6 +293,9 @@ def _page_words(key, page_num, _file_bytes):
         words.append((text, round(x0, 3), round(y0, 3), round(x1 - x0, 3), round(y1 - y0, 3)))
         if len(words) >= 12000:
             break
+    seen = read_pages(key).get(int(page_num))
+    if seen and len(words) < 6:
+        return _reference_words(seen)                 # no text of its own: what was read from the picture
     return words
 
 
@@ -290,6 +325,9 @@ def _page_text(key, page_num, _file_bytes):
         words.append((text, round(x0, 3), round(y0, 3), round(x1 - x0, 3), round(y1 - y0, 3)))
         if len(words) >= 60000:
             break
+    seen = read_pages(key).get(int(page_num))
+    if seen and len(words) < 6:
+        return list(seen)
     return words
 
 
