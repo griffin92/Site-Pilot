@@ -76,6 +76,7 @@ def facts_text(proj):
 
 _NOTE_WORDS = [
     (r"sequence of construction|construction sequence|sequence of operations|order of construction", 12),
+    (r"\bphase [ivx1-9]+\s*:|\bstep [1-9]\b|commence with|upon completion of", 6),
     (r"general notes|structural notes|foundation notes|framing notes|demolition notes|site notes", 4),
     (r"backfill", 3), (r"underpin", 4), (r"shoring|shore\b", 3), (r"special inspection", 4),
     (r"prior to|before (placing|pouring|backfill|removal|removing)|shall not|do not", 1),
@@ -83,7 +84,7 @@ _NOTE_WORDS = [
     (r"cure|curing|\d+ days", 1), (r"pre-?construction meeting|inspection", 1),
 ]
 _NOTE_RX = [(re.compile(rx, re.I), w) for rx, w in _NOTE_WORDS]
-MAX_NOTE_CHARS, PER_SHEET, MAX_SHEETS = 16000, 2600, 8
+MAX_NOTE_CHARS, PER_SHEET, MAX_SHEETS = 18000, 3000, 8
 
 
 def lines_of(words):
@@ -149,13 +150,31 @@ def _notes(key, pages, _file_bytes, _labels):
     found.sort(key=lambda f: -f[0])
     out, used = [], 0
     for s, p, lines in found[:MAX_SHEETS]:
-        # the paragraphs that carry the weight, not the whole sheet
-        keep, text = [], ""
-        for i, ln in enumerate(lines):
-            if score_notes(ln) or (keep and i - keep[-1] <= 2):
-                keep.append(i)
-        picked = sorted(set(j for i in keep for j in (i - 1, i, i + 1) if 0 <= j < len(lines)))
-        text = "\n".join(lines[j] for j in picked)[:PER_SHEET]
+        # The paragraphs that carry the weight, not the whole sheet, and the
+        # heaviest first: a sequence of construction halfway down a sheet of
+        # general notes must not be what the cap cuts off.
+        marks = [score_notes(ln) for ln in lines]
+        picked = set()
+        for i, m in enumerate(marks):
+            if m:
+                picked.update(range(max(0, i - 1), min(len(lines), i + (14 if m >= 6 else 2))))
+        runs, run = [], []
+        for i in sorted(picked):
+            if run and i != run[-1] + 1:
+                runs.append(run)
+                run = []
+            run.append(i)
+        if run:
+            runs.append(run)
+        runs.sort(key=lambda r: -max(marks[i] for i in r))
+        take, size = [], 0
+        for r in runs:
+            n = sum(len(lines[i]) + 1 for i in r)
+            if size + n > PER_SHEET and take:
+                continue
+            take.append(r)
+            size += n
+        text = "\n".join(lines[i] for r in sorted(take) for i in r)[:PER_SHEET + 600]
         if used + len(text) > MAX_NOTE_CHARS:
             break
         used += len(text)
