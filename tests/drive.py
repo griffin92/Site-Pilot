@@ -37,3 +37,15 @@ def open_project(page, name="Test Bistro", pdf=f"{S}/testset.pdf"):
     page.get_by_placeholder("Riverside Commons Tenant Fit-Out").fill(name)
     page.get_by_role("button", name="Create").click(); settle(page)
     page.locator('input[type="file"]').first.set_input_files(pdf); settle(page, 3)
+
+
+def first_project(page, tap=False):
+    """Open the project on the list, making one (with its drawings stored) if
+    the database is empty. Older checks were written to follow another check
+    and found its project waiting; each now stands on its own."""
+    btn = page.locator(".st-key-open_proj button")
+    if not btn.count():
+        open_project(page)
+        page.goto(URL); settle(page, 3)
+        btn = page.locator(".st-key-open_proj button")
+    (btn.first.tap if tap else btn.first.click)()

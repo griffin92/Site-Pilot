@@ -4,7 +4,7 @@ with sync_playwright() as p:
     b = p.chromium.launch(); pg = b.new_page(viewport={"width":1500,"height":950}, color_scheme="dark")
     errs=[]; pg.on("pageerror", lambda e: errs.append(str(e)))
     # a NEW session against the same stored project
-    pg.goto(URL); settle(pg,3); pg.locator(".st-key-open_proj button").click(); settle(pg,2)
+    pg.goto(URL); settle(pg,3); first_project(pg); settle(pg,2)
     pg.get_by_role("button", name="Load saved drawings").click(); settle(pg,5)
     e = pg.locator('[data-testid="stException"]'); print("exc:", e.first.inner_text()[:800] if e.count() else None)
     pg.get_by_role("tab", name="Daily Report").click(); settle(pg,2)

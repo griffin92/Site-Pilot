@@ -2,15 +2,16 @@ from drive import *
 with sync_playwright() as p:
     b = p.chromium.launch()
     pg = b.new_page(viewport={"width":1500,"height":950}, color_scheme="dark")
-    pg.goto(URL); settle(pg,3); pg.locator(".st-key-open_proj button").click(); settle(pg,2)
+    pg.goto(URL); settle(pg,3); first_project(pg); settle(pg,2)
     pg.get_by_role("button", name="Load saved drawings").click(); settle(pg,5)
     fr = pg.frame_locator('iframe[title="sp_viewer.sp_plan_viewer"]')
     print("desktop bar height:", [x for x in pg.frames if "sp_plan_viewer" in x.url][0].evaluate("() => document.getElementById('bar').offsetHeight"))
     pg.close()
     ctx = b.new_context(**p.devices["iPhone 13"], color_scheme="dark"); pg = ctx.new_page()
     errs=[]; pg.on("pageerror", lambda e: errs.append(str(e)))
-    pg.goto(URL); settle(pg,3); pg.locator(".st-key-open_proj button").tap(); settle(pg,2)
+    pg.goto(URL); settle(pg,3); first_project(pg, tap=True); settle(pg,2)
     pg.get_by_role("button", name="Load saved drawings").tap(); settle(pg,5)
+    pg.get_by_role("tab", name="Plan Room").first.tap(); settle(pg, 3)
     fr = pg.frame_locator('iframe[title="sp_viewer.sp_plan_viewer"]'); f = [x for x in pg.frames if "sp_plan_viewer" in x.url][0]
     pg.locator('iframe[title="sp_viewer.sp_plan_viewer"]').scroll_into_view_if_needed(); time.sleep(.5)
     fr.locator("#splitbtn").tap(); time.sleep(.4)

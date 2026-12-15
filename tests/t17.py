@@ -2,7 +2,7 @@ from drive import *
 import json
 with sync_playwright() as p:
     b = p.chromium.launch(); pg = b.new_page(viewport={"width":1500,"height":950}, color_scheme="dark")
-    pg.goto(URL); settle(pg,3); pg.locator(".st-key-open_proj button").click(); settle(pg,2)
+    pg.goto(URL); settle(pg,3); first_project(pg); settle(pg,2)
     pg.get_by_role("button", name="Load saved drawings").click(); settle(pg,5)
     pg.get_by_role("tab", name="Daily Report").click(); settle(pg,2)
     grid = pg.locator('[data-testid="stDataFrame"]').first; grid.scroll_into_view_if_needed(); time.sleep(.5); box = grid.bounding_box(); print("grid box", {k: round(v) for k, v in box.items()})

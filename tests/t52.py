@@ -4,7 +4,7 @@ IF = 'iframe[title="sp_viewer.sp_plan_viewer"]'
 with sync_playwright() as p:
     b = p.chromium.launch(); ctx = b.new_context(**p.devices["iPhone 13"], color_scheme="dark"); pg = ctx.new_page()
     errs=[]; pg.on("pageerror", lambda e: errs.append(str(e)))
-    pg.goto(URL); settle(pg,3); pg.locator(".st-key-open_proj button").tap(); settle(pg,2)
+    pg.goto(URL); settle(pg,3); first_project(pg, tap=True); settle(pg,2)
     pg.get_by_role("button", name="Load saved drawings").tap(); settle(pg,5)
     pg.get_by_role("tab", name="Plan Room").first.tap(); settle(pg, 3)
     fr = pg.frame_locator(IF); pg.locator(IF).scroll_into_view_if_needed(); time.sleep(.5)

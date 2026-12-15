@@ -51,7 +51,7 @@ with sync_playwright() as p:
     print("CSV first lines:", open(d.value.path(), encoding="utf-8-sig").read().splitlines()[:2])
     # ---- add one by hand
     main.get_by_text("Add an item yourself").click(); settle(pg,1)
-    main.get_by_label("Item", exact=True).fill("Menu board over the pass"); main.get_by_label("Room", exact=True).last.fill("KITCHEN 110")
+    main.get_by_label("Item", exact=True).last.fill("Menu board over the pass"); main.get_by_label("Room", exact=True).last.fill("KITCHEN 110")
     main.get_by_role("button", name="Add to the list").click(); settle(pg,3); exc(pg,"add")
     print("after adding by hand:", len(store()), "items |", [r["item"] for r in store() if r.get("source") == "you"])
     # ---- with items on the list, the page must still go quiet

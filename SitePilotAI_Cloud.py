@@ -50,7 +50,7 @@ _MODULES = ["sp_config", "sp_compat", "sp_firebase", "sp_ai", "sp_projects", "sp
             "sp_find", "sp_carry", "sp_lookahead", "sp_changes", "sp_plan", "sp_sheetread", "sp_jobtype", "sp_selections", "sp_billing", "sp_users", "sp_ui",
             "sp_meetings", "sp_subpay", "sp_budget", "sp_update", "sp_favorites",
             "sp_playbook", "sp_conditions", "sp_binder", "sp_owner", "sp_site",
-            "sp_tomorrow", "sp_photowalk", "sp_phone", "sp_keep", "sp_ocr"]
+            "sp_tomorrow", "sp_photowalk", "sp_phone", "sp_keep", "sp_ocr", "sp_backup"]
 _IMPORT_LOCK = sys.__dict__.setdefault("_sitepilot_import_lock", threading.RLock())
 
 
@@ -124,6 +124,7 @@ site, tomorrow = _m["sp_site"], _m["sp_tomorrow"]
 photowalk, phone = _m["sp_photowalk"], _m["sp_phone"]
 keep = _m["sp_keep"]
 ocr = _m["sp_ocr"]
+backup = _m["sp_backup"]
 
 st.markdown(THEME_CSS, unsafe_allow_html=True)
 
@@ -1110,6 +1111,8 @@ def _people_settings(proj):
                         _flash("success", f"Sign-ins are on. You are signed in as {made['email']}, the owner of "
                                           f"this copy. Add people under Settings → People.")
                         st.rerun()
+        with st.expander("Backups of the database"):
+            _backups(say)
         return
 
     st.caption(f"Signed in as **{me.get('name', '')}** ({me.get('email', '')})"
@@ -1259,6 +1262,39 @@ def _two_step(me, say):
                 st.error("That code isn't right.")
 
 
+def _backups(say):
+    """In Settings, for the owner: the weekly copies of the database, and one on request."""
+    rec = backup.record()
+    files = rec.get("files") or []
+    st.markdown("**Backups of the database:** " + (
+        f"made weekly, the last on {str(files[0].get('at', ''))[:10]} ({files[0].get('docs', 0):,} records). "
+        f"The latest {backup.KEEP} are kept." if files else
+        "made weekly once there is something to keep. None yet."))
+    st.caption("Records only: the schedule and its versions, reports, RFIs, lists and measurements. Drawing sets, "
+               "photographs and video are files and stay in storage. Accounts and passwords are left out on purpose. "
+               "Download one now and then and keep it somewhere that is not this Google account.")
+    c1, c2 = st.columns(2)
+    if c1.button("Make a backup now", key="backup_now", **compat.stretch()):
+        with st.spinner("Copying the database..."):
+            made, problem = backup.make()
+        say("error" if problem else "success", problem or
+            f"Backup made: {made['docs']:,} records, {made['size'] / 1024:,.0f} KB. It is listed here to download.")
+        st.rerun()
+    if files:
+        pick = c2.selectbox("Backup", range(len(files)), key="backup_pick", label_visibility="collapsed",
+                            format_func=lambda i: f"{str(files[i].get('at', ''))[:16].replace('T', ' ')} · "
+                                                  f"{files[i].get('docs', 0):,} records")
+        if st.button("Get it ready to download", key="backup_get"):
+            st.session_state["_backup_file"] = (files[pick]["path"], backup.fetch(files[pick]["path"]))
+        got = st.session_state.get("_backup_file")
+        if got and got[0] == files[pick]["path"]:
+            if got[1]:
+                st.download_button("Download " + got[0].split("/")[-1], got[1], file_name=got[0].split("/")[-1],
+                                   mime="application/gzip", key="backup_dl")
+            else:
+                st.error("That backup could not be read from storage.")
+
+
 def _security(say):
     """In Settings, for the owner: the copy's own password, the rule for everyone, and the record."""
     weak = users.weak(_copy_password() or "") if _copy_password() else "There is none."
@@ -1281,6 +1317,7 @@ def _security(say):
             say("success", "The second step is now each person's choice." if required
                 else "Everyone will be asked to set up an authenticator app the next time they sign in.")
             st.rerun()
+    _backups(say)
     if st.checkbox("Show the sign-in record", key="show_signins"):
         rows = users.recent(80)
         if not rows:
@@ -1445,6 +1482,9 @@ if not proj and not POP and _back_to:             # a refresh: back to the proje
 if protected:
     keep.hold((proj or {}).get("id") or "", _copy_password())
     keep.emit()
+if (users.is_owner() or (protected and not users.on())) and not POP and not st.session_state.get("_backup_checked"):
+    st.session_state["_backup_checked"] = True    # once a visit is enough to ask whether the week's is due
+    backup.weekly()
 if POP and (not proj or proj.get("id") != POP[1]):
     proj = projects.get_project(POP[1])           # the window was opened for this project
     if proj and not users.access(proj):

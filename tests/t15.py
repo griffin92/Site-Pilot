@@ -2,7 +2,7 @@ from drive import *
 with sync_playwright() as p:
     b = p.chromium.launch(); pg = b.new_page(viewport={"width":1500,"height":950}, color_scheme="dark")
     logs = []; pg.on("console", lambda m: logs.append(m.text) if "SPDBG" in m.text else None)
-    pg.goto(URL); settle(pg,3); pg.locator(".st-key-open_proj button").click(); settle(pg,2)
+    pg.goto(URL); settle(pg,3); first_project(pg); settle(pg,2)
     pg.get_by_role("button", name="Load saved drawings").click(); settle(pg,5)
     pg.get_by_role("tab", name="Punch List").click(); settle(pg,2)
     logs.append("---- open item")

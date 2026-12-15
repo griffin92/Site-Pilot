@@ -8,6 +8,7 @@ os.environ.setdefault("SP_TEXT_INDEX", "0")
 os.environ.setdefault("SP_CLASSIC", "1")        # and the layout from before the tidy-up (see sp_ui)
 os.environ.setdefault("SP_TZ", "UTC")           # the checks compare against this machine's own clock
 os.environ.setdefault("SP_OCR", "0")            # older checks: no reading of sheets as pictures
+os.environ.setdefault("SP_BACKUP", "0")         # older checks count reads: no weekly backup at start-up
 os.environ.setdefault("SP_AUTOLOAD", "0")       # they press "Load saved drawings"
 import fake_genai
 from google import genai
