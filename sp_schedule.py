@@ -409,7 +409,7 @@ def verdict(project_start, finish, target_weeks, calendar=CAL_STANDARD):
 # ---------------------------------------------------------------- generation
 
 def generate_timeline(file_bytes, pages, start_date, target_weeks=None, label_fn=None,
-                      calendar=CAL_STANDARD):
+                      calendar=CAL_STANDARD, extra=""):
     """Returns (timeline_text, report). Text is "" when nothing could be read.
 
     target_weeks: optional deadline. The model sequences toward it, but is
@@ -450,6 +450,9 @@ def generate_timeline(file_bytes, pages, start_date, target_weeks=None, label_fn
 
     import sp_schedcheck                              # it imports this module
     user += "\n" + sp_schedcheck.RULES_FOR_AI
+    # What the superintendent told it, what the sheets say in words, and the
+    # scope list the draft must open with (sp_schedplan).
+    user += extra or ""
 
     # Overview images only: a schedule is built from scope, not fine print,
     # and this keeps a 100-sheet set to a handful of calls.
@@ -465,8 +468,10 @@ def generate_timeline(file_bytes, pages, start_date, target_weeks=None, label_fn
         "These are partial construction timelines built from separate groups of sheets "
         "of ONE project. Merge them into a single chronological timeline in the same "
         "format: one sequence, grouped by phase, each task with a working-day duration "
-        "and its prerequisites. Remove duplicated tasks; never drop a unique one."
-        + "\n" + sp_schedcheck.RULES_FOR_AI)
+        "and its prerequisites. Remove duplicated tasks; never drop a unique one. Where the parts "
+        "begin with a section headed 'SCOPE FOUND ON THE DRAWINGS', merge those lists into one such "
+        "section at the top, each item once, and keep every item."
+        + "\n" + sp_schedcheck.RULES_FOR_AI + (extra or ""))
     return text, report
 
 
@@ -481,12 +486,16 @@ Each item must have exactly:
 - "wbs": sequential integer starting at 1
 - "task": short task name
 - "phase": the phase heading the task sits under, or ""
+- "trade": who does it, in one or two words (Framing, Plumbing, Electrical, HVAC, Masonry, Concrete, Excavation, Roofing, Drywall, Painting, Tile, Carpentry, Sitework, Inspection, General), or ""
 - "work_days": duration in working days (integer, min 1)
 - "predecessors": array of WBS integers it depends on (empty if none)
 
 Keep the timeline's order. Where the timeline says a task follows another, or
 runs concurrently with one, encode that in predecessors -- a task with an empty
-predecessors array starts on day one of the project.
+predecessors array starts on day one of the project. Two tasks that run at the
+same time both list the task they follow; neither lists the other. Do not chain
+a task to the one above it merely because it is next in the list. The section
+headed SCOPE FOUND ON THE DRAWINGS is a list of scope, not tasks: skip it.
 
 Output ONLY the raw JSON array.
 
@@ -621,6 +630,45 @@ def take_baseline(plan, today=None):
         "tasks": {t["id"]: [t["start"].isoformat(), t["end"].isoformat()] for t in rows}})
 
 
+def slack(rows, hols=frozenset()):
+    """{line number: working days it can slip before the finish date moves}.
+    0 means the line drives the finish. Finished lines are left out.
+
+    Worked backwards from the finish: a line may end as late as the day before
+    the earliest of the lines waiting on it must start, and a line nothing
+    waits on may end on the last day of the job."""
+    by = {t["wbs"]: t for t in rows}
+    after = {}
+    for t in rows:
+        for p in t.get("predecessors") or []:
+            if p in by and p != t["wbs"]:
+                after.setdefault(p, []).append(t["wbs"])
+    if not rows:
+        return {}
+    finish = max(t["end"] for t in rows)
+
+    def back(d, n):
+        while n > 0:
+            d -= timedelta(days=1)
+            if _is_workday(d, hols):
+                n -= 1
+        return d
+
+    late_start, out = {}, {}
+    # A line that waits on another starts after it, so going through the lines
+    # latest start first meets every waiting line before the one it waits on.
+    for t in sorted(rows, key=lambda t: (t["start"], t["end"]), reverse=True):
+        late_finish = finish
+        for s in after.get(t["wbs"], []):
+            if s in late_start:
+                late_finish = min(late_finish, back(late_start[s], 1))
+        late_finish = max(late_finish, t["end"])
+        late_start[t["wbs"]] = back(late_finish, business_days_between(t["start"], t["end"], hols))
+        if t.get("state") != "done":
+            out[t["wbs"]] = business_days_between(t["end"], late_finish, hols)
+    return out
+
+
 def standing(plan, today=None):
     """Where the schedule stands, counted: the dates, how far the finish has
     moved from the baseline, and what is waiting to be updated.
@@ -635,6 +683,9 @@ def standing(plan, today=None):
         return None
     today = today or date.today()
     hols = holiday_set(plan_start(plan).year, calendar=plan.get("calendar", CAL_STANDARD))
+    spare = slack(rows, hols)
+    for t in rows:
+        t["slack"] = spare.get(t["wbs"])
     finish = max(t["end"] for t in rows)
     base = plan.get("baseline") or {}
     base_finish = as_date(base.get("finish"))
@@ -653,6 +704,7 @@ def standing(plan, today=None):
         "to_start": [t for t in rows if t["state"] == "todo" and t["start"] < today],
         "to_finish": [t for t in rows if t["state"] == "started" and t["end"] < today],
         "cycles": sum(1 for t in rows if t.get("_cycle")),
+        "driving": sum(1 for t in rows if t.get("slack") == 0),
         "unlinked": sum(1 for t in rows[1:] if not t.get("predecessors") and not t.get("not_before")
                         and t["state"] == "todo"),
     }

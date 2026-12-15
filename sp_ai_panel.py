@@ -25,6 +25,8 @@ import sp_qa as qa
 import sp_rfi_panel as rfi_panel
 import sp_schedule as schedule
 import sp_schedule_panel as schedule_panel
+import sp_schedplan as schedplan
+import sp_jobtype as jobtype
 import sp_suggestions as suggestions
 import sp_viewer as viewer
 from sp_config import DETAIL_BATCH
@@ -657,6 +659,26 @@ def _plan_tab(proj, file_bytes, scope, label_fn):
                                           int(target_weeks), hols)
         st.caption(f"Finish by {finish_by.strftime('%a %b %d, %Y')}")
 
+    got = schedplan.facts(proj)
+    with st.expander(f"What the drawings can't tell it · {len(got)} of {len(schedplan.QUESTIONS)} answered",
+                     expanded=bool(st.session_state.get("_facts_open"))):
+        st.caption("Answer what applies and leave the rest. The answers are kept with the job and given to the AI "
+                   "every time it drafts a schedule, so the draft is of this job and not of a generic one.")
+        with st.form(f"sched_facts_{pid}", border=False):
+            new_facts = {}
+            for key, question, choices, hint in schedplan.QUESTIONS:
+                if choices:
+                    new_facts[key] = st.selectbox(question, choices, index=choices.index(got[key]) if got.get(key) in choices else 0,
+                                                  key=f"fact_{key}_{pid}")
+                else:
+                    new_facts[key] = st.text_area(question, value=got.get(key, ""), height=68, placeholder=hint,
+                                                  key=f"fact_{key}_{pid}", max_chars=500)
+            if st.form_submit_button("Save the answers"):
+                projects.update_project(pid, sched_facts={k: " ".join(str(v).split()) for k, v in new_facts.items()})
+                st.session_state["_facts_open"] = False
+                _set_msgs("plan", [("success", "Answers saved. They go into the next draft.")])
+                st.rerun()
+
     kept = schedule.kept_by_hand(plan)
     sure = True
     if kept:
@@ -668,9 +690,12 @@ def _plan_tab(proj, file_bytes, scope, label_fn):
         if not scope:
             _set_msgs("plan", [("warning", "Choose sheets first.")])
         else:
+            with st.spinner("Reading the notes on the drawings..."):
+                read = schedplan.drawing_notes(file_bytes, scope, label_fn)
+            extra = schedplan.facts_text(proj) + schedplan.notes_text(read) + schedplan.SCOPE_ASK
             text, report = schedule.generate_timeline(
                 file_bytes, scope, start, target_weeks=target_weeks, label_fn=label_fn,
-                calendar=cal)
+                calendar=cal, extra=extra)
             msgs = _warn(ai.report_messages(report))
             if not text:
                 _set_msgs("plan", [("error", "**No timeline was generated.** Any earlier "
@@ -684,7 +709,19 @@ def _plan_tab(proj, file_bytes, scope, label_fn):
                                  "The timeline was written, but turning it into dated tasks "
                                  "failed: " + ai.explain_error(ai.classify_error(err), err)
                                  + " Use **Build schedule from this timeline** below."))
+                found_scope = []
+                if tasks:
+                    # Hold the draft against its own scope list and the sequence rules,
+                    # and have what is wrong put right, before anyone sees it.
+                    with st.spinner("Checking the draft and correcting it..."):
+                        found_scope = schedplan.extract_scope(text)
+                        tasks, fixed = schedplan.repair(tasks, start, cal, found_scope, jobtype.residential(proj))
+                    notes = list(notes or []) + fixed
+                if read:
+                    notes = list(notes or []) + ["Notes read from the drawings and followed: "
+                                                 + ", ".join(name for _, name, _ in read[:6]) + "."]
                 new_plan = schedule.build_plan(text, tasks, start, cal, target_weeks, notes)
+                new_plan["scope"] = found_scope
                 status = _store_plan(pid, new_plan, _plan_label(new_plan))
                 _set_msgs("plan", msgs + _saved(status))
         st.rerun()

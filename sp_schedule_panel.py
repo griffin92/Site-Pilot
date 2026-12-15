@@ -34,11 +34,12 @@ import sp_projects as projects
 import sp_schedule as schedule
 import sp_schedule_import as sched_import
 import sp_schedcheck as schedcheck
+import sp_schedplan as schedplan
 
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-ORDER = ["#", "Task", "Standing", "Days", "After", "Start", "Finish", "Actual start", "Actual finish",
+ORDER = ["#", "Task", "Standing", "Days", "After", "Start", "Finish", "Slack", "Actual start", "Actual finish",
          "Days left", "Trade", "Not before", "Phase"]
-LOCKED = ["#", "Standing"]
+LOCKED = ["#", "Standing", "Slack"]
 
 _sorter = components.declare_component(
     "sp_sorter", path=os.path.join(os.path.dirname(os.path.abspath(__file__)), "sp_sort_component"))
@@ -140,6 +141,7 @@ CHART_CSS = """<style>
 .sch-bar { position:absolute; top:5px; height:10px; border-radius:3px; background:rgba(128,128,128,.62); }
 .sch-bar.done { background:#2E8B6F; } .sch-bar.started { background:#E8590C; }
 .sch-bar.due { outline:2px solid #D0021B; outline-offset:1px; }
+.sch-bar.crit { box-shadow: inset 0 -3px 0 #1F3A5F; }
 .sch-base { position:absolute; top:17px; height:3px; border-radius:2px; background:rgba(128,128,128,.55); }
 .sch-tick { position:absolute; top:0; bottom:0; border-left:1px solid rgba(128,128,128,.16); padding-left:3px;
             white-space:nowrap; opacity:.8; line-height:24px; }
@@ -191,13 +193,14 @@ def _chart(rows, today):
         out.append(
             f'<div class="sch-row"><div class="sch-name" title="{html.escape(t["task"])}"><b>{t["wbs"]}</b>'
             f'{html.escape(t["task"])}</div><div class="sch-track">{lines}{now}'
-            f'<div class="sch-bar {t["state"]}{" due" if due else ""}" style="left:{at(t["start"]):.2f}%;'
+            f'<div class="sch-bar {t["state"]}{" due" if due else ""}{" crit" if t.get("slack") == 0 else ""}" style="left:{at(t["start"]):.2f}%;'
             f'width:{wide(t["start"], t["end"]):.2f}%" title="{tip}"></div>{base}</div></div>')
     out.append("</div>")
     out.append('<div class="sch-key"><i style="background:#2E8B6F;margin-left:0"></i>finished'
                '<i style="background:#E8590C"></i>under way<i style="background:rgba(128,128,128,.62)"></i>'
                'not started<i style="background:transparent;outline:2px solid #D0021B"></i>waiting on an update'
                '<i style="background:rgba(128,128,128,.55);height:3px"></i>baseline'
+               '<i style="background:rgba(128,128,128,.62);box-shadow:inset 0 -3px 0 #1F3A5F"></i>drives the finish'
                '<i style="background:#D0021B;width:2px;height:12px"></i>today</div>')
     return "".join(out)
 
@@ -228,6 +231,8 @@ def _rows(found, today):
                     "Actual start": schedule.as_date(t.get("actual_start")),
                     "Actual finish": schedule.as_date(t.get("actual_finish")),
                     "Days left": t.get("remaining"), "Standing": _standing(t, today, found["hols"]),
+                    "Slack": "" if t.get("slack") is None else "Drives the finish" if t["slack"] == 0
+                    else f"{t['slack']} day{'s' if t['slack'] != 1 else ''}",
                     "Trade": t.get("trade", ""), "Not before": schedule.as_date(t.get("not_before")),
                     "Phase": t.get("phase", "")})
     return out
@@ -605,22 +610,82 @@ def _add_line(proj, plan, found, dirty, today):
 _LEVEL = {schedcheck.FIX: ":red[**Fix**]", schedcheck.CHECK: ":orange[**Check**]", schedcheck.MISSING: ":blue[**Missing**]"}
 
 
-def _sequence_check(proj, rows):
-    """What the order and timing of the lines get wrong, in words (sp_schedcheck).
-    A check or a missing item the superintendent has looked into can be set
-    aside; a wrong order cannot, only corrected."""
-    findings = schedcheck.check(rows, jobtype.residential(proj))
+def _sequence_check(proj, plan, found, today):
+    """What the order and timing of the lines get wrong, in words (sp_schedcheck);
+    what the draft found on the drawings that no line covers (sp_schedplan); and
+    which lines are waiting on work they do not depend on. A check or a missing
+    item the superintendent has looked into can be set aside; a wrong order
+    cannot, only corrected."""
+    rows = found["rows"]
+    findings = (schedcheck.check(rows, jobtype.residential(proj))
+                + schedplan.coverage_findings(plan.get("scope"), rows))
     aside = set(proj.get("sched_checked") or [])
     shown = [f for f in findings if f["level"] == schedcheck.FIX or f["key"] not in aside]
+    # Lines waiting on the other half of the job are untangled TOGETHER. A
+    # chain that runs inside-outside-inside carries real order in its wrong
+    # links (paint behind grading behind brick behind drywall): move the brick
+    # alone and the paint would follow it ahead of the drywall. So every such
+    # link is replaced at once, the result is tried, and it is offered only if
+    # something really starts sooner.
+    moves, relinked, after_all = [], None, None
+    cross = [s for s in schedcheck.sooner(rows) if s["key"] not in aside]
+    if cross:
+        tasks = [dict(t) for t in plan["tasks"]]
+        for s in cross:
+            for t in tasks:
+                if t["wbs"] == s["wbs"]:
+                    t["predecessors"] = [q for q in t.get("predecessors") or [] if q not in s["drop"]] + s["add"]
+        relinked = schedule.revise(plan, tasks=tasks, edited=True)
+        after_all = schedule.standing(relinked, today)
+        if after_all and after_all["cycles"] <= found["cycles"]:
+            for s in cross:
+                was = next(t for t in rows if t["wbs"] == s["wbs"])
+                now = next(t for t in after_all["rows"] if t["wbs"] == s["wbs"])
+                gain = (schedule.business_days_between(now["start"], was["start"], found["hols"])
+                        or -schedule.business_days_between(was["start"], now["start"], found["hols"]))
+                moves.append((s, gain, now))
+        if not any(g >= 3 for _, g, _ in moves):
+            moves = []
     hidden = len(findings) - len(shown)
-    if not findings:
+    if not findings and not moves:
         return
-    label = schedcheck.headline(shown) or "nothing left to look at"
-    with st.expander(f"Sequence check: {label}", expanded=bool(st.session_state.get("_sch_chk_open"))):
+    label = ", ".join(x for x in (schedcheck.headline(shown), f"{len(moves)} could start sooner" if moves else "") if x)
+    with st.expander(f"Sequence check: {label or 'nothing left to look at'}",
+                     expanded=bool(st.session_state.get("_sch_chk_open"))):
         st.caption("The order and timing of the lines, checked against how the work goes together. No AI: it reads "
                    "the task names and compares the dates, so the same schedule always gets the same answer. It "
                    "knows nothing of quantities, so it cannot say whether a duration is long enough.")
-        for i, f in enumerate(shown):
+        if moves:
+            sooner_by = (found["finish"] - after_all["finish"]).days
+            was_bad = {f["key"] for f in findings if f["level"] == schedcheck.FIX}
+            new_bad = [f for f in schedcheck.check(after_all["rows"], jobtype.residential(proj))
+                       if f["level"] == schedcheck.FIX and f["key"] not in was_bad]
+            c_t, c_b = st.columns([6, 1.3], vertical_alignment="center")
+            c_t.markdown(":green[**Sooner**] · **" + (f"{len(moves)} lines are" if len(moves) != 1 else "1 line is")
+                         + " waiting on work in the other half of the job**  \nOnce the building is dried in, the "
+                         "outside (masonry, siding, gutters, stormwater, rough grading) and the inside (rough-ins "
+                         "through finishes) do not depend on each other. Re-linked so each waits only for its own:"
+                         + "".join(f"  \n• Line {s['wbs']} {s['task'] if 'task' in s else ''}".rstrip()
+                                   + f" starts **{_md(now['start'])}**, "
+                                   + (f"{_days(gain)} sooner" if gain > 0 else f"{_days(-gain)} later, behind the work it "
+                                      f"really follows" if gain < 0 else "the same day")
+                                   + f" (follows {', '.join(map(str, s['add'])) or 'its other links'} in place of "
+                                     f"{', '.join(map(str, s['drop']))})." for s, gain, now in moves)
+                         + "  \n" + (f"**The finish comes in by {_days(sooner_by)}, to {_mdy(after_all['finish'])}.**"
+                                     if sooner_by > 0 else "The finish does not move: other lines still drive it.")
+                         + "".join(f"  \n:red[It would also cause:] {f['title']}" for f in new_bad[:3]))
+            if c_b.button("Re-link them", key="sch_soon_go", help="Changes what these lines follow, as listed. The "
+                                                               "schedule as it is now is kept under Earlier versions."):
+                _saved(store_plan(proj["id"], relinked, plan_label(relinked, f"{len(moves)} lines re-linked")),
+                       f"**{len(moves)} line{'s' if len(moves) != 1 else ''} re-linked.** "
+                       + (f"The finish is now {_mdy(after_all['finish'])}." if sooner_by else ""))
+                st.session_state["_sch_chk_open"] = True
+                st.rerun()
+            if c_b.button("Leave them", key="sch_soon_no"):
+                projects.update_project(proj["id"], sched_checked=sorted(aside | {s["key"] for s, _, _ in moves}))
+                st.session_state["_sch_chk_open"] = True
+                st.rerun()
+        for f in shown:
             lines = ", ".join(str(n) for n in f["lines"][:10]) + (" ..." if len(f["lines"]) > 10 else "")
             c_t, c_b = st.columns([6, 1.3], vertical_alignment="center")
             c_t.markdown(f"{_LEVEL[f['level']]} · **{f['title']}**  \n{f['why']}"
@@ -630,9 +695,9 @@ def _sequence_check(proj, rows):
                 projects.update_project(proj["id"], sched_checked=sorted(aside | {f["key"]}))
                 st.session_state["_sch_chk_open"] = True
                 st.rerun()
-        if hidden:
+        if hidden or aside:
             c_t, c_b = st.columns([6, 1.3], vertical_alignment="center")
-            c_t.caption(f"{hidden} set aside as looked into.")
+            c_t.caption(f"{len(aside)} set aside as looked into.")
             if c_b.button("Show them again", key="sch_chk_back"):
                 projects.update_project(proj["id"], sched_checked=[])
                 st.session_state["_sch_chk_open"] = True
@@ -730,7 +795,11 @@ def render(proj, view=None):
                        "from the date you update through.")
         for n in (plan.get("notes") or [])[:6]:
             st.caption("• " + n)
-        _sequence_check(proj, found["rows"])
+        if found.get("driving"):
+            st.caption(f"**{found['driving']} of {len(found['rows']) - found['done']} lines still to do drive the finish** "
+                       f"(the bars underlined in the chart). A day lost on one of those is a day lost at the end. "
+                       f"The **Slack** column shows how far each of the others can slip.")
+        _sequence_check(proj, plan, found, today)
         if found["cycles"]:
             st.warning(f"{found['cycles']} task(s) follow each other in a loop; the link that closes each "
                        f"loop was ignored. Check their **After** numbers.")
@@ -760,6 +829,10 @@ def render(proj, view=None):
             "Days left": st.column_config.NumberColumn(min_value=1, max_value=400, step=1, width=82,
                                                        help="For work under way: working days still to go, "
                                                             "counted from the date you update through."),
+            "Slack": st.column_config.TextColumn(width=118, help="Working days this line can slip before the finish "
+                                                 "date moves, worked out from the links. “Drives the finish” "
+                                                 "means none: a day lost here is a day lost at the end. A line "
+                                                 "with slack is one you can start later, or stack other work beside."),
             "Standing": st.column_config.TextColumn(width=170, help="Worked out from the rest of the line. "
                                                     "“Later” and “earlier” are against the baseline. "
                                                     "Red is waiting on you: it was due and nobody has said whether it happened."),

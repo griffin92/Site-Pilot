@@ -398,6 +398,83 @@ def check(rows, residential=True):
     return out
 
 
+# ---------------------------------------------------------------- stacking
+
+_INSIDE = {"rough", "rough_insp", "insulation", "insul_insp", "drywall", "drywall_hang", "tile", "cabinets",
+           "countertops", "paint", "trim_out", "plumbing_trim", "wet_proof"}
+_OUTSIDE = {"masonry", "paint_masonry", "gutters", "stormwater"}
+_OUTSIDE_RX = re.compile(r"siding|exterior trim|rough grad|soil (profile|prep|remediat)|retaining wall", re.I)
+_ENDS = {"final", "closeout", "inspection", "controls_off", "seeding", "driveway", "long_lead", "allowance"}
+
+
+def _track(t):
+    """'inside', 'outside' or None for work that belongs to neither (or that
+    properly waits on both: finals, the driveway, seeding)."""
+    k = t["_k"]
+    if k & _ENDS and not k & {"rough_insp", "insul_insp"}:
+        return None
+    if k & _OUTSIDE or _OUTSIDE_RX.search(t["task"]):
+        return "outside"
+    if k & _INSIDE:
+        return "inside"
+    return None
+
+
+def sooner(rows):
+    """Lines that are waiting on work in the other half of the job.
+
+    After the building is dried in, the outside (masonry, siding, gutters,
+    stormwater structures, rough grading) and the inside (rough-ins through
+    finishes) do not depend on each other. A draft often chains them anyway,
+    one line after the next, and the job comes out weeks longer than it has
+    to. Each suggestion says which link to drop and what the line really
+    waits for. Whether it is worth doing is for the page to work out, by
+    trying it, and for the superintendent to decide.
+
+    -> [{"wbs", "key", "title", "why", "drop": [numbers], "add": [numbers]}]"""
+    rows = [t for t in rows or [] if t.get("start") and t.get("end") and t.get("task")]
+    if len(rows) < 8:
+        return []
+    for t in rows:
+        t["_k"] = kinds_of(t["task"])
+    by = {t["wbs"]: t for t in rows}
+    of = lambda k: [t for t in rows if k in t["_k"]]
+    dry = of("dry_in") or of("roofing") + of("windows")
+    gate = max(dry, key=lambda t: t["end"]) if dry else None
+    fill = max(of("backfill"), key=lambda t: t["end"]) if of("backfill") else None
+    out = []
+    for t in rows:
+        mine = _track(t)
+        if not mine or t.get("state") in ("done", "started"):
+            continue
+        preds = [p for p in t.get("predecessors") or [] if p in by]
+        other = [p for p in preds if _track(by[p]) and _track(by[p]) != mine]
+        if not other:
+            continue
+        # What it really waits for: the last line of its own half of the job
+        # listed above it, or failing that the point the building is dried in
+        # (for stormwater structures, the backfill).
+        own = [x for x in rows if x["wbs"] < t["wbs"] and _track(x) == mine and x["end"] < t["start"]]
+        g = (max(own, key=lambda x: x["wbs"]) if own else
+             fill if (mine == "outside" and "stormwater" in t["_k"] and fill) else gate)
+        rest = [p for p in preds if p not in other]
+        add = [g["wbs"]] if g and not rest and g["wbs"] != t["wbs"] and g["end"] < t["start"] else []
+        if not rest and not add:
+            continue
+        names = ", ".join(f"{p} {by[p]['task'][:40]}" for p in other[:3])
+        out.append({"wbs": t["wbs"], "task": t["task"][:60], "key": "sooner-" + _key(t["task"]), "drop": other, "add": add,
+                    "title": f"Line {t['wbs']} {t['task'][:60]} is waiting on {mine == 'outside' and 'inside' or 'outside'} work",
+                    "why": f"It follows line {names}. {mine.capitalize()} work and "
+                           f"{'inside' if mine == 'outside' else 'outside'} work do not depend on each other once the "
+                           f"building is dried in"
+                           + (f"; what it needs is line {g['wbs']} {g['task'][:40]}." if add else
+                              f"; its other link{'s' if len(rest) != 1 else ''} ({', '.join(map(str, rest))}) "
+                              f"{'are' if len(rest) != 1 else 'is'} enough.")})
+    for t in rows:
+        t.pop("_k", None)
+    return out
+
+
 def counts(findings):
     return {lv: sum(1 for f in findings if f["level"] == lv) for lv in (FIX, CHECK, MISSING)}
 
@@ -423,6 +500,8 @@ SEQUENCE RULES. The schedule you write is checked against these and each breach 
 - Cabinets after drywall is finished and primed; countertops 7 to 10 working days after cabinets are set (template, fabricate, install); plumbing trim-out after countertops; wet-area waterproofing and its flood test before tile.
 - Underpinning: excavate only to the pits, underpin in the engineer's alternating sequence with an engineer's inspection hold, then finish the excavation.
 - Backfill foundation walls only after they have cured and, where they retain soil, after the first floor framing is on or bracing is in.
+- PARALLEL TRACKS. A job is not one line of tasks. Once the foundation is in, site and stormwater work can run beside the framing. Once the building is dried in (roof on, windows in) three tracks run AT THE SAME TIME: the exterior shell (masonry, siding, exterior trim, gutters), the interior (rough-ins through finishes), and site work that the heavy trades will not undo (stormwater structures, rough grading and soil preparation away from the access route). Give each task as its prerequisites ONLY the tasks that must physically be finished before it can start, and say "can run alongside" for the rest. Never make exterior or site work wait for interior work, or the reverse, unless one truly blocks the other.
+- Split grading: rough grading and soil preparation can follow backfill and dry-in; FINAL grading, seeding and planting wait for the masonry, exterior trim, gutters, driveway and the last heavy deliveries.
 - Include, wherever the drawings call for the work: ordering and delivery of long-lead items (trusses, steel, windows, exterior doors, garage doors, cabinets) with realistic lead times; gutters and downspouts; garage doors; retaining walls and site drains; every stormwater facility shown and its as-built certification; replacement of existing windows and alterations inside the existing house; an owner walkthrough before drywall; a punch list period; final cleaning.
 - Where excavation, concrete or masonry falls between December and mid-March, add a line named "Weather allowance" after that stretch rather than assuming none.
 """

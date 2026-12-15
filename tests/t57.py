@@ -14,7 +14,7 @@ d = lambda n: (S0 + timedelta(days=n)).strftime("%m/%d/%Y")
 for r in [(1, "Demo", d(0), d(4), "", 1, "Demolition"), (2, "Framing", d(7), d(11), "1", 1, "Framing"), (3, "MEP rough-in", d(14), d(18), "2", 0.5, "Electrical"),
           (4, "Above-ceiling inspection", d(21), d(21), "3", 0, ""), (5, "Drywall", d(22), d(28), "4", 0, "Drywall"), (6, "Finishes", d(29), d(42), "5", 0, "Painting")]: ws.append(list(r))
 wb.save(f"{S}/t57_in.xlsx")
-X = {"Task": 180, "Days": 480, "After": 548, "Actual start": 835, "Actual finish": 935, "Days left": 1026}
+X = {"Task": 180, "Days": 480, "After": 548, "Actual start": 953, "Actual finish": 1053, "Days left": 1144}   # past the Slack column (118 wide)
 with sync_playwright() as p:
     b = p.chromium.launch(); pg = b.new_context(viewport={"width":1536,"height":1100}, color_scheme="dark", accept_downloads=True).new_page()
     errs=[]; pg.on("pageerror", lambda e: errs.append(str(e)))

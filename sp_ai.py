@@ -259,6 +259,20 @@ def set_read(key, pages):
     _page_text.clear()
 
 
+def _beside(seen, words):
+    """The words read from a picture of the sheet that are not already there as
+    real text. A sheet with a real title block and a drawing made of shapes has
+    both, and the real text is the better reading where the two overlap."""
+    if not words:
+        return list(seen)
+    taken = set()
+    for _, x, y, w, h in words:
+        for gx in range(int(x * 4), int((x + w) * 4) + 1):
+            for gy in range(int(y * 4), int((y + h) * 4) + 1):
+                taken.add((gx, gy))
+    return [s for s in seen if (int((s[1] + s[3] / 2) * 4), int((s[2] + s[4] / 2) * 4)) not in taken]
+
+
 def _reference_words(words):
     """Keep what a reference is built from: anything with a digit, one- and
     two-character tags, and SCALE, which marks a view's title."""
@@ -294,8 +308,8 @@ def _page_words(key, page_num, _file_bytes):
         if len(words) >= 12000:
             break
     seen = read_pages(key).get(int(page_num))
-    if seen and len(words) < 6:
-        return _reference_words(seen)                 # no text of its own: what was read from the picture
+    if seen:
+        return (words + _reference_words(_beside(seen, words)))[:12000]   # plus what was read from the picture
     return words
 
 
@@ -326,8 +340,8 @@ def _page_text(key, page_num, _file_bytes):
         if len(words) >= 60000:
             break
     seen = read_pages(key).get(int(page_num))
-    if seen and len(words) < 6:
-        return list(seen)
+    if seen:
+        return words + _beside(seen, words)
     return words
 
 
