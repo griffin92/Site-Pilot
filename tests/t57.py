@@ -81,7 +81,7 @@ with sync_playwright() as p:
     print("workbook:", dl.value.suggested_filename, "| updated through:", str(wv["D5"].value)[:10], "| first rows:", [(wv.cell(r, 2).value, str(wv.cell(r, 4).value)[:10], wv.cell(r, 8).value) for r in (7, 8, 9)])
     # ---- the pages that read it
     tab("Today"); exc(pg, "today"); txt = main.locator('[data-testid="stTabPanel"]:visible').inner_text().replace("\n", " / ")
-    print("Today's schedule box:", txt[txt.index("Schedule ·") - 2: txt.index("OPEN SCHEDULE") + 13] if "Schedule ·" in txt else "!! not there")
+    print("Today's schedule box:", txt[txt.index("Schedule ·") - 2: txt.upper().index("OPEN SCHEDULE") + 13] if "Schedule ·" in txt else "!! not there")
     sb = pg.locator('section[data-testid="stSidebar"]'); sb.get_by_role("tab", name="Plan").click(); settle(pg, 1.5)
     print("AI panel: asks before replacing a kept schedule:", sb.get_by_text("Replace the schedule this project is being run from").count() == 1, "| Generate disabled:", sb.get_by_role("button", name="Generate Timeline").is_disabled(), "| no re-date offer:", sb.get_by_role("button", name=re.compile("Re-date")).count() == 0)
     print("   panel summary:", sb.locator(".kv").first.inner_text().replace("\n", " / ")[:170])

@@ -33,7 +33,7 @@ with sync_playwright() as p:
     open_project(pg, name="Tidy Job"); settle(pg, 4)
     names = [t.inner_text().strip() for t in outer(pg).all()]
     ok(names == ["Today", "Drawings", "Schedule", "Field", "Site", "Office", "Team"], f"seven groups along the top ({names})")
-    ok(pg.locator(".title-line").count() == 1 and pg.locator(".title-block").count() == 0 and pg.locator(".title-line").inner_text().startswith("Tidy Job"), "the header is one line with the job's name")
+    ok(pg.locator(".title-line").count() == 1 and pg.locator(".title-block").count() == 0 and pg.locator(".title-line").inner_text().upper().startswith("TIDY JOB"), "the header is one line with the job's name")
     ok(pg.get_by_role("button", name="2nd screen").count() == 0 and pg.get_by_role("button", name="Tutorial").count() == 0, "second screen and tutorial are off the header")
     sel = [t.inner_text().strip() for t in pg.locator(f'{MAIN} [role="tab"][aria-selected="true"]:visible').all()]
     ok(sel[:2] == ["Drawings", "Plan Room"], f"a set just named opens on the plan room ({sel})")

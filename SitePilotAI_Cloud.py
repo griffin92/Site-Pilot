@@ -126,7 +126,7 @@ keep = _m["sp_keep"]
 ocr = _m["sp_ocr"]
 backup = _m["sp_backup"]
 
-st.markdown(THEME_CSS, unsafe_allow_html=True)
+st.markdown(THEME_CSS + ui.theme_css(), unsafe_allow_html=True)
 
 
 # ------------------------------------------------------------------ helpers
@@ -1762,6 +1762,7 @@ def _draw_grouped():
     for g, pages in GROUPS:
         if st.session_state.get("sub_" + g) not in pages:
             st.session_state.pop("sub_" + g, None)      # the plan or kind of job changed
+    st.markdown(ui.rail_css([g for g, _ in GROUPS]), unsafe_allow_html=True)
     try:
         outer = st.tabs([g for g, _ in GROUPS], key="main_group", on_change="rerun")
         tracked = True

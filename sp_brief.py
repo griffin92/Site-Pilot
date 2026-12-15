@@ -10,6 +10,7 @@ records, so it is instant, costs nothing, and can't be wrong in a way the
 tab it points to isn't. Each section says where its numbers come from and
 opens that tab.
 """
+import html
 from datetime import date, datetime, timedelta
 
 import streamlit as st
@@ -319,7 +320,7 @@ def gather(proj, today=None):
         on = [("Today: " if t["state"] == "todo" else "Under way: ") + _clip(t["task"], 70) for t in sched["on"]]
         out.append({"title": "Schedule", "tab": "Schedule", "tone": "watch" if sched["need"] else "info",
                     "count": len(sched["need"]) or len(on), "lines": sched["need"] + on,
-                    "clear": "Nothing on the schedule for today."})
+                    "clear": "Nothing on the schedule for today.", "found": sched["found"]})
         ahead = lookahead.brief(proj, today)
         if ahead:
             found = ahead["found"]
@@ -359,6 +360,51 @@ def as_text(proj, sections, weather, today):
     return "\n".join(lines)
 
 
+def _tiles(sections, today):
+    """The four numbers across the top of the page, and this week's work as
+    bars. Counted from the same sections the cards below are made of."""
+    esc = lambda s: html.escape(str(s))
+    act = sum(s["count"] for s in sections if s["tone"] == "act" and s["lines"])
+    watch = sum(s["count"] for s in sections if s["tone"] == "watch" and s["lines"])
+    found = next((s.get("found") for s in sections if s.get("found")), None)
+    tiles = [("Needs you", str(act), ("late", "late or waiting on you") if act else ("good", "nothing late")),
+             ("Coming up", str(watch), ("soon", "to keep an eye on") if watch else ("", "nothing flagged"))]
+    week = ""
+    if found and found.get("rows"):
+        rows = found["rows"]
+        start, finish = found["start"], found["finish"]
+        moved = found.get("moved")
+        tiles.append(("Finish", f"{finish:%b} {finish.day}",
+                      ("late", f"{moved} day{'s' if moved != 1 else ''} past the baseline") if moved and moved > 0
+                      else ("good", "on the baseline") if moved is not None
+                      else ("", f"{finish:%Y}")))
+        total = max(1, -(-((finish - start).days + 1) // 7))
+        now = min(total, max(1, (today - start).days // 7 + 1)) if today >= start else 0
+        done = sum(1 for t in rows if t.get("state") == "done")
+        tiles.append(("Week", f"{now} of {total}" if now else f"{total} weeks",
+                      ("", f"{round(100 * done / len(rows))}% of lines finished" if now
+                       else f"starts {start:%b} {start.day}")))
+        soon = [t for t in rows if t.get("state") != "done" and t["start"] <= today + timedelta(days=7)
+                and t["end"] >= today][:6]
+        bars = []
+        for t in soon:
+            span = max(1, (t["end"] - t["start"]).days + 1)
+            share = 0 if today < t["start"] else min(100, round(100 * ((today - t["start"]).days + 1) / span))
+            when = (f"{t['start']:%a} {t['start'].day}" if t["start"] > today else f"to {t['end']:%a} {t['end'].day}")
+            bars.append(f'<div class="w-row"><div class="w-name">{esc(_clip(t["task"], 60))}'
+                        f'<span class="w-when">{when}</span></div>'
+                        f'<div class="w-bar"><div style="width:{share}%"></div></div></div>')
+        if bars:
+            week = '<div class="module-tag">This week</div><div class="sp-week">' + "".join(bars) + "</div>"
+    else:
+        tiles.append(("Finish", "—", ("", "no schedule yet")))
+    out = ['<div class="sp-tiles">']
+    for label, value, (tone, note) in tiles:
+        out.append(f'<div class="sp-tile"><div class="t-label">{esc(label)}</div><div class="t-value">{esc(value)}</div>'
+                   f'<div class="t-note {tone}">{esc(note)}</div></div>')
+    return "".join(out) + "</div>" + week
+
+
 def render(proj):
     today = date.today()
     st.markdown(f'<div class="section-title">{_day(today)}</div>', unsafe_allow_html=True)
@@ -383,6 +429,8 @@ def render(proj):
         st.warning("Nothing is late. A few things are coming up.")
     else:
         st.success("Nothing is late and nothing is waiting on you.")
+
+    st.markdown(_tiles(sections, today), unsafe_allow_html=True)
 
     cols = st.columns(2)
     for k, s in enumerate(sections):

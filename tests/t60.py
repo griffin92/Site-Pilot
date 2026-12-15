@@ -82,7 +82,7 @@ with sync_playwright() as p:
     form.locator("input[type=number]").first.fill("15")
     cb = form.locator('input[role="combobox"]').last; cb.click(); time.sleep(.4); cb.fill("2"); time.sleep(.5); pg.get_by_role("option").first.click(); time.sleep(.4)
     pg.screenshot(path=f"{S}/tm1.png")
-    form.get_by_role("button", name="Save ticket").click(); settle(pg, 3); exc(pg, "tm-save")
+    form.get_by_role("button", name="Save ticket").click(); settle(pg, 5); exc(pg, "tm-save")
     print("ticket:", panel().locator('[data-testid="stAlert"]').first.inner_text()[:170])
     tk = json.load(open(DBF))["tm_tickets"][f"{pid}_1"]
     ok("the ticket is stored as typed and totals $862.50", ch.ticket_total(tk)["total"] == 862.5 and len(tk["labor"]) == 2 and tk["labor"][1] == {"who": "Laborer", "hrs": 2.5, "rate": 60.0} and tk["material"][0]["what"] == "Concrete patch" and tk["change"] == 2 and tk["directed_by"].startswith("Dana"), tk)
@@ -92,7 +92,7 @@ with sync_playwright() as p:
     path = f"{S}/t60_ticket.pdf"; dl.value.save_as(path); text = subprocess.run(["pdftotext", "-layout", path, "-"], capture_output=True).stdout.decode()
     ok("ticket PDF: the lines, the total, and what a signature means", all(w in text for w in ("T&M TICKET 1", "Carpenter", "Concrete patch", "$862.50", "Markup 15%", "not agreement on price")), text[:500])
     subprocess.run(["pdftoppm", "-r", "70", "-png", "-f", "1", "-l", "1", path, f"{S}/t60_ticket"])
-    form = panel().locator('[data-testid="stForm"]').first; form.get_by_placeholder("Owner's rep who signed the ticket").fill("Dana Reyes"); form.get_by_role("button", name="Save ticket").click(); settle(pg, 3)
+    form = panel().locator('[data-testid="stForm"]').first; form.get_by_placeholder("Owner's rep who signed the ticket").fill("Dana Reyes"); time.sleep(.8); form.get_by_role("button", name="Save ticket").click(); settle(pg, 5)
     ok("recorded as signed", json.load(open(DBF))["tm_tickets"][f"{pid}_1"]["signed_by"] == "Dana Reyes" and "Not signed 0" in " | ".join(stats()), stats())
     # ---- back on the log: price the change from its ticket, and the request
     panel().locator(".st-key-chg_view").get_by_text("Change log", exact=True).click(); settle(pg, 2.5)
@@ -121,7 +121,7 @@ with sync_playwright() as p:
     ok("approving moves the money into the contract and stamps the date", row(1)["status"] == "Approved" and row(1)["decided"] == today.isoformat() and "Approved changes $4,200 1 change" in st_ and "Revised contract $854,200" in st_ and "With the owner $0" in st_, st_)
     # ---- elsewhere
     tab("Today"); exc(pg, "today"); txt = panel().inner_text().replace("\n", " / ")
-    print("Today:", txt[txt.index("Changes ·") - 2: txt.index("OPEN CHANGES") + 12][:420] if "Changes ·" in txt else "!! no Changes box")
+    print("Today:", txt[txt.index("Changes ·") - 2: txt.upper().index("OPEN CHANGES") + 12][:420] if "Changes ·" in txt else "!! no Changes box")
     ok("Today leads with the money that is going ahead unsigned", "of work is going ahead on changes nobody has approved" in txt and "Give written notice by" in txt, txt[:300])
     a0 = nruns(); time.sleep(4); print("idle re-runs on Today:", nruns() - a0)
     print("errors", errs[:3]); b.close()

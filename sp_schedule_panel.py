@@ -142,9 +142,9 @@ CHART_CSS = """<style>
 .sch-name b { opacity:.55; font-weight:600; margin-right:5px; }
 .sch-track { flex:1 1 auto; position:relative; height:100%; min-width:260px; }
 .sch-bar { position:absolute; top:5px; height:10px; border-radius:3px; background:rgba(128,128,128,.62); }
-.sch-bar.done { background:#2E8B6F; } .sch-bar.started { background:#E8590C; }
+.sch-bar.done { background:#2E9E6B; } .sch-bar.started { background:var(--text-color); }
 .sch-bar.due { outline:2px solid #D0021B; outline-offset:1px; }
-.sch-bar.crit { box-shadow: inset 0 -3px 0 #1F3A5F; }
+.sch-bar.crit { box-shadow: inset 0 -3px 0 var(--text-color); }
 .sch-base { position:absolute; top:17px; height:3px; border-radius:2px; background:rgba(128,128,128,.55); }
 .sch-tick { position:absolute; top:0; bottom:0; border-left:1px solid rgba(128,128,128,.16); padding-left:3px;
             white-space:nowrap; opacity:.8; line-height:24px; }
@@ -199,8 +199,8 @@ def _chart(rows, today):
             f'<div class="sch-bar {t["state"]}{" due" if due else ""}{" crit" if t.get("slack") == 0 else ""}" style="left:{at(t["start"]):.2f}%;'
             f'width:{wide(t["start"], t["end"]):.2f}%" title="{tip}"></div>{base}</div></div>')
     out.append("</div>")
-    out.append('<div class="sch-key"><i style="background:#2E8B6F;margin-left:0"></i>finished'
-               '<i style="background:#E8590C"></i>under way<i style="background:rgba(128,128,128,.62)"></i>'
+    out.append('<div class="sch-key"><i style="background:#2E9E6B;margin-left:0"></i>finished'
+               '<i style="background:var(--text-color)"></i>under way<i style="background:rgba(128,128,128,.62)"></i>'
                'not started<i style="background:transparent;outline:2px solid #D0021B"></i>waiting on an update'
                '<i style="background:rgba(128,128,128,.55);height:3px"></i>baseline'
                '<i style="background:rgba(128,128,128,.62);box-shadow:inset 0 -3px 0 #1F3A5F"></i>drives the finish'

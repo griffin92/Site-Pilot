@@ -242,238 +242,217 @@ MATCH_DPI = 130              # resolution look-alike symbols are searched at (10
 # read true.
 THEME_CSS = """
 <style>
-@import url('https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500;600&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap');
 
+/* THE LOOK. Greyscale: ink on white by day, white on near-black by night, and
+   nothing else. Colour is kept for one job only -- saying how something
+   stands (late, coming up, done) -- so that when red does appear it is read.
+   Light and dark follow the device (or Streamlit's own Settings), and every
+   rule below is written against the theme's own variables so it holds in both. */
+/* Streamlit does not hand its theme to a stylesheet, so the two inks are named
+   here: by the device's setting first, and then (sp_ui.theme_css) by whichever
+   theme the page is really showing, which a person can change in Settings. */
+:root { --text-color: #111113; --background-color: #FFFFFF; --secondary-background-color: #F4F4F5; }
+@media (prefers-color-scheme: dark) {
+    :root { --text-color: #EDEDEE; --background-color: #0A0A0B; --secondary-background-color: #161618; }
+}
 :root {
-    --sp-navy: #0E1B2E;
-    --sp-navy-2: #1B2A42;
-    --sp-steel: #52627A;
-    --sp-ink: #10151C;
-    --sp-safety: #E8590C;
-    --sp-verified: #1F7A4D;
-    --sp-alert: #C0392B;
-    --sp-border: rgba(130, 145, 165, 0.30);
-    --sp-surface: #F3F5F7;
+    --sp-line: color-mix(in srgb, var(--text-color) 14%, transparent);
+    --sp-line-2: color-mix(in srgb, var(--text-color) 26%, transparent);
+    --sp-dim: color-mix(in srgb, var(--text-color) 58%, transparent);
+    --sp-wash: color-mix(in srgb, var(--text-color) 5%, transparent);
+    --sp-wash-2: color-mix(in srgb, var(--text-color) 10%, transparent);
+    --sp-late: #D64545;
+    --sp-soon: #C98A1B;
+    --sp-good: #2E9E6B;
+    /* names kept from the old sheet, for the pages that still use them */
+    --sp-steel: var(--sp-dim); --sp-border: var(--sp-line); --sp-safety: var(--text-color);
+    --sp-verified: var(--sp-good); --sp-alert: var(--sp-late); --sp-navy: var(--text-color); --sp-ink: #111113;
 }
 
-html, body, [class*="css"] { font-family: 'IBM Plex Sans', sans-serif; }
-h1, h2, h3 { font-family: 'Space Grotesk', sans-serif; letter-spacing: -0.02em; }
+html, body, [class*="css"], .stApp { font-family: 'Inter', -apple-system, 'Segoe UI', sans-serif; font-feature-settings: 'tnum' 1, 'cv11' 1; }
+h1, h2, h3, h4 { font-family: 'Inter', sans-serif; font-weight: 500 !important; letter-spacing: -0.02em; }
 
-/* Tighten the default Streamlit padding -- the viewer needs the room */
-.block-container { padding-top: 2.6rem; padding-bottom: 2rem; max-width: 100%; }
-/* The component iframe is the drawing: no stray gap under it */
+.block-container { padding-top: 2.4rem; padding-bottom: 5rem; max-width: 100%; }
 iframe[title="sp_viewer.sp_plan_viewer"] { display: block; }
 
-/* ---- Buttons ----
-   Two weights, used deliberately: PRIMARY (solid safety orange) is the one
-   thing a panel is for -- run, generate, download. Everything else is
-   SECONDARY, an outline that takes its colour from the theme. When every
-   button was orange, nothing was. */
+/* ---- Buttons: one solid (the thing the page is for), the rest hairline ---- */
 .stButton button, .stDownloadButton button, .stFormSubmitButton button,
 button[data-testid^="stBaseButton-primary"], button[data-testid^="stBaseButton-secondary"] {
-    border-radius: 3px;
-    font-family: 'IBM Plex Mono', monospace;
-    font-weight: 600;
-    font-size: 0.76em;
-    letter-spacing: 0.04em;
-    text-transform: uppercase;
-    min-height: 2.6em;
-    white-space: nowrap;
-    transition: filter 0.15s ease, box-shadow 0.15s ease, background-color 0.15s ease;
+    border-radius: 8px; font-family: 'Inter', sans-serif; font-weight: 500; font-size: 0.86em;
+    letter-spacing: 0; text-transform: none; min-height: 2.5em; white-space: nowrap;
+    transition: background-color 0.12s ease, border-color 0.12s ease, opacity 0.12s ease;
 }
 .stButton>button[kind="primary"], .stDownloadButton>button[kind="primary"],
 .stFormSubmitButton>button[kind="primaryFormSubmit"],
 button[data-testid="stBaseButton-primary"], button[data-testid="stBaseButton-primaryFormSubmit"] {
-    background-color: var(--sp-safety); color: #ffffff; border: 1px solid var(--sp-safety);
+    background-color: var(--text-color); color: var(--background-color); border: 1px solid var(--text-color);
 }
 .stButton>button[kind="primary"]:hover, .stDownloadButton>button[kind="primary"]:hover,
 button[data-testid="stBaseButton-primary"]:hover, button[data-testid="stBaseButton-primaryFormSubmit"]:hover {
-    filter: brightness(1.08); box-shadow: 0 2px 10px rgba(232, 89, 12, 0.28); color: #ffffff; border-color: var(--sp-safety);
+    opacity: 0.84; color: var(--background-color); border-color: var(--text-color);
 }
 .stButton>button[kind="secondary"], .stDownloadButton>button[kind="secondary"],
 .stFormSubmitButton>button[kind="secondaryFormSubmit"],
 button[data-testid="stBaseButton-secondary"], button[data-testid="stBaseButton-secondaryFormSubmit"] {
-    background-color: transparent; color: var(--text-color); border: 1px solid var(--sp-border);
+    background-color: transparent; color: var(--text-color); border: 1px solid var(--sp-line-2);
 }
 .stButton>button[kind="secondary"]:hover, .stDownloadButton>button[kind="secondary"]:hover,
 button[data-testid="stBaseButton-secondary"]:hover, button[data-testid="stBaseButton-secondaryFormSubmit"]:hover {
-    background-color: rgba(130, 145, 165, 0.14); color: var(--text-color); border-color: var(--sp-steel);
+    background-color: var(--sp-wash-2); color: var(--text-color); border-color: var(--sp-dim);
 }
 .stButton button:disabled, .stDownloadButton button:disabled { opacity: .38; }
 .stButton button p, .stDownloadButton button p, .stFormSubmitButton button p { font-size: inherit; font-weight: inherit; letter-spacing: inherit; }
 
-/* ---- Sidebar: the AI drawer ----
-   CONTRAST RULE, learned the hard way: never set a text colour on an element
-   whose background you don't also control. The earlier version forced light
-   text on everything in the sidebar (killing the uploader's Browse button),
-   then forced dark text on native buttons (which broke under a dark theme).
-   Both were half-fixes. Here every native widget gets BOTH a background and a
-   text colour, so contrast holds regardless of the viewer's theme. */
-section[data-testid="stSidebar"] { background-color: var(--sp-navy); border-right: 1px solid rgba(255,255,255,0.06); }
+/* ---- Fields: quiet until used ---- */
+[data-baseweb="input"], [data-baseweb="textarea"], [data-baseweb="select"] > div, [data-testid="stNumberInputContainer"] {
+    border-radius: 8px !important; border-color: var(--sp-line) !important; background-color: var(--sp-wash) !important;
+}
+[data-baseweb="input"]:focus-within, [data-baseweb="textarea"]:focus-within, [data-baseweb="select"] > div:focus-within {
+    border-color: var(--text-color) !important;
+}
+[data-baseweb="input"] > div, [data-baseweb="textarea"] > div, [data-baseweb="base-input"] { background-color: transparent !important; }
+input::placeholder, textarea::placeholder { color: var(--sp-dim) !important; opacity: 0.75 !important; }
+[data-testid="stWidgetLabel"] p { font-size: 0.8em; color: var(--sp-dim); }
+[data-testid="stFileUploaderDropzone"] { border-radius: 10px; border: 1px dashed var(--sp-line-2); background-color: var(--sp-wash); }
 
-/* Our own text, sitting directly on the navy */
-section[data-testid="stSidebar"] h1,
-section[data-testid="stSidebar"] h2,
-section[data-testid="stSidebar"] h3,
-section[data-testid="stSidebar"] label,
-section[data-testid="stSidebar"] small,
-section[data-testid="stSidebar"] div[data-testid="stMarkdownContainer"],
-section[data-testid="stSidebar"] div[data-testid="stCaptionContainer"] { color: #E8ECF1; }
-section[data-testid="stSidebar"] hr { border-color: rgba(255,255,255,0.1); }
-/* A row of actions under a finding (Draft RFI / Note / Dismiss) has to fit
-   three across a panel that is 300px wide by default. */
+/* ---- Tables, expanders, boxes: hairlines, no grey slabs ---- */
+[data-testid="stDataFrame"], [data-testid="stDataEditor"], [data-testid="stTable"] { border: 1px solid var(--sp-line); border-radius: 10px; overflow: hidden; }
+[data-testid="stExpander"] details { border: 1px solid var(--sp-line) !important; border-radius: 10px !important; background: transparent; }
+[data-testid="stExpander"] summary { font-weight: 500; }
+[data-testid="stExpander"] summary:hover { color: var(--text-color); background: var(--sp-wash); border-radius: 10px; }
+[data-testid="stVerticalBlockBorderWrapper"], [data-testid="stForm"] { border-color: var(--sp-line) !important; border-radius: 12px !important; }
+[data-testid="stPopoverBody"] { border-radius: 14px; border: 1px solid var(--sp-line); }
+hr { border-color: var(--sp-line) !important; }
+/* Notices keep their colour as a thin edge, not a slab */
+[data-testid="stAlertContainer"] { border-radius: 10px; background: var(--sp-wash) !important; border: 1px solid var(--sp-line); border-left-width: 3px; color: var(--text-color) !important; }
+[data-testid="stAlertContainer"] p, [data-testid="stAlertContainer"] li { color: var(--text-color) !important; }
+[data-testid="stAlertContentError"] { } 
+[data-testid="stAlertContainer"]:has([data-testid="stAlertContentError"]) { border-left-color: var(--sp-late); }
+[data-testid="stAlertContainer"]:has([data-testid="stAlertContentWarning"]) { border-left-color: var(--sp-soon); }
+[data-testid="stAlertContainer"]:has([data-testid="stAlertContentSuccess"]) { border-left-color: var(--sp-good); }
+[data-testid="stAlertContainer"]:has([data-testid="stAlertContentInfo"]) { border-left-color: var(--sp-dim); }
+
+/* ---- The AI panel (Streamlit's sidebar): the same surface, a step back ---- */
+section[data-testid="stSidebar"] { background-color: var(--secondary-background-color); border-right: 1px solid var(--sp-line); }
 section[data-testid="stSidebar"] [data-testid="stHorizontalBlock"] { gap: 6px; }
 section[data-testid="stSidebar"] [data-testid="stHorizontalBlock"] button {
-    font-size: 0.64em; letter-spacing: 0; padding: 0 5px; min-height: 2.7em; min-width: 0; gap: 2px;
+    font-size: 0.74em; padding: 0 6px; min-height: 2.5em; min-width: 0; gap: 2px;
 }
 section[data-testid="stSidebar"] [data-testid="stHorizontalBlock"] button p { font-size: inherit; }
 section[data-testid="stSidebar"] [data-testid="stHorizontalBlock"] button svg { width: 12px; height: 12px; flex: none; }
-section[data-testid="stSidebar"] [data-testid="stHorizontalBlock"] [data-testid="stCaptionContainer"] p {
-    font-size: 0.86em; line-height: 1.3; margin: 0;
-}
+section[data-testid="stSidebar"] [data-testid="stHorizontalBlock"] [data-testid="stCaptionContainer"] p { font-size: 0.86em; line-height: 1.3; margin: 0; }
 
-/* File uploader: own both surfaces */
-section[data-testid="stSidebar"] [data-testid="stFileUploaderDropzone"] {
-    background-color: rgba(255,255,255,0.055);
-    border: 1px dashed rgba(232,236,241,0.32);
+/* ---- Tabs: the pages inside a group. Plain words, a thin line under the one you are on ---- */
+div[data-testid="stTabs"] [role="tab"] {
+    font-family: 'Inter', sans-serif; font-weight: 500; font-size: 0.88em; letter-spacing: 0; text-transform: none;
+    color: var(--sp-dim);
 }
-section[data-testid="stSidebar"] [data-testid="stFileUploaderDropzone"] div,
-section[data-testid="stSidebar"] [data-testid="stFileUploaderDropzone"] span,
-section[data-testid="stSidebar"] [data-testid="stFileUploaderDropzone"] small { color: #C9D2DC; }
-section[data-testid="stSidebar"] [data-testid="stFileUploaderDropzone"] button {
-    background-color: rgba(232,236,241,0.14);
-    color: #FFFFFF;
-    border: 1px solid rgba(232,236,241,0.42);
-}
-section[data-testid="stSidebar"] [data-testid="stFileUploaderDropzone"] button:hover {
-    background-color: rgba(232,236,241,0.24);
-}
-/* Uploaded-file chips */
-section[data-testid="stSidebar"] [data-testid="stFileUploaderFile"] * { color: #C9D2DC; }
+div[data-testid="stTabs"] [role="tab"][aria-selected="true"] { color: var(--text-color); }
+div[data-testid="stTabs"] [role="tablist"] { border-bottom-color: var(--sp-line) !important; }
 
-/* Inputs, selects, textareas: light field, dark text -- both specified */
-section[data-testid="stSidebar"] [data-baseweb="input"],
-section[data-testid="stSidebar"] [data-baseweb="select"] > div,
-section[data-testid="stSidebar"] [data-baseweb="textarea"] {
-    background-color: #FFFFFF;
-    border-color: rgba(232,236,241,0.28);
+/* ---- THE RAIL. The groups (Today, Drawings, Schedule...) are a column of
+   icons down the left on a computer or tablet and a bar along the bottom on a
+   phone. It is still Streamlit's own row of tabs underneath -- only drawn
+   differently -- so everything that worked with the tabs still does. The
+   icon for each place in the row is set where the tabs are made (sp_ui.rail_css). */
+.st-key-main_group > div { display: grid; grid-template-columns: 52px minmax(0, 1fr); column-gap: 22px; align-items: start; }
+.st-key-main_group > div > [role="tablist"] {
+    grid-column: 1; grid-row: 1 / span 40; position: sticky; top: 3.4rem; z-index: 50;
+    display: flex; flex-direction: column; gap: 6px; overflow: visible !important;
+    border: none !important; border-right: 1px solid var(--sp-line) !important; padding: 2px 9px 10px 0; min-height: calc(100vh - 7rem);
 }
-section[data-testid="stSidebar"] [data-baseweb="input"] input,
-section[data-testid="stSidebar"] [data-baseweb="textarea"] textarea,
-section[data-testid="stSidebar"] [data-baseweb="select"] > div { color: var(--sp-ink); }
-section[data-testid="stSidebar"] [data-baseweb="input"] input::placeholder,
-section[data-testid="stSidebar"] [data-baseweb="textarea"] textarea::placeholder { color: #8A94A3; }
-
-/* Radio / checkbox labels sit on the navy, so keep them light */
-section[data-testid="stSidebar"] [data-testid="stRadio"] label p,
-section[data-testid="stSidebar"] [data-testid="stCheckbox"] label p { color: #E8ECF1; }
-
-/* Sidebar tabs */
-section[data-testid="stSidebar"] div[data-testid="stTabs"] button[data-baseweb="tab"] { color: #94A3B4; }
-section[data-testid="stSidebar"] div[data-testid="stTabs"] button[aria-selected="true"] {
-    color: #FFFFFF; border-bottom-color: var(--sp-safety) !important;
+.st-key-main_group > div > [data-testid="stTabPanel"] { grid-column: 2; padding-top: 0; min-width: 0; }
+.st-key-main_group > div > [role="tablist"] > [role="tab"] {
+    position: relative; width: 42px; height: 42px; min-width: 42px; padding: 0; margin: 0; border-radius: 10px;
+    display: flex; align-items: center; justify-content: center; overflow: visible; opacity: 1;
 }
-
-/* Expanders in the sidebar */
-section[data-testid="stSidebar"] [data-testid="stExpander"] { border-color: rgba(232,236,241,0.18); }
-section[data-testid="stSidebar"] [data-testid="stExpander"] summary { color: #E8ECF1; }
-section[data-testid="stSidebar"] [data-testid="stExpander"] [data-testid="stMarkdownContainer"] { color: #D5DCE4; }
-
-/* Secondary buttons inside the sidebar sit on navy, not on the page
-   background, so they get the light treatment whatever the theme. */
-section[data-testid="stSidebar"] button[kind="secondary"],
-section[data-testid="stSidebar"] button[kind="secondaryFormSubmit"],
-section[data-testid="stSidebar"] button[data-testid="stBaseButton-secondary"],
-section[data-testid="stSidebar"] button[data-testid="stBaseButton-secondaryFormSubmit"] {
-    color: #E8ECF1; border-color: rgba(232,236,241,0.34); background-color: transparent;
+.st-key-main_group > div > [role="tablist"] > [role="tab"]::before {
+    content: ""; width: 22px; height: 22px; background-color: var(--sp-dim);
+    -webkit-mask: var(--sp-ico) center / contain no-repeat; mask: var(--sp-ico) center / contain no-repeat;
 }
-section[data-testid="stSidebar"] button[kind="secondary"]:hover,
-section[data-testid="stSidebar"] button[kind="secondaryFormSubmit"]:hover,
-section[data-testid="stSidebar"] button[data-testid="stBaseButton-secondary"]:hover,
-section[data-testid="stSidebar"] button[data-testid="stBaseButton-secondaryFormSubmit"]:hover {
-    color: #FFFFFF; background-color: rgba(232,236,241,0.12); border-color: rgba(232,236,241,0.6);
+.st-key-main_group > div > [role="tablist"] > [role="tab"]:hover { background: var(--sp-wash-2); }
+.st-key-main_group > div > [role="tablist"] > [role="tab"][aria-selected="true"] { background: var(--text-color); }
+.st-key-main_group > div > [role="tablist"] > [role="tab"][aria-selected="true"]::before { background-color: var(--background-color); }
+.st-key-main_group > div > [role="tablist"] > [role="tab"] .react-aria-SelectionIndicator { display: none !important; }
+/* The name of the place, shown beside the icon while the pointer is on it */
+.st-key-main_group > div > [role="tablist"] > [role="tab"] > [data-testid="stMarkdownContainer"] {
+    position: absolute; left: 50px; top: 50%; transform: translateY(-50%); white-space: nowrap; pointer-events: none;
+    background: var(--text-color); padding: 4px 10px; border-radius: 6px; opacity: 0; z-index: 60;
 }
-/* Forms and bordered containers in the sidebar: visible edge on navy */
-section[data-testid="stSidebar"] [data-testid="stForm"] { border-color: rgba(232,236,241,0.16); }
-section[data-testid="stSidebar"] [data-testid="stAlertContainer"] p { color: inherit; }
-
-/* ---- Tabs ---- */
-div[data-testid="stTabs"] button[data-baseweb="tab"] {
-    font-family: 'IBM Plex Mono', monospace;
-    font-weight: 600; font-size: 0.76em;
-    letter-spacing: 0.03em; text-transform: uppercase;
-    color: var(--sp-steel);
-}
-div[data-testid="stTabs"] button[aria-selected="true"] { color: var(--text-color); border-bottom-color: var(--sp-safety) !important; }
-
-/* ---- Cards & panels ---- */
-/* Real cards: st.container(border=True, key="spcard_...") puts the class on
-   the element that actually wraps the widgets. The old approach opened a
-   <div> in one markdown call and closed it in another, which Streamlit
-   renders as an empty box ABOVE the content it was meant to hold. */
-[class*="st-key-spcard_"] { border-radius: 4px !important; border: 1px solid var(--sp-border) !important; border-top: 3px solid var(--sp-steel) !important; background-color: var(--secondary-background-color); padding: 16px 18px 18px !important; }
-/* Phones: Streamlit stacks columns, which would turn the sheet bar into four
-   full-width rows. Keep the dropdown (and Back), drop the arrows and counter. */
+.st-key-main_group > div > [role="tablist"] > [role="tab"] > [data-testid="stMarkdownContainer"] p { color: var(--background-color); font-size: 12px; font-weight: 500; margin: 0; }
+.st-key-main_group > div > [role="tablist"] > [role="tab"]:hover > [data-testid="stMarkdownContainer"] { opacity: 1; }
 @media (max-width: 640px) {
+    .st-key-main_group > div { display: block; }
+    .st-key-main_group > div > [role="tablist"] {
+        position: fixed; left: 0; right: 0; bottom: 0; top: auto; min-height: 0; flex-direction: row; justify-content: space-around; gap: 0;
+        padding: 6px 6px calc(6px + env(safe-area-inset-bottom)); background: var(--background-color);
+        border-right: none !important; border-top: 1px solid var(--sp-line) !important; z-index: 900;
+    }
+    .st-key-main_group > div > [role="tablist"] > [role="tab"] > [data-testid="stMarkdownContainer"] { display: none; }
     .st-key-active_sheet_prev, .st-key-active_sheet_next, .st-key-active_sheet_star, .sheet-count { display: none !important; }
-    .block-container { padding-left: 0.8rem; padding-right: 0.8rem; }
+    .block-container { padding-left: 0.8rem; padding-right: 0.8rem; padding-bottom: 6rem; }
     .tb-field { min-width: 0; padding: 6px 10px; }
 }
-.sheet-count { font-family: 'IBM Plex Mono', monospace; font-size: 0.74em; font-weight: 600; letter-spacing: 0.04em; color: var(--text-color); opacity: .62; text-align: right; white-space: nowrap; }
-.kv { font-family: 'IBM Plex Mono', monospace; font-size: 0.74em; line-height: 1.7; color: inherit; opacity: .86; }
-.kv b { font-weight: 600; opacity: 1; }
-.module-tag { font-family: 'IBM Plex Mono', monospace; font-size: 0.66em; letter-spacing: 0.08em; text-transform: uppercase; color: var(--sp-steel); margin-bottom: 9px; padding-bottom: 7px; border-bottom: 1px dashed var(--sp-border); }
-.section-title { font-size: 1.18em; font-weight: 600; color: var(--text-color); margin-bottom: 5px; border-bottom: 2px solid var(--sp-border); padding-bottom: 7px; }
-.report-box { padding: 16px 18px; border-radius: 3px; background-color: rgba(82, 98, 122, 0.07); border-left: 3px solid var(--sp-steel); color: var(--text-color); margin-top: 12px; font-size: 0.93em; overflow-x: auto; }
-.report-box.accent-safety { border-left-color: var(--sp-safety); }
-.report-box.accent-verified { border-left-color: var(--sp-verified); }
-.report-box.accent-alert { border-left-color: var(--sp-alert); }
-.ref-header { background-color: var(--sp-navy); color: #ffffff !important; padding: 7px 13px; border-radius: 3px 3px 0 0; font-weight: 600; font-family: 'IBM Plex Mono', monospace; font-size: 0.73em; letter-spacing: 0.06em; text-transform: uppercase; }
 
-/* ---- Project bar: drawing title block ---- */
+/* ---- Small pieces the pages share ---- */
+[class*="st-key-spcard_"] { border-radius: 12px !important; border: 1px solid var(--sp-line) !important; background-color: transparent; padding: 16px 18px 18px !important; }
+.sheet-count { font-size: 0.78em; font-weight: 500; color: var(--sp-dim); text-align: right; white-space: nowrap; }
+.kv { font-size: 0.8em; line-height: 1.7; color: inherit; opacity: .86; }
+.kv b { font-weight: 600; opacity: 1; }
+.module-tag { font-size: 0.68em; letter-spacing: 0.12em; text-transform: uppercase; color: var(--sp-dim); margin-bottom: 9px; padding-bottom: 7px; border-bottom: 1px solid var(--sp-line); }
+.section-title { font-size: 1.5em; font-weight: 500; letter-spacing: -0.025em; color: var(--text-color); margin-bottom: 8px; padding-bottom: 0; border: none; }
+.report-box { padding: 16px 18px; border-radius: 10px; background-color: var(--sp-wash); border: 1px solid var(--sp-line); border-left: 3px solid var(--sp-dim); color: var(--text-color); margin-top: 12px; font-size: 0.93em; overflow-x: auto; }
+.report-box.accent-safety { border-left-color: var(--text-color); }
+.report-box.accent-verified { border-left-color: var(--sp-good); }
+.report-box.accent-alert { border-left-color: var(--sp-late); }
+.ref-header { background-color: var(--text-color); color: var(--background-color) !important; padding: 7px 13px; border-radius: 8px 8px 0 0; font-weight: 500; font-size: 0.74em; letter-spacing: 0.1em; text-transform: uppercase; }
+
+/* ---- The job's name across the top ---- */
 .phone-top { justify-content: space-between; padding-top: 8px; }
-[class*="st-key-phone_"] button { min-height: 58px; font-size: 1.04rem; }
+[class*="st-key-phone_"] button { min-height: 58px; font-size: 1.04rem; border-radius: 14px; }
 .title-line { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 14px; padding: 4px 0 6px; }
-.title-line .tl-name { font-size: 1.32em; font-weight: 600; color: var(--text-color); line-height: 1.2; }
-.title-line .tl-meta { font-size: 0.86em; opacity: 0.66; }
+.title-line .tl-name { font-size: 0.78em; font-weight: 500; letter-spacing: 0.16em; text-transform: uppercase; color: var(--text-color); line-height: 1.5; }
+.title-line .tl-meta { font-size: 0.8em; color: var(--sp-dim); }
 .title-line .pill { margin-right: 0; align-self: center; }
-/* The second row of tabs, inside a group: quieter than the row above it. */
-div[data-testid="stTabs"] div[data-testid="stTabs"] [role="tab"] { font-size: 0.92em; opacity: 0.8; }
-div[data-testid="stTabs"] div[data-testid="stTabs"] [role="tab"][aria-selected="true"] { opacity: 1; }
-.title-block { display: flex; border: 1.5px solid var(--sp-steel); border-radius: 2px; overflow: hidden; margin-bottom: 16px; background-color: var(--secondary-background-color); flex-wrap: wrap; }
-.tb-field { padding: 8px 15px; border-right: 1px solid var(--sp-border); display: flex; flex-direction: column; justify-content: center; min-width: 92px; }
+.title-block { display: flex; border: 1px solid var(--sp-line-2); border-radius: 10px; overflow: hidden; margin-bottom: 16px; background-color: transparent; flex-wrap: wrap; }
+.tb-field { padding: 8px 15px; border-right: 1px solid var(--sp-line); display: flex; flex-direction: column; justify-content: center; min-width: 92px; }
 @media (max-width: 1320px) { .tb-date { display: none !important; } }
 .tb-field:last-child { border-right: none; flex: 1; }
-.tb-label { font-family: 'IBM Plex Mono', monospace; font-size: 0.6em; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-color); opacity: .62; margin-bottom: 2px; }
-.tb-value { font-family: 'IBM Plex Mono', monospace; font-size: 0.88em; font-weight: 600; color: var(--text-color); }
-.tb-brand { background-color: var(--sp-navy); justify-content: center; align-items: center; min-width: 58px; border-right: 1.5px solid var(--sp-steel); }
-.tb-brand .tb-value { color: #ffffff; font-family: 'Space Grotesk', sans-serif; font-size: 1em; }
+.tb-label { font-size: 0.6em; letter-spacing: 0.12em; text-transform: uppercase; color: var(--sp-dim); margin-bottom: 2px; }
+.tb-value { font-size: 0.9em; font-weight: 500; color: var(--text-color); }
+.tb-brand { background-color: var(--text-color); justify-content: center; align-items: center; min-width: 58px; border-right: 1px solid var(--sp-line-2); }
+.tb-brand .tb-value { color: var(--background-color); font-size: 1em; letter-spacing: 0.08em; }
 
-/* ---- Status pills ---- */
-.pill { display: inline-block; font-family: 'IBM Plex Mono', monospace; font-size: 0.64em; letter-spacing: 0.06em; text-transform: uppercase; padding: 3px 9px; border-radius: 2px; margin-right: 6px; }
-.pill-live { background: rgba(31,122,77,0.14); color: var(--sp-verified); border: 1px solid rgba(31,122,77,0.3); }
-.pill-local { background: rgba(232,89,12,0.12); color: var(--sp-safety); border: 1px solid rgba(232,89,12,0.3); }
-.pill-warn { background: rgba(192,57,43,0.12); color: var(--sp-alert); border: 1px solid rgba(192,57,43,0.34); }
+/* ---- How something stands: the only colour on the page ---- */
+.pill { display: inline-block; font-size: 0.64em; font-weight: 500; letter-spacing: 0.1em; text-transform: uppercase; padding: 3px 9px; border-radius: 999px; margin-right: 6px; border: 1px solid var(--sp-line-2); color: var(--sp-dim); }
+.pill::before { content: ""; display: inline-block; width: 6px; height: 6px; border-radius: 50%; margin-right: 6px; vertical-align: 1px; background: var(--sp-dim); }
+.pill-live::before { background: var(--sp-good); }
+.pill-local::before { background: var(--sp-soon); }
+.pill-warn::before { background: var(--sp-late); }
 
-/* CONTRAST RULE -- learned three times the hard way:
-   never set a text colour on an element whose background you do not also
-   control. Anything sitting on a Streamlit surface must use var(--text-color),
-   because the app follows the viewer's OS dark/light setting. Hardcoded
-   --sp-ink is only valid on backgrounds this stylesheet sets itself (the navy
-   sidebar's white input fields, the navy brand tile).
-   The status pills are brand colours chosen for white; lift them on dark. */
-@media (prefers-color-scheme: dark) {
-    .pill-live { background: rgba(74,222,128,0.16); color: #4ADE80; border-color: rgba(74,222,128,0.42); }
-    .pill-local { background: rgba(255,157,92,0.16); color: #FF9D5C; border-color: rgba(255,157,92,0.45); }
-    .pill-warn { background: rgba(255,120,105,0.16); color: #FF8A7A; border-color: rgba(255,120,105,0.45); }
-    .report-box { background-color: rgba(255,255,255,0.045); }
-    .module-tag, .tb-label { opacity: .72; }
-}
+/* ---- Today: the four numbers across the top ---- */
+.sp-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin: 6px 0 14px; }
+.sp-tile { border: 1px solid var(--sp-line); border-radius: 12px; padding: 14px 16px 13px; min-width: 0; }
+.sp-tile .t-label { font-size: 0.66em; letter-spacing: 0.14em; text-transform: uppercase; color: var(--sp-dim); }
+.sp-tile .t-value { font-size: 1.9em; font-weight: 500; letter-spacing: -0.03em; line-height: 1.25; color: var(--text-color); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sp-tile .t-note { font-size: 0.78em; color: var(--sp-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sp-tile .t-note.late::before, .sp-tile .t-note.soon::before, .sp-tile .t-note.good::before { content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 6px; vertical-align: 1px; }
+.sp-tile .t-note.late::before { background: var(--sp-late); }
+.sp-tile .t-note.soon::before { background: var(--sp-soon); }
+.sp-tile .t-note.good::before { background: var(--sp-good); }
+.sp-week { margin: 2px 0 4px; }
+.sp-week .w-row { display: grid; grid-template-columns: minmax(0, 1fr) 96px; gap: 14px; align-items: center; padding: 7px 0; border-bottom: 1px solid var(--sp-line); font-size: 0.86em; }
+.sp-week .w-row:last-child { border-bottom: none; }
+.sp-week .w-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sp-week .w-when { color: var(--sp-dim); font-size: 0.9em; margin-left: 8px; }
+.sp-week .w-bar { height: 5px; border-radius: 3px; background: var(--sp-wash-2); overflow: hidden; }
+.sp-week .w-bar > div { height: 5px; border-radius: 3px; background: var(--text-color); }
 
-/* ---- Hero ---- */
-.hero-eyebrow { font-family: 'IBM Plex Mono', monospace; font-size: 0.76em; letter-spacing: 0.14em; text-transform: uppercase; color: var(--sp-safety); margin-bottom: 12px; }
-.hero-title { font-family: 'Space Grotesk', sans-serif; font-size: 2.9em; font-weight: 700; color: var(--text-color); margin-bottom: 6px; letter-spacing: -0.03em; }
-.hero-sub { font-size: 1.08em; opacity: 0.75; color: var(--text-color); margin: 0 auto 8px; max-width: 520px; text-align: center; }
+/* ---- The door ---- */
+.hero-eyebrow { font-size: 0.72em; letter-spacing: 0.3em; text-transform: uppercase; color: var(--sp-dim); margin-bottom: 14px; }
+.hero-title { font-size: 2.7em; font-weight: 500; color: var(--text-color); margin-bottom: 6px; letter-spacing: 0.02em; text-transform: uppercase; }
+.hero-sub { font-size: 1.02em; color: var(--sp-dim); margin: 0 auto 8px; max-width: 520px; text-align: center; }
 </style>
 """
 

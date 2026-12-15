@@ -530,11 +530,11 @@ CSS = """<style>
 .la-head span { font-size:12.5px; opacity:.78; }
 .la-head em { font-style:normal; font-size:11.5px; border-radius:10px; padding:1px 9px; margin-left:auto; white-space:nowrap; }
 .la-head em.clear { background:rgba(46,139,111,.2); color:#3DA886; }
-.la-head em.watch { background:rgba(232,89,12,.18); color:#E8590C; }
+.la-head em.watch { background:rgba(201,138,27,.18); color:#C98A1B; }
 .la-head em.act { background:rgba(208,2,27,.16); color:#E0495B; }
 .la-task ul { list-style:none; margin:0; padding:5px 12px 7px; }
 .la-task li { font-size:13px; padding:3px 0 3px 18px; position:relative; line-height:1.4; }
-.la-task li:before { content:""; position:absolute; left:2px; top:9px; width:8px; height:8px; border-radius:50%; background:#E8590C; }
+.la-task li:before { content:""; position:absolute; left:2px; top:9px; width:8px; height:8px; border-radius:50%; background:var(--text-color); }
 .la-task li.act:before { background:#D0021B; }
 .la-task li small { opacity:.6; font-size:11.5px; margin-left:6px; white-space:nowrap; }
 .la-task p { margin:0; padding:6px 12px 8px; font-size:12.5px; opacity:.62; }

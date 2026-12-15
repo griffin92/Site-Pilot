@@ -62,7 +62,7 @@ with sync_playwright() as p:
         return ex
     # ---- Today points at it
     txt = main.locator('[data-testid="stTabPanel"]:visible').inner_text().replace("\n", " / ")
-    print("Today:", txt[txt.index("Look-ahead ·") - 2: txt.index("OPEN LOOK-AHEAD") + 15][:560] if "Look-ahead ·" in txt else "!! no Look-ahead box")
+    print("Today:", txt[txt.index("Look-ahead ·") - 2: txt.upper().index("OPEN LOOK-AHEAD") + 15][:560] if "Look-ahead ·" in txt else "!! no Look-ahead box")
     main.get_by_role("button", name="Open Look-ahead").click(); settle(pg, 3); exc(pg, "open-la")
     ok("the Today box opens the Schedule tab on the look-ahead", main.locator(".la-task").count() >= 5 and main.locator('[role="tab"][aria-selected="true"]').first.inner_text() == "Schedule", main.locator(".la-task").count())
     task = lambda name: main.locator(".la-task", has_text=name).first.inner_text().replace("\n", " | ")
