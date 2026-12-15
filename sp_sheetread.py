@@ -55,6 +55,7 @@ import sp_ai as ai
 # On unless the host says otherwise. (The test scripts that were written around
 # the AI naming the sheets switch it off.)
 ENABLED = os.environ.get("SP_TEXT_INDEX", "1") != "0"
+VERSION = 2          # raised when the reading improves, so a set already read is read once more
 
 # What a sheet number looks like: A-101, A101, A1.01, S-201A, FP-1, E0.1, A2-01
 SHAPE = re.compile(r"[A-Z]{1,3}[-.]?\d{1,3}(?:[.\-]\d{1,3})?[A-Z]?")
@@ -411,6 +412,67 @@ def _title(number, lines):
 
 # ------------------------------------------------------------------ whole
 
+_TITLE_WORD = re.compile(r"[A-Z][A-Z&'.,/\-]*|[A-Z]?[a-z][a-z&'.,/\-]*|\(?[A-Z]+\)?|\d[\d'\"./\-]*[A-Z]?|[&\-/]")
+
+
+def _sound_title(title):
+    """False for what a picture-read title block sometimes gives instead of a
+    title: scraps like '- oO faa)'. A sheet number alone is better than that."""
+    if not title:
+        return False
+    if title.count("(") != title.count(")"):
+        return False
+    toks = title.split()
+    good = [t for t in toks if _TITLE_WORD.fullmatch(t)]
+    real = [t for t in good if sum(ch.isalpha() for ch in t) >= 3]
+    return bool(real) and len(good) >= 0.6 * len(toks)
+
+
+_PREFIXED = re.compile(r"([A-Z]{1,3})([-.])(\d{2,3})")
+_BARE = re.compile(r"[-.\u2013\u2014]?(\d{2,3})")
+
+
+def _fill_gaps(file_bytes, total, numbers):
+    """A sheet between two named ones whose own number lost its letters when
+    read from a picture ('-102' between A-101 and A-103): give the letters back.
+    Only when the digits sit where the neighbour's number sits and the result
+    is a number no other sheet has. Adds to numbers in place; a filled entry
+    carries a sixth field so it can be told from one that was read whole."""
+    if not ai.read_pages(ai.doc_key(file_bytes)):
+        return
+    used = {_norm(w[0]) for w in numbers.values()}
+    gaps = [p for p in range(1, total + 1) if p not in numbers
+            and (p - 1 in numbers or p + 1 in numbers)][:40]
+    for p in gaps:
+        for q in (p - 1, p + 1):
+            near = numbers.get(q)
+            m = _PREFIXED.fullmatch(near[0].upper()) if near else None
+            if not m or len(near) > 5:
+                continue
+            _, nx, ny, nw, nh = near[:5]
+            try:
+                words = ai.page_words(file_bytes, p)
+            except Exception:
+                break
+            best = None
+            for (text, x, y, w, h) in words:
+                b = _BARE.fullmatch(text.strip())
+                if not b or len(b.group(1)) != len(m.group(3)):
+                    continue
+                if abs(y - ny) > 0.6 or abs((x + w) - (nx + nw)) > 0.9 or not 0.6 <= h / max(nh, 1e-6) <= 1.6:
+                    continue
+                best = b.group(1)
+                break
+            if not best:
+                continue
+            made = f"{m.group(1)}{m.group(2)}{best}"
+            if _norm(made) in used:
+                continue
+            numbers[p] = (made, nx, ny, nw, nh, "filled")
+            used.add(_norm(made))
+            break
+
+
 def read(file_bytes, total_pages, progress_cb=None, only_pages=None):
     """Names for the sheets whose number can be read from the text.
 
@@ -475,12 +537,16 @@ def read(file_bytes, total_pages, progress_cb=None, only_pages=None):
         if given.count(common) > 0.5 * len(given):
             titles = {p: "" for p in titles}
 
+    titles = {p: (t if _sound_title(t) else "") for p, t in titles.items()}
+    _fill_gaps(file_bytes, total, numbers)
+
     wanted = set(int(p) for p in only_pages) if only_pages else None
     names = {}
     for p, word in numbers.items():
         if wanted is not None and p not in wanted:
             continue
         names[p] = f"{word[0]} - {titles[p]}"[:70] if titles.get(p) else word[0]
+    facts["filled"] = sorted(p for p, w in numbers.items() if len(w) > 5)
     facts.update(named=len(names), titled=sum(1 for p in names if titles.get(p)),
                  seconds=round(time.time() - started, 1),
                  stopped_at=len(sheets) if len(sheets) < total else 0)   # a file too slow to finish

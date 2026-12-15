@@ -409,6 +409,29 @@ def _remove_drawings(proj):
     st.rerun()
 
 
+def _files_in_order(ups, key):
+    """The uploaded PDFs in the order they are to be joined. With more than one,
+    the order is asked for: the first file's sheets come first in the set."""
+    ups = list(ups or [])
+    if len(ups) < 2:
+        return ups
+    names = [f.name for f in ups]
+    order = st.multiselect("Order to join them in (first file first)", names, default=names, key=key)
+    left = [n for n in names if n not in order]
+    by = {f.name: f for f in ups}
+    return [by[n] for n in order + left]
+
+
+def _one_set(picked):
+    """(bytes, name) for what was uploaded, joined if it is several files."""
+    try:
+        data = ai.join_pdfs([(f.name, f.getvalue()) for f in picked])
+    except ValueError as e:
+        st.error(str(e))
+        return None
+    return data, ai.joined_name([f.name for f in picked])
+
+
 def _drawings_settings(proj, loaded):
     """In Settings: swap the drawing set for another, or take it off."""
     if ui.CLASSIC:
@@ -420,10 +443,15 @@ def _drawings_settings(proj, loaded):
         return
     st.caption(f"On this project: {name or 'a set loaded this session'}"
                + (f" · {proj.get('sheet_count')} sheets" if proj.get("sheet_count") else ""))
-    up = st.file_uploader("Switch to a different set (.pdf)", type=["pdf"], key="dwg_swap")
-    if up and st.button(f"Switch to {up.name}", key="dwg_swap_go", type="primary", **compat.stretch()):
+    ups = st.file_uploader("Switch to a different set (.pdf, one file or several)", type=["pdf"],
+                           key="dwg_swap", accept_multiple_files=True)
+    picked = _files_in_order(ups, "dwg_swap_order")
+    if picked and st.button(f"Switch to {ai.joined_name([f.name for f in picked])}", key="dwg_swap_go",
+                            type="primary", **compat.stretch()):
         with st.spinner("Opening the new set..."):
-            _swap_drawings(proj, up.getvalue(), up.name)
+            got = _one_set(picked)
+            if got:
+                _swap_drawings(proj, *got)
     sure = st.checkbox("Remove the drawings without loading new ones", key="dwg_rm_sure")
     if sure and st.button("Remove drawings", key="dwg_rm_go", **compat.stretch()):
         _remove_drawings(proj)
@@ -519,10 +547,16 @@ def _drawing_setup(proj):
         elif stored:
             st.caption(f"Last used: {stored} — upload it again (it isn't in cloud storage).")
 
-        up = st.file_uploader("Drawing set (.pdf)", type=["pdf"], key="dwg_up")
-        if up:
+        ups = st.file_uploader("Drawing set (.pdf)", type=["pdf"], key="dwg_up", accept_multiple_files=True)
+        st.caption("Architectural and structural in separate files? Choose them together. They are "
+                   "joined into one set, so a marker on one links to a sheet in the other.")
+        picked = _files_in_order(ups, "dwg_up_order")
+        # One file opens straight away. Several wait for the word, so the order can be set first.
+        if len(picked) == 1 or (picked and st.button(f"Join {len(picked)} files and open", key="dwg_up_go",
+                                                     type="primary")):
             with st.spinner("Opening drawing set..."):
-                if _accept_drawings(proj, up.getvalue(), up.name, save=True):
+                got = _one_set(picked)
+                if got and _accept_drawings(proj, got[0], got[1], save=True):
                     st.rerun()
 
 
@@ -626,7 +660,9 @@ def _read_names_from_text(proj, file_bytes, total, index):
     True when it named anything (the caller reruns so every tab sees it)."""
     pid = proj["id"]
     sig = proj.get("pdf_sig") or ai.doc_key(file_bytes)
-    if not sheetread.ENABLED or (proj.get("index_read") or {}).get("sig") == sig:
+    was = proj.get("index_read") or {}
+    # Read again, once, when the reading itself has got better since.
+    if not sheetread.ENABLED or (was.get("sig") == sig and was.get("v", 1) >= sheetread.VERSION):
         return False
     unnamed = analysis.unnamed_pages(index)
     fresh = len(unnamed) >= total
@@ -646,6 +682,7 @@ def _read_names_from_text(proj, file_bytes, total, index):
     if names:
         st.session_state.index_save_status = projects.save_drawing_index(pid, index)
     projects.update_project(pid, index_read={"sig": sig, "named": len(names), "of": len(unnamed),
+                                             "v": sheetread.VERSION,
                                              "blank": len(facts.get("blank") or [])})
     if not names:
         return False

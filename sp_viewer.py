@@ -611,6 +611,29 @@ def _loose(numbers):
     return {c: p for c, p in out.items() if c not in clash and len(c) >= 2}
 
 
+_HEAD = re.compile(r"[A-Z$]{1,3}[-.\u2013\u2014]")
+_TAIL = re.compile(r"\d{2,3}[A-Z]?")
+
+
+def _rejoined(words):
+    """Sheet numbers that a picture-read sheet gave back in two pieces
+    ('A-' then '100'), put back together as one word each."""
+    heads = [w for w in words if _HEAD.fullmatch(w[0].upper())]
+    if not heads:
+        return []
+    tails = [w for w in words if _TAIL.fullmatch(w[0].upper())]
+    out = []
+    for a in heads:
+        for b in tails:
+            gap = b[1] - (a[1] + a[3])
+            if -0.02 <= gap <= 1.2 * a[4] and abs(b[2] - a[2]) <= 0.5 * a[4] \
+                    and 0.6 <= b[4] / max(a[4], 1e-6) <= 1.6:
+                out.append((a[0].replace("\u2013", "-").replace("\u2014", "-") + b[0], a[1], min(a[2], b[2]),
+                            b[1] + b[3] - a[1], max(a[4], b[4])))
+                break
+    return out
+
+
 @st.cache_data(show_spinner=False, max_entries=400)
 def _sheet_links(key, page_num, index_key, _file_bytes, _drawing_index, _numbers, read=0):
     drawing_index, numbers = _drawing_index, _numbers
@@ -640,6 +663,9 @@ def _sheet_links(key, page_num, index_key, _file_bytes, _drawing_index, _numbers
             return numbers[n]
         return loose.get(_canon(part)) if loose else None
 
+    if loose:
+        words = list(words) + _rejoined(words)
+
     for word in words:
         text, x, y, w, h = word
         up = text.upper()
@@ -652,7 +678,8 @@ def _sheet_links(key, page_num, index_key, _file_bytes, _drawing_index, _numbers
         if hit is None:
             # Looks like a sheet number, sits under a view number like a
             # marker does, and matches no sheet we know: say so.
-            if _SHEET_SHAPE.fullmatch(up) and \
+            # (Not on a sheet read from a picture: a misread there looks just like one.)
+            if not loose and _SHEET_SHAPE.fullmatch(up) and \
                     any(v is not word and _stacked(v, word) for v in _around(ids, word)):
                 orphans[up] = orphans.get(up, 0) + 1
             continue

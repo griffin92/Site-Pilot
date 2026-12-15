@@ -240,6 +240,45 @@ def page_count(file_bytes):
                          "or only partly downloaded. Re-export it and try again.") from e
 
 
+def join_pdfs(parts):
+    """Several PDFs made into one, in the order given, so sheets in one set can
+    point at sheets in another. Raises ValueError, in plain words, naming the
+    file that could not be used. parts: [(name, bytes)]."""
+    if len(parts) == 1:
+        return parts[0][1]
+    with tempfile.TemporaryDirectory() as tmp:
+        paths = []
+        for i, (name, data) in enumerate(parts):
+            try:
+                page_count(data)
+            except ValueError as e:
+                raise ValueError(f"{name}: {e}") from e
+            path = os.path.join(tmp, f"{i:03d}.pdf")
+            with open(path, "wb") as f:
+                f.write(data)
+            paths.append(path)
+        out = os.path.join(tmp, "joined.pdf")
+        try:
+            done = subprocess.run(["pdfunite", *paths, out], capture_output=True, timeout=600)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            raise ValueError("The files couldn't be joined here. Combine them into one PDF "
+                             "and upload that.") from e
+        if done.returncode != 0 or not os.path.exists(out):
+            raise ValueError("The files couldn't be joined here. Combine them into one PDF "
+                             "and upload that.")
+        with open(out, "rb") as f:
+            return f.read()
+
+
+def joined_name(names):
+    """What a set made of several files is called."""
+    names = [re.sub(r"\.pdf$", "", n, flags=re.I) for n in names]
+    if len(names) == 1:
+        return names[0] + ".pdf"
+    label = " + ".join(names)
+    return (label if len(label) <= 90 else f"{names[0]} + {len(names) - 1} more") + ".pdf"
+
+
 def page_inches(file_bytes, page_num=1):
     """(width, height) of one sheet in inches. Falls back to ARCH D."""
     try:
