@@ -256,8 +256,11 @@ def history_from(plans):
 @st.cache_data(show_spinner=False, ttl=900, max_entries=4)
 def _history(_stamp):
     plans = []
+    import sp_users as users
     for p in projects.list_projects() or []:
         try:
+            if not users.access(p):
+                continue                              # only jobs this person can open
             plans.append(schedule.read_plan(projects.latest_payload(p["id"], "timeline")))
         except Exception:
             pass
@@ -266,7 +269,9 @@ def _history(_stamp):
 
 def history():
     try:
-        return _history(st.session_state.get("_sch_ver", 0))
+        import sp_users as users
+        who = (users.current() or {}).get("email", "")
+        return _history(f"{who}|{st.session_state.get('_sch_ver', 0)}")
     except Exception:
         return {}
 

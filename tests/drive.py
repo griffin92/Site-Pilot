@@ -1,5 +1,6 @@
 """Playwright driver helpers for the harness."""
 import os, shutil, sys, time
+os.environ.setdefault("SP_TZ", "UTC")           # so modules imported by a check keep this machine's clock
 from playwright.sync_api import sync_playwright
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)                                    # the repo

@@ -46,6 +46,7 @@ BIGGEST = 0.8                   # the tallest lettering kept, in inches: a title
 FEW_WORDS = 250                 # a sheet with fewer words of its own than this is read as a picture. Not 0:
                                 # many sets have a real title block on a sheet whose drawing and notes are
                                 # all shapes, and 20 to 200 words on a 24x36 sheet is a title block.
+ASK_ABOVE = 40                  # more sheets than this to read, and the superintendent is asked first
 VERSION = 2                     # raised when which sheets get read changes, so sets read before are topped up
 CELL = 40                       # height each piece is brought to before reading, in pixels
 PER_ROW = 14
@@ -128,7 +129,8 @@ def _pieces(clean, dpi):
             continue
         layer = pick[lab].astype(np.uint8)
         joined = cv2.dilate(layer, cv2.getStructuringElement(cv2.MORPH_RECT, (max(3, int(gap * dpi)), 1)))
-        m, _, st_, _ = cv2.connectedComponentsWithStats(joined, connectivity=8)
+        m, lab2, st_, _ = cv2.connectedComponentsWithStats(joined, connectivity=8)
+        del layer, joined, lab2                        # each is the size of the picture, or four times it
         for i in range(1, m):
             x, y, w, h = (int(v) for v in st_[i][:4])
             if h < 0.035 * dpi or w < 0.25 * h:
@@ -235,10 +237,39 @@ def _read_pieces(clean, pieces):
     return {i: sorted(v, key=lambda t: t[1]) for i, v in found.items()}
 
 
+STRIP_IN, LAP_IN = 3.0, 1.0     # the sheet is gone over in bands this tall, lapped by this much
+
+
+def _clean_and_pieces(gray, dpi):
+    """The cleaned sheet and its pieces of lettering, worked out a band at a time.
+
+    Sorting ink into lettering and linework needs a map four times the size of
+    the picture; for a whole 24x36 sheet that is 140 MB, twice over, on a
+    hosted copy with about 1 GB to its name. So the sheet is taken in
+    full-width bands. Lettering runs across the sheet, so a band never cuts a
+    line of it short; bands overlap by more than the tallest lettering kept,
+    and a piece belongs to the band its middle is in, so nothing is read
+    twice and nothing at a seam is lost. A line of the drawing cut by a seam
+    is still far longer than any letter in both bands, and still goes."""
+    import numpy as np
+    H = gray.shape[0]
+    band, lap = max(200, int(STRIP_IN * dpi)), int(LAP_IN * dpi)
+    clean = np.full_like(gray, 255)
+    pieces = []
+    for y0 in range(0, H, band):
+        ya, yb, y1 = max(0, y0 - lap), min(H, y0 + band + lap), min(H, y0 + band)
+        part = _clean(gray[ya:yb], dpi)
+        clean[y0:y1] = part[y0 - ya:y1 - ya]
+        for (px, py, pw, ph) in _pieces(part, dpi):
+            if y0 <= py + ya + ph / 2 < y1:
+                pieces.append((px, py + ya, pw, ph))
+        del part
+    return clean, pieces[:9000]
+
+
 def read_image(gray, dpi):
     """[(text, x, y, w, h)] in inches for one sheet, given as a grey picture."""
-    clean = _clean(gray, dpi)
-    pieces = _pieces(clean, dpi)
+    clean, pieces = _clean_and_pieces(gray, dpi)
     words = []
     for i, tokens in (_read_pieces(clean, pieces).items() if pieces else ()):
         x, y, w, h = pieces[i]
@@ -305,20 +336,33 @@ def _with_faint_number(gray, dpi, words):
     return words + [(t, x / dpi, y / dpi, w / dpi, h / dpi) for t, x, y, w, h in found]
 
 
+def _grey(file_bytes, page_num, dpi):
+    """The sheet as a grey picture, straight from the renderer's file into one
+    array. Going by way of a colour picture, or of the renderer's output held
+    in memory and then copied twice, costs three to six times the room."""
+    import cv2
+    import glob
+    import tempfile
+    path = ai._pdf_path(ai.doc_key(file_bytes), file_bytes)
+    with tempfile.TemporaryDirectory() as tmp:
+        subprocess.run(["pdftoppm", "-r", f"{dpi:.2f}", "-gray", "-f", str(int(page_num)), "-l", str(int(page_num)),
+                        path, f"{tmp}/p"], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=180)
+        made = glob.glob(f"{tmp}/p*.pgm")
+        if not made:
+            raise RuntimeError("the sheet could not be rendered")
+        return cv2.imread(made[0], cv2.IMREAD_GRAYSCALE)
+
+
 def read_page(file_bytes, page_num):
-    import numpy as np
+    import gc
     w_in, h_in = ai.page_inches(file_bytes, page_num)
     dpi = min(DPI, (MAX_PIXELS / max(1.0, w_in * h_in)) ** 0.5)
-    img = ai._raster(ai.doc_key(file_bytes), file_bytes, int(page_num), int(w_in * dpi))
+    gray = _grey(file_bytes, page_num, dpi)
     try:
-        want = int(w_in * dpi)
-        if img.width > want * 1.1:                    # the renderer may hand back a larger picture it had ready
-            from PIL import Image
-            img = img.resize((want, max(1, round(img.height * want / img.width))), Image.LANCZOS)
-        gray = np.array(img.convert("L"))
+        return read_image(gray, gray.shape[1] / w_in)
     finally:
-        img.close()
-    return read_image(gray, gray.shape[1] / w_in)
+        del gray
+        gc.collect()
 
 
 # ------------------------------------------------------------- the whole set
@@ -336,14 +380,23 @@ def _unpack(data):
 
 
 def load(proj, file_bytes):
-    """Hand this set's saved reading to the plan room. Once per visit."""
+    """Hand this set's saved reading to the plan room.
+
+    The reading is held for the life of the process and shared; a busy copy
+    with many sets open lets the oldest go. So "already loaded in this visit"
+    is not trusted on its own: if the reading is no longer there it is fetched
+    again, at most once a minute so a missing file is not asked for on every
+    redraw."""
     key = ai.doc_key(file_bytes)
-    done = st.session_state.setdefault("_ocr_loaded", set())
-    if key in done:
-        return
-    done.add(key)
     if ai.read_pages(key):
-        return                                        # read earlier in this visit
+        return
+    tried = st.session_state.setdefault("_ocr_loaded", {})
+    if not isinstance(tried, dict):
+        tried = st.session_state["_ocr_loaded"] = {}
+    import time
+    if time.time() - tried.get(key, 0) < 60:
+        return
+    tried[key] = time.time()
     rec = proj.get("ocr") or {}
     if rec.get("path") and firebase.has_storage():
         try:

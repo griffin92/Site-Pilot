@@ -612,7 +612,7 @@ def _loose(numbers):
 
 
 @st.cache_data(show_spinner=False, max_entries=400)
-def _sheet_links(key, page_num, index_key, _file_bytes, _drawing_index, _numbers):
+def _sheet_links(key, page_num, index_key, _file_bytes, _drawing_index, _numbers, read=0):
     drawing_index, numbers = _drawing_index, _numbers
     words = ai.page_words(_file_bytes, page_num)
     here = int(page_num)
@@ -736,7 +736,7 @@ def sheet_links(file_bytes, page_num, drawing_index):
     # the app, so it has to cost nothing after the first time.
     index_key = hash(tuple(sorted(drawing_index.items())))     # a rename re-links the sheet
     return _sheet_links(ai.doc_key(file_bytes), int(page_num), index_key,
-                        file_bytes, drawing_index, numbers)
+                        file_bytes, drawing_index, numbers, read=ai.read_stamp(file_bytes, page_num))
 
 
 def render(proj, file_bytes, page_num, sheet_label, drawing_index=None, pins=None, marks=None,

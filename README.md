@@ -710,4 +710,19 @@ is where the old viewer went wrong, and a screenshot never showed it.
   linework, lettering turned on its side, or sheets numbered with digits only
   are not named that way and fall to the AI or to typing.
 - Estimator output is ROM planning only. No live cost database behind it.
-- Streamlit Community Cloud has about 1 GB of memory.
+- Streamlit Community Cloud has about 1 GB of memory. Reading a sheet that has
+  no text in it (`sp_ocr`) is the heaviest thing the program does: about 250 MB
+  for a few seconds a sheet, taken in bands so it stays there. If a copy still
+  runs out twice at the same sheet, the reading stops and says so instead of
+  restarting into the same wall.
+- Sheets read from pictures are read, not known: most markers link, some do
+  not, and lettering in an outlined or hatched face, or turned on its side, is
+  often missed. Architectural plan markers on the first real set tried were not
+  read at all; structural ones were.
+- The clock is one zone for the whole copy (`TIMEZONE` in Secrets, Eastern by
+  default), set once at startup. A copy shared across time zones shows
+  everyone the same day.
+- The sequence check, the could-start-sooner finder and durations from
+  quantities read task NAMES. An unusual name is not recognised, and nothing
+  here knows whether a duration is long enough unless a quantity is given.
+  Crew rates in `sp_scheddays.RATES` are general practice, not measurements.

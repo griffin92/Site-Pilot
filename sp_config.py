@@ -4,6 +4,35 @@ Everything that might need to change in one place: the model name, storage
 paths, and the design system. Changing MODEL_NAME here changes it everywhere.
 """
 
+# ---- The clock ----
+# A hosted copy runs on a machine set to UTC. Left alone, "today" rolls over at
+# 7 or 8 in the evening Eastern: a daily report written after supper is filed
+# under tomorrow, the Tomorrow page looks a day too far ahead, and a lock-up
+# logged at 6:40 p.m. is stamped 11:40 p.m. So the whole program is put on the
+# job's clock once, here, before anything asks what day it is. TIMEZONE in
+# Secrets (or SP_TZ in the environment) names it; Eastern when neither does.
+import os as _os
+import time as _time
+
+
+def _timezone():
+    zone = _os.environ.get("SP_TZ")
+    if not zone:
+        try:
+            import streamlit as _st
+            zone = _st.secrets.get("TIMEZONE")
+        except Exception:
+            zone = None
+    return str(zone or "America/New_York")
+
+
+TIMEZONE = _timezone()
+try:
+    _os.environ["TZ"] = TIMEZONE
+    _time.tzset()
+except Exception:
+    pass
+
 # ---- AI ----
 # gemini-2.5-pro is retired Oct 2026. 3.6-flash is the current fast tier --
 # built for latency and multi-step work, cheaper per token than 2.5-pro.

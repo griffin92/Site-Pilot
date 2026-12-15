@@ -134,7 +134,7 @@ def score_notes(text):
 
 
 @st.cache_data(show_spinner=False, max_entries=6)
-def _notes(key, pages, _file_bytes, _labels):
+def _notes(key, pages, _file_bytes, _labels, read=0):
     found = []
     for p in pages:
         try:
@@ -187,7 +187,7 @@ def drawing_notes(file_bytes, pages, label_fn=None):
     sequence and structural notes, best first."""
     labels = {p: (label_fn(p) if label_fn else f"Page {p}") for p in pages}
     try:
-        return _notes(ai.doc_key(file_bytes), tuple(pages), file_bytes, labels)
+        return _notes(ai.doc_key(file_bytes), tuple(pages), file_bytes, labels, read=ai.read_stamp(file_bytes))
     except Exception:
         return []
 

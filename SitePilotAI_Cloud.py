@@ -100,6 +100,7 @@ def _load_app():
 
 _m = _load_app()
 THEME_CSS = _m["sp_config"].THEME_CSS
+TIMEZONE = _m["sp_config"].TIMEZONE
 compat, firebase, ai, projects = _m["sp_compat"], _m["sp_firebase"], _m["sp_ai"], _m["sp_projects"]
 analysis, viewer, ai_panel = _m["sp_analysis"], _m["sp_viewer"], _m["sp_ai_panel"]
 estimator, daily, photos = _m["sp_estimator"], _m["sp_daily"], _m["sp_photos"]
@@ -554,6 +555,40 @@ def _read_textless_sheets(proj, file_bytes, total):
                                               "path": rec.get("path") if rec.get("sig") == sig else None})
         return
     batch, whole = todo[:ocr.BATCH], have + len(todo)
+    # If the copy ran out of memory part-way, it restarts and comes straight
+    # back here. Twice at the same sheet is enough: stop, and say so, or the
+    # project could never be opened again.
+    tries = int(rec.get("tries") or 0) if (rec.get("sig") == sig and rec.get("tries_at") == have) else 0
+    stuck = tries >= 2 and st.session_state.get("_ocr_go") != sig
+    if stuck:
+        with st.container(border=True):
+            st.markdown(f"**Reading the sheets that have no text in them stopped twice** after {have} of {whole}. "
+                        f"The usual cause is the hosted copy running out of memory on a very dense sheet. The "
+                        f"{have} already read are kept and work now; the rest have no links or searchable notes.")
+            c_go, c_no = st.columns(2)
+            if c_go.button("Try again", key="ocr_retry", **compat.stretch()):
+                st.session_state["_ocr_go"] = sig
+                st.rerun()
+            if c_no.button("Leave the rest", key="ocr_leave", **compat.stretch()):
+                st.session_state["_ocr_settled"] = sig
+                st.rerun()
+        return
+    # A long read is asked for, not sprung: the page is no use while it runs.
+    if whole > ocr.ASK_ABOVE and st.session_state.get("_ocr_go") != sig:
+        with st.container(border=True):
+            st.markdown(f"**{len(todo)} sheets in this set have no text in them** (lettering drawn as shapes, or a scan). "
+                        f"Until they are read, their section and detail markers are not links and their notes cannot "
+                        f"be searched or used for a schedule. Reading them takes about "
+                        f"**{max(1, round(len(todo) * 18 / 60))} minutes**, once, and the page is busy while it runs.")
+            c_go, c_no = st.columns(2)
+            if c_go.button("Read them now", type="primary", key="ocr_go", **compat.stretch()):
+                st.session_state["_ocr_go"] = sig
+                st.rerun()
+            if c_no.button("Not now", key="ocr_no", **compat.stretch()):
+                st.session_state["_ocr_settled"] = sig
+                st.rerun()
+        return
+    projects.update_project(pid, ocr={"sig": sig, "done": False, "tries": tries + 1, "tries_at": have, "v": ocr.VERSION})
     bar = st.progress(0, text="Reading the lettering on sheets that have no text in them...")
 
     def cb(done, tot):
@@ -1192,6 +1227,8 @@ def _security(say):
         st.warning("**The copy's own password (APP_PASSWORD in Secrets) is weaker than it should be.** It is the "
                    "way back in if an owner is locked out, so it can reset an owner's account. Make it at least "
                    "16 characters that are used nowhere else, keep it in a password manager, and give it to nobody.")
+    st.caption(f"**Clock:** dates and times on this copy follow **{TIMEZONE}**. To change it, set TIMEZONE in "
+               f"Secrets to the job's zone (for example America/Chicago).")
     required = bool(users.copy_setting("require_totp"))
     st.markdown("**Authenticator app:** " + ("required of everyone on this copy." if required
                                              else "each person's own choice."))

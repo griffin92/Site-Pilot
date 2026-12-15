@@ -160,10 +160,29 @@ def _pdf_path(key, file_bytes):
 
 def _raster(key, file_bytes, page_num, width_px):
     """One page -> PIL image at the given pixel width. Never cached: bitmaps
-    are tens of MB each, so callers encode or crop and let go."""
-    return convert_from_path(
-        _pdf_path(key, file_bytes), first_page=page_num, last_page=page_num,
-        size=(int(width_px), None))[0]
+    are tens of MB each, so callers encode or crop and let go.
+
+    Rendered by resolution, not by asking for a width. Asked for a width, the
+    renderer sizes the page as it lies in the file and turns it afterwards, so
+    a sheet stored on its side (most sets plotted from CAD) came back half as
+    wide again as asked for: six times slower, and every caller that places
+    something on the picture by "inches times dots per inch" put it in the
+    wrong place."""
+    width_px = int(width_px)
+    path = _pdf_path(key, file_bytes)
+    try:
+        w_in = (_doc_meta(key, file_bytes)["sizes"].get(int(page_num)) or (0,))[0]
+    except Exception:
+        w_in = 0
+    if w_in and w_in > 1:
+        img = convert_from_path(path, first_page=page_num, last_page=page_num, dpi=width_px / w_in)[0]
+    else:
+        img = convert_from_path(path, first_page=page_num, last_page=page_num, size=(width_px, None))[0]
+    if img.width != width_px and width_px > 0:
+        from PIL import Image
+        img = img.resize((width_px, max(1, round(img.height * width_px / img.width))),
+                         Image.BILINEAR if abs(img.width - width_px) <= 4 else Image.LANCZOS)
+    return img
 
 
 def _jpeg(img, quality):
@@ -253,7 +272,7 @@ def was_read(file_bytes, page_num):
 def set_read(key, pages):
     store = _read_store()
     store[key] = dict(pages)
-    while len(store) > 6:
+    while len(store) > 12:
         store.pop(next(iter(store)))
     _page_words.clear()
     _page_text.clear()
@@ -271,6 +290,15 @@ def _beside(seen, words):
             for gy in range(int(y * 4), int((y + h) * 4) + 1):
                 taken.add((gx, gy))
     return [s for s in seen if (int((s[1] + s[3] / 2) * 4), int((s[2] + s[4] / 2) * 4)) not in taken]
+
+
+def read_stamp(file_bytes, page_num=None):
+    """A number that changes when what was read from pictures changes, for
+    anything cached that depends on it."""
+    seen = read_pages(doc_key(file_bytes))
+    if page_num is not None:
+        return len(seen.get(int(page_num)) or ())
+    return sum(len(v) for v in seen.values())
 
 
 def _reference_words(words):
