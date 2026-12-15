@@ -45,7 +45,7 @@ with sync_playwright() as p:
     pg.get_by_role("tab", name="Photos").click(); settle(pg,1)
     pg.get_by_text("Add photos").click(); settle(pg,1)
     pg.locator('input[type="file"]').last.set_input_files([f"{S}/photo1.jpg", f"{S}/photo2.jpg", f"{S}/photo3.jpg"]); settle(pg,2)
-    pg.get_by_placeholder("e.g. Kitchen, Level 2 East").fill("Kitchen")
+    pg.get_by_placeholder("e.g. Front porch").fill("Kitchen")
     pg.get_by_role("button", name="Upload", exact=True).click(); settle(pg,4); exc(pg,"photos")
     pg.get_by_role("button", name="Analyze Photos").click(); settle(pg,4); exc(pg,"photo-analyze")
     pg.screenshot(path=f"{S}/s5_photos.png", full_page=True); alerts(pg,"photos")

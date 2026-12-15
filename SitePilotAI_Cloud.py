@@ -610,7 +610,9 @@ def _read_textless_sheets(proj, file_bytes, total):
         fields["index_read"] = {"sig": ""}            # sheet numbers can now be read off these sheets too
         viewer._sheet_links.clear()
         viewer._view_titles.clear()
-        _flash("success", f"Read the lettering on {whole} sheet{'s' if whole != 1 else ''} that had no text "
+        # Said once the sheet names have settled too (see below): a flash here is
+        # wiped by the very next step before anyone can read it.
+        st.session_state["_ocr_report"] = (f"Read the lettering on {whole} sheet{'s' if whole != 1 else ''} that had no text "
                           f"in {'them' if whole != 1 else 'it'}. Their section and detail markers now link "
                           f"like the rest. Reading from a picture is not exact: a marker it could not make "
                           f"out is simply not a link.")
@@ -1562,6 +1564,10 @@ except ValueError as e:
 
 _read_textless_sheets(proj, file_bytes, total_pages)
 drawing_index = _ensure_index(proj, file_bytes, total_pages)
+_said_slot = st.empty()                 # always on the page, so saying something moves nothing below
+_said = st.session_state.pop("_ocr_report", None)
+if _said:
+    _said_slot.success(_said)
 
 # The drawer in the collapsible sidebar; drawings own the canvas. On a plan
 # without the AI tools it holds Find and nothing else. A second-screen window

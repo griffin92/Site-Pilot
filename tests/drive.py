@@ -21,6 +21,16 @@ def settle(page, t=1.2):
         if page.locator('[data-testid="stStatusWidget"]').count() == 0: break
         time.sleep(0.25)
     time.sleep(0.4)
+    # The plan viewer is sometimes put back on the page just as a run ends. A
+    # check that takes hold of its frame in that instant finds none; wait until
+    # the frame on the page and the frame that has loaded agree, twice running.
+    same = 0
+    for _ in range(24):
+        on_page = page.locator('iframe[title*="sp_plan_viewer"]').count()
+        loaded = len([f for f in page.frames if "sp_plan_viewer" in f.url])
+        same = same + 1 if on_page == loaded else 0
+        if same >= 2: break
+        time.sleep(0.2)
 
 def open_project(page, name="Test Bistro", pdf=f"{S}/testset.pdf"):
     page.goto(URL); settle(page, 2.5)
