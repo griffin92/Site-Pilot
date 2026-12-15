@@ -34,12 +34,15 @@ import sp_projects as projects
 import sp_schedule as schedule
 import sp_schedule_import as sched_import
 import sp_schedcheck as schedcheck
+import sp_scheddays as scheddays
+import sp_binder as binder
 import sp_schedplan as schedplan
 
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 ORDER = ["#", "Task", "Standing", "Days", "After", "Start", "Finish", "Slack", "Actual start", "Actual finish",
-         "Days left", "Trade", "Not before", "Phase"]
+         "Days left", "Trade", "Not before", "Phase", "Days from"]
 LOCKED = ["#", "Standing", "Slack"]
+_BASIS_OF = {v: k for k, v in scheddays.BASIS_LABEL.items()}
 
 _sorter = components.declare_component(
     "sp_sorter", path=os.path.join(os.path.dirname(os.path.abspath(__file__)), "sp_sort_component"))
@@ -234,6 +237,7 @@ def _rows(found, today):
                     "Slack": "" if t.get("slack") is None else "Drives the finish" if t["slack"] == 0
                     else f"{t['slack']} day{'s' if t['slack'] != 1 else ''}",
                     "Trade": t.get("trade", ""), "Not before": schedule.as_date(t.get("not_before")),
+                    "Days from": scheddays.BASIS_LABEL.get(t.get("basis") or "", "Estimate"),
                     "Phase": t.get("phase", "")})
     return out
 
@@ -260,6 +264,7 @@ def _typed(rows):
                     "remaining": left if left and left >= 1 else None,
                     "trade": " ".join(str(r.get("Trade") or "").split()),
                     "not_before": schedule.iso(r.get("Not before")),
+                    "basis": _BASIS_OF.get(str(r.get("Days from") or ""), ""),
                     "phase": " ".join(str(r.get("Phase") or "").split())})
     return out
 
@@ -541,6 +546,84 @@ def _delete(proj, plan):
 
 # ------------------------------------------------------------------ the page
 
+def _quantities(proj, plan, found, dirty, today):
+    """Quantities in, days out (sp_scheddays). The quantities and the rates are
+    the superintendent's to correct; the division is shown line by line."""
+    pid = proj["id"]
+    ver = st.session_state.get("_sch_ver", 0)
+    Q, R = scheddays.quantities(proj), scheddays.rates(proj)
+    st.caption("A duration is a quantity divided by what a crew does in a day. Fill in what you know (the cover "
+               "sheet's area table has most of it; the AI fills in what it could read when it drafts). The rates "
+               "are starting points from general practice, not your crews: change any of them.")
+    qrows = [{"Quantity": v[0], "Amount": Q.get(k), "Unit": v[1], "Where to find it": v[2], "_k": k}
+             for k, v in scheddays.QUANTITIES.items()]
+    got = st.data_editor(qrows, key=f"sch_qty_{ver}", hide_index=True, column_order=["Quantity", "Amount", "Unit", "Where to find it"],
+                         disabled=["Quantity", "Unit", "Where to find it"], **compat.stretch(),
+                         column_config={"Amount": st.column_config.NumberColumn(min_value=0, step=1, format="%d")})
+    newQ = {}
+    for row, base in zip(got, qrows):
+        try:
+            if row.get("Amount") not in (None, "") and float(row["Amount"]) > 0:
+                newQ[base["_k"]] = float(row["Amount"])
+        except (TypeError, ValueError):
+            pass
+    newR = dict(R)
+    if st.toggle("Show the rates", key=f"sch_rates_on_{ver}"):
+        rrows = [{"Work": k.replace("_", " ").capitalize(), "A day": R[k], "Unit": v[1], "Crew": v[2], "_k": k}
+                 for k, v in scheddays.RATES.items()]
+        rg = st.data_editor(rrows, key=f"sch_rates_{ver}", hide_index=True, column_order=["Work", "A day", "Unit", "Crew"],
+                            disabled=["Work", "Unit", "Crew"], **compat.stretch(),
+                            column_config={"A day": st.column_config.NumberColumn(min_value=0.1, format="%.1f")})
+        for row, base in zip(rg, rrows):
+            try:
+                if float(row.get("A day") or 0) > 0:
+                    newR[base["_k"]] = float(row["A day"])
+            except (TypeError, ValueError):
+                pass
+    if newQ != Q or newR != R:
+        if st.button("Save the quantities and rates", key=f"sch_qty_save_{ver}", type="primary"):
+            changed = {k: v for k, v in newR.items() if v != scheddays.RATES[k][0]}
+            projects.update_project(pid, sched_qty=newQ, sched_rates=changed)
+            st.session_state["_sch_qty_open"] = True
+            st.rerun()
+        st.caption("**Not saved yet.** The days below use what is saved.")
+    if not Q:
+        st.caption("No quantities yet, so there is nothing to work out.")
+    else:
+        worked = scheddays.from_quantities(found["rows"], Q, R)
+        by = {t["wbs"]: t for t in found["rows"]}
+        differ = [w for w in worked if w["days"] != w["now"] and (by[w["wbs"]].get("basis") or "") != scheddays.SUB]
+        held = [w for w in worked if w["days"] != w["now"] and (by[w["wbs"]].get("basis") or "") == scheddays.SUB]
+        st.dataframe([{"#": w["wbs"], "Task": w["task"], "Days now": w["now"], "From quantities": w["days"],
+                       "How": w["basis"]} for w in worked], hide_index=True, **compat.stretch(),
+                     height=min(460, 38 + 35 * max(1, len(worked))))
+        st.caption(f"{len(worked)} lines are covered by a quantity. {len(differ)} would change."
+                   + (f" {len(held)} differ but a sub has confirmed them, so they are left alone." if held else "")
+                   + " Lines with no quantity behind them (inspections, cure times, orders) are not touched.")
+        if differ and not dirty:
+            tasks = scheddays.apply_days(plan["tasks"], {w["wbs"]: w["days"] for w in differ})
+            new = schedule.revise(plan, tasks=tasks, edited=True)
+            after = schedule.standing(new, today)
+            moved = (after["finish"] - found["finish"]).days
+            st.markdown(f"**Using these {len(differ)} durations, the finish "
+                        + ("does not move." if not moved else f"moves from {_mdy(found['finish'])} to "
+                           f"{_mdy(after['finish'])}, {_days(abs(moved))} {'later' if moved > 0 else 'earlier'}.") + "**")
+            if st.button(f"Use these {len(differ)} durations", key=f"sch_qty_go_{ver}"):
+                _saved(store_plan(pid, new, plan_label(new, f"{len(differ)} durations from quantities")),
+                       f"**{len(differ)} durations set from quantities.** The finish is {_mdy(after['finish'])}.")
+                st.session_state["_sch_qty_open"] = True
+                st.rerun()
+        elif dirty:
+            st.caption("Save or undo the changes in the table first.")
+    hist = {k: v for k, v in scheddays.history().items() if v["n"] >= 3}
+    if hist:
+        st.markdown("**Your own jobs**")
+        st.caption("From actual start and finish dates recorded on the jobs in this copy: how long work took against "
+                   "how long it was planned to. A ratio of 1.3 means it ran 30% over.")
+        st.dataframe([{"Trade": k, "Tasks": v["n"], "Planned days": v["planned"], "Actual days": v["actual"],
+                       "Actual / planned": v["ratio"]} for k, v in sorted(hist.items())], hide_index=True)
+
+
 def _add_line(proj, plan, found, dirty, today):
     """Insert one line where it belongs: what it follows, what now waits for
     it, and what that does to the finish, shown before anything is saved."""
@@ -617,7 +700,9 @@ def _sequence_check(proj, plan, found, today):
     item the superintendent has looked into can be set aside; a wrong order
     cannot, only corrected."""
     rows = found["rows"]
-    findings = (schedcheck.check(rows, jobtype.residential(proj))
+    county = (proj.get("binder") or {}).get("jurisdiction")
+    findings = (schedcheck.check(rows, jobtype.residential(proj), schedcheck.climate_for(county))
+                + schedcheck.county_holds(rows, (binder.JURISDICTIONS.get(county) or {}).get("inspections"))
                 + schedplan.coverage_findings(plan.get("scope"), rows))
     aside = set(proj.get("sched_checked") or [])
     shown = [f for f in findings if f["level"] == schedcheck.FIX or f["key"] not in aside]
@@ -799,6 +884,9 @@ def render(proj, view=None):
             st.caption(f"**{found['driving']} of {len(found['rows']) - found['done']} lines still to do drive the finish** "
                        f"(the bars underlined in the chart). A day lost on one of those is a day lost at the end. "
                        f"The **Slack** column shows how far each of the others can slip.")
+        how = scheddays.basis_counts(found["rows"])
+        st.caption(f"Durations still to do: **{how['sub']}** confirmed by a sub, **{how['quantity']}** worked out "
+                   f"from quantities, **{how['']}** estimates. Set **Days from** on a line when a sub commits to it.")
         _sequence_check(proj, plan, found, today)
         if found["cycles"]:
             st.warning(f"{found['cycles']} task(s) follow each other in a loop; the link that closes each "
@@ -829,6 +917,11 @@ def render(proj, view=None):
             "Days left": st.column_config.NumberColumn(min_value=1, max_value=400, step=1, width=82,
                                                        help="For work under way: working days still to go, "
                                                             "counted from the date you update through."),
+            "Days from": st.column_config.SelectboxColumn(width=120, options=list(scheddays.BASIS_LABEL.values()),
+                                                          required=True, default="Estimate",
+                                                          help="Where this line's days came from: an estimate, a figure "
+                                                               "the sub gave you, or worked out from quantities. Set it "
+                                                               "to Sub confirmed when a sub commits to a duration."),
             "Slack": st.column_config.TextColumn(width=118, help="Working days this line can slip before the finish "
                                                  "date moves, worked out from the links. “Drives the finish” "
                                                  "means none: a day lost here is a day lost at the end. A line "
@@ -886,6 +979,8 @@ def render(proj, view=None):
             st.rerun()
 
     if has:
+        with st.expander("Durations from quantities", expanded=bool(st.session_state.get("_sch_qty_open"))):
+            _quantities(proj, plan, found, dirty, today)
         # Open while it is being filled in: each entry redraws the page, and a
         # form that folded shut at the first keystroke would be no use.
         _v = st.session_state.get("_sch_ver", 0)

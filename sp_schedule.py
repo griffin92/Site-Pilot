@@ -254,7 +254,11 @@ def normalize_tasks(raw):
                                 "trade": str(r.get("trade") or "").strip()[:40],
                                 "not_before": iso(r.get("not_before")),
                                 "actual_start": a_start, "actual_finish": a_finish,
-                                "remaining": left}})
+                                "remaining": left,
+                                # where the duration came from: "" an estimate, "sub" a figure
+                                # a subcontractor gave, "quantity" worked out (sp_scheddays)
+                                "basis": str(r.get("basis") or "").strip().lower()
+                                if str(r.get("basis") or "").strip().lower() in ("sub", "quantity") else ""}})
 
     # Renumber 1..n in list order and carry predecessors across the renumbering
     remap = {}

@@ -39,7 +39,7 @@ FIX, CHECK, MISSING = "fix", "check", "missing"
 
 # kind -> (words that make it that kind, words that rule it out)
 _KINDS = {
-    "inspection": (r"inspect|\bhold\b|approval|certificat|blower door|energy code test|sign[- ]?off", r""),
+    "inspection": (r"inspect|\bhold\b(?![- ]?downs?)|approval|certificat|blower door|energy code test|sign[- ]?off", r""),
     "final": (r"final\b.*(inspect|approval|building|trade|civil)|certificate of occupancy|\bc\.o\.|occupancy",
               r"final clean|final grad|final coat|final paint|final energy"),
     "closeout": (r"hand[- ]?over|turn[- ]?over|demobil|close[- ]?out|warrant|punch|final clean|as[- ]built|"
@@ -89,7 +89,7 @@ _KINDS = {
                      r"driveway|flatwork|paving|waterproof|dampproof", r"inspect|interior|countertop"),
     "temp_wall": (r"temporary (insulated |weather |partition )*wall|weather wall|temporary (enclosure|weather protection)|"
                   r"temp\.? wall", r"remov"),
-    "allowance": (r"weather|contingenc|float|allowance|rain day", r"barrier|tight|wrb"),
+    "allowance": (r"weather|contingenc|\bfloat\b|allowance|rain day", r"barrier|tight|wrb|wall|protect|enclos|strip"),
     "punch": (r"punch", r""),
     "gutters": (r"gutter|downspout", r""),
     "garage": (r"garage", r""),
@@ -183,7 +183,80 @@ def _weeks(a, b):
     return max(0, round((b - a).days / 7))
 
 
-def check(rows, residential=True):
+# Mean days a month with measurable rain or snow (0.01 inch or more), 1991-2020
+# normals, by weather station. A wet day does not always cost the day, so each
+# counts as half: that half is a judgment, stated wherever the figure is shown.
+CLIMATE = {
+    "Washington National (DCA)": {
+        "station": "Washington National Airport",
+        "wet": [9.7, 9.3, 11.0, 10.8, 11.6, 10.6, 10.5, 8.7, 8.7, 8.3, 8.4, 10.1],
+        "basis": "NOAA 1991-2020 normals: days a month with measurable precipitation, each counted as half a lost day.",
+        "for": ("Arlington County, VA",),
+    },
+}
+_MONTH_DAYS = [31, 28.25, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+
+
+def climate_for(jurisdiction):
+    """The weather table for a county the binder knows, or None."""
+    for c in CLIMATE.values():
+        if jurisdiction in c["for"]:
+            return c
+    return None
+
+
+def weather_days(tasks, hols, climate):
+    """(working days of open-air work, how many of them to expect to lose)."""
+    days = set()
+    for t in tasks:
+        d = t["start"]
+        while d <= t["end"]:
+            if d.weekday() < 5 and d not in hols:
+                days.add(d)
+            d += timedelta(days=1)
+    if not climate:
+        return len(days), 0.0
+    return len(days), sum(0.5 * climate["wet"][d.month - 1] / _MONTH_DAYS[d.month - 1] for d in days)
+
+
+def county_holds(rows, inspections):
+    """The county's own inspection list (sp_binder) held against the schedule:
+    an inspection the list calls for, for work this schedule has, with no hold.
+    -> findings, in the same form as check()."""
+    rows = [t for t in rows or [] if t.get("task")]
+    if len(rows) < 8 or not inspections:
+        return []
+    names = [(t, kinds_of(t["task"])) for t in rows]
+    holds = " | ".join(t["task"].lower() for t, k in names if "inspection" in k or "final" in k)
+    has = lambda rx: any(re.search(rx, t["task"], re.I) for t, k in names if "inspection" not in k)
+    # (the county's name for it, what work calls for it, what a hold for it would say)
+    need = {"Footing": (r"footing", r"footing|open trench"),
+            "Groundwork": (r"under[- ]?slab|below[- ]slab|groundwork", r"under[- ]?slab|groundwork|below[- ]slab"),
+            "Slab": (r"slab", r"slab"),
+            "Foundation walls": (r"foundation wall|basement wall", r"foundation|wall"),
+            "Backfill": (r"backfill", r"backfill|waterproof|drainage"),
+            "Rough-in": (r"\brough", r"rough|\bmep\b|combination|close[- ]?in"),
+            "Framing": (r"fram", r"framing"),
+            "Wall bracing": (r"brac|sheath", r"brac"),
+            "Insulation": (r"insulat", r"insulat"),
+            "Gas pressure test": (r"\bgas\b", r"gas"),
+            "Final": (r"trim[- ]?out|final|fixture", r"final"),
+            "Certificate of occupancy": (r"final|handover|occupan", r"occupancy|c\.o\.")}
+    out, seen = [], set()
+    for name, who, when in inspections:
+        if name in seen or name not in need:
+            continue
+        seen.add(name)
+        work, hold = need[name]
+        if has(work) and not re.search(hold, holds):
+            out.append({"level": MISSING, "key": "county-" + _key(name), "lines": [],
+                        "title": f"The county's list has a {name.lower()} inspection, and the schedule has no hold for it",
+                        "why": f"{who}: {when[0].lower() + when[1:]}. Add a one-day hold where it falls, so the work "
+                               f"after it does not start before the inspector has been."})
+    return out
+
+
+def check(rows, residential=True, climate=None):
     """Scheduled tasks (each with wbs, task, start, end) -> findings, worst first.
     Each finding: {"level", "title", "why", "lines": [wbs, ...]}."""
     rows = [t for t in rows or [] if t.get("start") and t.get("end") and t.get("task")]
@@ -335,14 +408,22 @@ def check(rows, residential=True):
                 "template to install is usual. Confirm the fabricator's turnaround.", cabs + tops)
 
     # ---- weather
-    cold = 0
+    exposed, lost = weather_days(of("weather_work"), hols, climate)
+    carried = sum(int(t.get("work_days") or 0) for t in of("allowance"))
+    if climate and lost - carried >= 3:
+        add(CHECK, f"About {round(lost)} weather days to expect, and the schedule carries {carried}",
+            f"{exposed} working days of excavation, concrete, masonry and other open-air work fall in months when, "
+            f"in an average year at {climate['station']}, rain or snow costs about {round(lost)} of them. "
+            f"({climate['basis']}) Add a weather allowance after the exposed stretch, or tell the owner the finish "
+            f"date assumes a dry year.", [t for t in of("weather_work")][:8])
+    cold = 0 if not climate else -99
     for t in of("weather_work"):
         d = t["start"]
         while d <= t["end"]:
             if d.weekday() < 5 and d not in hols and (d.month in (12, 1, 2) or (d.month == 3 and d.day <= 15)):
                 cold += 1
             d += timedelta(days=1)
-    if cold >= 10 and not of("allowance"):
+    if not climate and cold >= 10 and not of("allowance"):
         add(CHECK, f"About {cold} working days of excavation, concrete and masonry fall in winter, with no weather days",
             "Frozen ground, rain and cold-weather concrete rules will take days out of this stretch. Carry an "
             "allowance (one day in five is a common starting point for winter earthwork and concrete) or tell the "

@@ -26,6 +26,7 @@ import sp_rfi_panel as rfi_panel
 import sp_schedule as schedule
 import sp_schedule_panel as schedule_panel
 import sp_schedplan as schedplan
+import sp_scheddays as scheddays
 import sp_jobtype as jobtype
 import sp_suggestions as suggestions
 import sp_viewer as viewer
@@ -692,7 +693,8 @@ def _plan_tab(proj, file_bytes, scope, label_fn):
         else:
             with st.spinner("Reading the notes on the drawings..."):
                 read = schedplan.drawing_notes(file_bytes, scope, label_fn)
-            extra = schedplan.facts_text(proj) + schedplan.notes_text(read) + schedplan.SCOPE_ASK
+            extra = (schedplan.facts_text(proj) + schedplan.notes_text(read)
+                     + scheddays.history_text(scheddays.history()) + schedplan.SCOPE_ASK + scheddays.QTY_ASK)
             text, report = schedule.generate_timeline(
                 file_bytes, scope, start, target_weeks=target_weeks, label_fn=label_fn,
                 calendar=cal, extra=extra)
@@ -717,6 +719,19 @@ def _plan_tab(proj, file_bytes, scope, label_fn):
                         found_scope = schedplan.extract_scope(text)
                         tasks, fixed = schedplan.repair(tasks, start, cal, found_scope, jobtype.residential(proj))
                     notes = list(notes or []) + fixed
+                if tasks:
+                    # Quantities it could read go in beside any typed by hand, never over them.
+                    try:
+                        read_qty = scheddays.extract_quantities(text)
+                        mine = scheddays.quantities(proj)
+                        fresh = {k: v for k, v in read_qty.items() if k not in mine}
+                        if fresh:
+                            projects.update_project(pid, sched_qty={**mine, **fresh})
+                            notes = list(notes or []) + [f"{len(fresh)} quantities were read from the drawings. Check them "
+                                                         f"under Durations from quantities on the Schedule page before "
+                                                         f"using the days they work out to."]
+                    except Exception:
+                        pass
                 if read:
                     notes = list(notes or []) + ["Notes read from the drawings and followed: "
                                                  + ", ".join(name for _, name, _ in read[:6]) + "."]
