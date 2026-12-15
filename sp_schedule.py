@@ -517,6 +517,39 @@ def build_plan(text, tasks, start_date, calendar=CAL_STANDARD, target_weeks=None
             "notes": list(notes or []), "source": source, "status_date": None, "baseline": None}
 
 
+def insert_task(tasks, line, follows=(), then=(), list_after=None):
+    """Put one new line into a schedule -> (tasks renumbered, the new line's number).
+
+    follows     numbers of the lines it comes after (its "After")
+    then        numbers of the lines that now wait for it. Each has the new
+                line added to what it follows, and stops following directly any
+                line the new one follows: that is what "between 14 and 15"
+                means. Leaving the old link as well would change nothing, but
+                it would hide that the new line is in the chain.
+    list_after  the number it is listed under; None lists it under the last
+                line it follows, or at the end when it follows nothing.
+
+    Every later line is renumbered and every link follows the new numbers, by
+    the same door a hand edit uses (normalize_tasks)."""
+    tasks = [dict(t) for t in tasks or []]
+    have = {t["wbs"] for t in tasks}
+    follows = [n for n in dict.fromkeys(int(n) for n in follows or ()) if n in have]
+    then = [n for n in dict.fromkeys(int(n) for n in then or ()) if n in have and n not in follows]
+    temp = max(have or {0}) + 1
+    for t in tasks:
+        if t["wbs"] in then:
+            t["predecessors"] = [p for p in t.get("predecessors") or [] if p not in follows] + [temp]
+    new = {"wbs": temp, "task": str(line.get("task") or "").strip(), "work_days": line.get("work_days") or 1,
+           "predecessors": follows, "phase": line.get("phase") or "", "trade": line.get("trade") or "",
+           "not_before": line.get("not_before") or ""}
+    if list_after is None:
+        list_after = max(follows) if follows else (max(have) if have else 0)
+    at = next((i + 1 for i, t in enumerate(tasks) if t["wbs"] == list_after), 0 if list_after == 0 else len(tasks))
+    tasks.insert(at, new)
+    out, _ = normalize_tasks(tasks)
+    return out, at + 1
+
+
 def revise(plan, **changes):
     """A copy of the plan with some things changed and everything else kept --
     the update date, the baseline, where it came from."""

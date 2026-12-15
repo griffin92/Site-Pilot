@@ -536,6 +536,72 @@ def _delete(proj, plan):
 
 # ------------------------------------------------------------------ the page
 
+def _add_line(proj, plan, found, dirty, today):
+    """Insert one line where it belongs: what it follows, what now waits for
+    it, and what that does to the finish, shown before anything is saved."""
+    pid = proj["id"]
+    if dirty:
+        st.caption("Save or undo the changes in the table first.")
+        return
+    rows = found["rows"]
+    by = {t["wbs"]: t for t in rows}
+    ver = st.session_state.get("_sch_ver", 0)
+    k = lambda name: f"sch_add_{name}_{ver}"
+    show = lambda n: f"{n} · {by[n]['task'][:70]}"
+    c1, c2 = st.columns([4, 1])
+    name = c1.text_input("Task", key=k("name"), max_chars=120, placeholder="e.g. Temporary work-zone fencing and play yard")
+    days = c2.number_input("Working days", min_value=1, max_value=400, value=1, step=1, key=k("days"))
+    follows = st.multiselect("It follows", list(by), format_func=show, key=k("follows"),
+                             help="The lines that have to be finished before this one starts. Leave empty for "
+                                  "something that can start on day one, or use Not before.")
+    after_them = sorted({t["wbs"] for t in rows if set(t.get("predecessors") or []) & set(follows)})
+    then = st.multiselect("These now wait for it", [n for n in by if n not in follows], format_func=show, key=k("then"),
+                          help="Lines that cannot start until the new one is done. Each is re-linked to follow the "
+                               "new line in place of the lines chosen above. Leave empty to add the line without "
+                               "holding anything up.")
+    if follows and after_them:
+        st.caption("Following " + ("line " if len(follows) == 1 else "lines ") + ", ".join(map(str, follows))
+                   + " today: " + ", ".join(f"**{n}** {by[n]['task'][:38]}" for n in after_them[:6])
+                   + (f" and {len(after_them) - 6} more" if len(after_them) > 6 else "")
+                   + ". Choose any of these above to put the new line between them.")
+    c1, c2, c3 = st.columns(3)
+    trade = c1.text_input("Trade", key=k("trade"), max_chars=40, placeholder="Who does it")
+    phases = list(dict.fromkeys(t.get("phase") or "" for t in rows))
+    guess = by[max(follows)].get("phase") or "" if follows else ""
+    phase = c2.selectbox("Phase", phases, index=phases.index(guess) if guess in phases else 0, key=k("phase") + str(max(follows) if follows else 0))
+    hold = c3.date_input("Not before (optional)", value=None, key=k("hold"), format="MM/DD/YYYY",
+                         help="A date it cannot start ahead of, whatever it follows: a delivery, a permit, the owner's date.")
+    if not name.strip():
+        st.caption("Name the task to see where it lands.")
+        return
+    tasks, number = schedule.insert_task(plan["tasks"], {"task": name, "work_days": int(days), "trade": trade,
+                                                        "phase": phase, "not_before": hold.isoformat() if hold else ""},
+                                         follows=follows, then=then)
+    new = schedule.revise(plan, tasks=tasks, edited=True)
+    after = schedule.standing(new, today)
+    line = next((t for t in after["rows"] if t["wbs"] == number), None)
+    if not line:
+        return
+    loop = after["cycles"] > found["cycles"]
+    moved = (after["finish"] - found["finish"]).days
+    st.markdown(f"**Line {number}: {_md(line['start'])} to {_md(line['end'])}.** "
+                + ("The finish does not move." if not moved else
+                   f"The finish moves from {_mdy(found['finish'])} to **{_mdy(after['finish'])}**, "
+                   f"{_days(abs(moved))} {'later' if moved > 0 else 'earlier'}.")
+                + (f" Lines {number + 1} on are renumbered." if number <= len(rows) else ""))
+    if loop:
+        st.warning("That makes a loop: one of the lines that would wait for it is also one it follows, directly or "
+                   "down the chain. Take it out of one of the two lists.")
+    was = {f["key"] for f in schedcheck.check(found["rows"], jobtype.residential(proj))}
+    fresh = [f for f in schedcheck.check(after["rows"], jobtype.residential(proj)) if f["key"] not in was]
+    for f in fresh[:3]:
+        st.caption(f"Sequence check, new with this line: {_LEVEL[f['level']]} {f['title']}")
+    if st.button("Add the line", type="primary", key=k("go"), disabled=loop):
+        _saved(store_plan(pid, new, plan_label(new, f"added line {number}")),
+               f"**Line {number} added:** {name.strip()[:80]}, {_md(line['start'])} to {_md(line['end'])}.")
+        st.rerun()
+
+
 _LEVEL = {schedcheck.FIX: ":red[**Fix**]", schedcheck.CHECK: ":orange[**Check**]", schedcheck.MISSING: ":blue[**Missing**]"}
 
 
@@ -746,6 +812,13 @@ def render(proj, view=None):
                    "Tasks are now listed in date order.")
             st.rerun()
 
+    if has:
+        # Open while it is being filled in: each entry redraws the page, and a
+        # form that folded shut at the first keystroke would be no use.
+        _v = st.session_state.get("_sch_ver", 0)
+        with st.expander("Add a line", expanded=any(st.session_state.get(f"sch_add_{n}_{_v}")
+                                                    for n in ("name", "follows", "then", "trade"))):
+            _add_line(proj, plan, found, dirty, today)
     with st.expander("Import a schedule", expanded=not has):
         _import_box(proj, plan, today)
     if has:
