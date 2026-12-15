@@ -1,0 +1,428 @@
+"""Checking a schedule's sequence against how buildings actually go together.
+
+WHY. A schedule can add up and still be wrong: the plumber trimming out after
+the certificate of occupancy, a wall taken out of the house five months before
+the addition behind it is weathertight, the silt fence pulled while the masons
+are still on site. Someone who has run that kind of job sees these at a
+glance. Someone new to it does not, and the AI that drafts a schedule makes
+exactly these mistakes. So the program looks for them itself.
+
+HOW. Every task is put into kinds by the words in its name ("Rough Plumbing"
+is rough-in work; "INSPECTION HOLD -- County Insulation Inspection" is an
+inspection and an insulation inspection). The rules then compare DATES the
+schedule has already worked out. No AI: the same schedule gets the same
+findings every time, and each finding names the lines it is about.
+
+WHAT A FINDING IS.
+  fix      the order is wrong whatever the job: finishes after the final
+           inspection, drywall before the insulation inspection.
+  check    right on some jobs and wrong on others, or a matter of days: a
+           driveway poured before the masons arrive, brick painted the day
+           after it is laid. It says what to confirm and with whom.
+  missing  something a job with this work in it nearly always has, that no
+           line mentions: a punch list, garage doors on a job with a garage.
+
+It reads names, so it can be fooled by an unusual one, and it knows nothing of
+quantities: it cannot say a duration is too short for the amount of brick.
+"Nothing found" means none of these rules tripped. It does not mean the
+schedule is right.
+
+RULES_FOR_AI is the same knowledge in words, handed to the AI when it drafts a
+schedule so fewer of these turn up in the first place.
+"""
+import re
+from datetime import date, timedelta
+
+import sp_schedule as schedule
+
+FIX, CHECK, MISSING = "fix", "check", "missing"
+
+# kind -> (words that make it that kind, words that rule it out)
+_KINDS = {
+    "inspection": (r"inspect|\bhold\b|approval|certificat|blower door|energy code test|sign[- ]?off", r""),
+    "final": (r"final\b.*(inspect|approval|building|trade|civil)|certificate of occupancy|\bc\.o\.|occupancy",
+              r"final clean|final grad|final coat|final paint|final energy"),
+    "closeout": (r"hand[- ]?over|turn[- ]?over|demobil|close[- ]?out|warrant|punch|final clean|as[- ]built|"
+                 r"record drawing|o\s?&\s?m|owner (orientation|training)|retainage|bond release|furniture|\bff&e\b|move[- ]?in|"
+                 r"stocking|training|commissioning report", r""),
+    "trim_out": (r"trim[- ]?out|finish (plumbing|electrical|mechanical|hvac)|(plumbing|electrical|mechanical) (trim|finish)|"
+                 r"fixture (set|install)|set fixtures|devices and fixtures", r"interior trim|exterior trim"),
+    "plumbing_trim": (r"plumbing (trim|finish|fixture)|finish plumbing|set (plumbing )?fixtures", r""),
+    "finish_work": (r"trim|countertop|counter top|floor(ing)? (install|finish)|finished floor|hardwood|carpet|\btile\b|"
+                    r"cabinet|vanit|paint|glass|shower door|mirror|accessor|appliance|garage door|overhead door|"
+                    r"hardware|millwork|stair (assembly|rail)|fixture", r"prime coat|protection|rough"),
+    "drywall": (r"drywall|gypsum|sheetrock|\bgwb\b", r"prime|inspect"),
+    "drywall_hang": (r"(drywall|gypsum|sheetrock|\bgwb\b).*(hang|board|install)|(hang|board).*(drywall|gypsum)", r"finish"),
+    "insulation": (r"insulation", r"inspect|slab|foundation|under[- ]?slab|pipe"),
+    "insul_insp": (r"insulation inspect|inspect.*insulation", r""),
+    "rough": (r"\brough", r"inspect|opening|grad|carpentry|framing|sawn|lumber"),
+    "rough_insp": (r"(inspect|hold).*(rough|framing|close[- ]?in|combination|above[- ]?ceiling|overhead)|"
+                   r"(rough|framing|close[- ]?in|above[- ]?ceiling|overhead).*(inspect)",
+                   r"under[- ]?slab|underground"),
+    "roof_sheathing": (r"roof (sheath|deck)", r""),
+    "roofing": (r"\broof cover|\broofing|shingle|metal roof|membrane roof|\bepdm\b|\btpo\b", r"fram|sheath|truss|underlay|demo|tear"),
+    "windows": (r"window", r"well|demo|remov|infill|treatment|protect|flash"),
+    "dry_in": (r"dried[- ]?in|dry[- ]?in|weather[- ]?tight|watertight", r""),
+    "opens_house": (r"demo.*wall|wall.*demo|remov.*(exterior|bearing|rear|front|side|south|north|east|west) wall|"
+                    r"break[- ]?through|open(ing)? (up |in |into )?(the )?existing|cut.*opening", r"exterior feature"),
+    "masonry": (r"brick|stone veneer|masonry veneer|stucco|\bcmu\b veneer", r"paint|anchor|prep|demo|remov|clean|seal"),
+    "paint_masonry": (r"(paint|stain|limewash|seal).*(brick|masonry|stucco|veneer)", r""),
+    "driveway": (r"driveway|apron|flatwork|sidewalk|paving|asphalt|curb", r"demo|remov|protect|retaining|footing|formwork|wall"),
+    "controls_off": (r"(erosion|e\s?&\s?s|e&sc|silt|sediment|tree protection|\btpf\b).*(remov|take ?down|strip|demob)", r""),
+    "seeding": (r"\bseed|\bsod\b|hydroseed|landscap|planting", r"temporary seed"),
+    "exterior_work": (r"brick|veneer|siding|exterior trim|gutter|downspout|exterior paint|driveway|apron|flatwork|"
+                      r"sidewalk|grading|retaining wall|excavat|backfill|stucco|\broofing|\broof cover|(porch|deck)[ ,&a-z]*(fram|enclos|rail|stair)|"
+                      r"soil (profile|remediat)|trench", r"inspect"),
+    "footing_insp": (r"(inspect|hold).*(footing|open trench)|(footing).*inspect", r""),
+    "footing_pour": (r"pour.*(footing|column pad)|footing.*pour|place.*footing", r"inspect"),
+    "fnd_wall": (r"foundation wall|(pour|form|lay).*(basement|stem|foundation) wall|\bcmu\b.*foundation", r"backfill|dowel|inspect|drain|proof"),
+    "backfill": (r"backfill", r"inspect|pre[- ]backfill"),
+    "floor_framing": (r"(first|1st|main)[- ]?(floor|level) (fram|deck|joist)|floor (fram|joist|truss)|mud ?sill|sill plate", r"second|2nd|upper|inspect"),
+    "cabinets": (r"cabinet|casework", r"shop drawing|order|submittal|approv|procure"),
+    "countertops": (r"countertop|counter top", r"order|submittal|approv|procure|select"),
+    "wet_proof": (r"wet[- ]?area waterproof|shower (pan|waterproof)|tile waterproof|waterproof.*(shower|wet|tile)|membrane.*shower", r""),
+    "tile": (r"\btile\b", r"drain|waterproof|backer|select|order|submittal|procure|ceiling"),
+    "paint": (r"paint", r"brick|masonry|stucco|exterior|touch"),
+    "underpin": (r"underpin", r"inspect"),
+    "bulk_dig": (r"(mass|bulk|structural|basement|foundation) excavat|excavat.*(foundation|basement|footing)", r"test pit"),
+    "weather_work": (r"excavat|footing|concrete|slab|foundation wall|masonry|brick|\bcmu\b|backfill|grading|underpin|"
+                     r"driveway|flatwork|paving|waterproof|dampproof", r"inspect|interior|countertop"),
+    "temp_wall": (r"temporary (insulated |weather |partition )*wall|weather wall|temporary (enclosure|weather protection)|"
+                  r"temp\.? wall", r"remov"),
+    "allowance": (r"weather|contingenc|float|allowance|rain day", r"barrier|tight|wrb"),
+    "punch": (r"punch", r""),
+    "gutters": (r"gutter|downspout", r""),
+    "garage": (r"garage", r""),
+    "garage_door": (r"garage door|overhead door|\bohd\b", r""),
+    "owner_walk": (r"walk[- ]?through|owner walk|pre[- ]?drywall (walk|meeting)|client walk", r""),
+    "final_clean": (r"final clean|construction clean|post[- ]construction clean", r""),
+    "engineer_look": (r"(engineer|structural|special|\bpe\b).*(inspect|observ|review|approv|certif)", r"swm|stormwater|civil"),
+    "stormwater": (r"stormwater|\bswm\b|detention|bioretention|dry ?well|infiltration|rain garden|planter box", r"planting"),
+    "as_built": (r"as[- ]?built", r""),
+    "long_lead": (r"procure|long[- ]?lead|order|deliver|lead time|release for fabrication|submittal", r""),
+    "framing": (r"fram(e|ing)|truss", r"inspect|verif|demo"),
+}
+_COMPILED = {k: (re.compile(a, re.I), re.compile(b, re.I) if b else None) for k, (a, b) in _KINDS.items()}
+
+
+_ORDERING = re.compile(r"^\W*(order|procure|purchase|release)\b|submittal|selection|shop drawing|long[- ]?lead|lead time", re.I)
+
+
+def kinds_of(name):
+    """The set of kinds a task's name puts it in.
+
+    What is in brackets is left out first: "(after first floor deck is on)"
+    explains a task, it does not make a backfill task a framing task. And a
+    line about ORDERING something is only that, whatever it orders."""
+    name = " ".join(str(name or "").replace("\u2014", "-").replace("\u2013", "-").split())
+    bare = re.sub(r"\([^)]*\)", " ", name)
+    if _ORDERING.search(bare):
+        return {"long_lead"}
+    found = {k for k, (yes, no) in _COMPILED.items() if yes.search(bare) and not (no and no.search(bare))}
+    if re.search(r"\(\s*c\.?\s?o\.?\s*\)", name, re.I):
+        found.add("final")
+    return found
+
+
+# (must finish first, before this starts, level[:mode], title, why)
+_ORDER = [
+    ("footing_insp", "footing_pour", FIX + ":any",
+     "Footings are poured before the footing inspection", "The inspector has to see the open trench and the rebar. "
+     "Concrete placed first has to come out or be engineered around."),
+    ("footing_pour", "fnd_wall", FIX,
+     "Foundation walls start before the footings are poured", "Walls sit on the footings."),
+    ("fnd_wall", "backfill", FIX,
+     "Backfill starts before the foundation walls are finished", "There is nothing to backfill against yet."),
+    ("roof_sheathing", "roofing", FIX,
+     "Roofing starts before the roof is sheathed", "Roofing goes on the sheathing."),
+    ("rough", "rough_insp", FIX + ":last",
+     "A rough inspection is set before the rough-ins are finished", "The inspector checks finished rough work. "
+     "Anything not in is a failed inspection and a re-inspection wait."),
+    ("rough_insp", "insulation", FIX + ":any",
+     "Insulation starts before the rough and framing inspections", "Insulation covers the wiring, piping and framing "
+     "the inspector has to see. Covered work gets uncovered."),
+    ("insulation", "drywall_hang", FIX,
+     "Drywall is hung before the insulation is finished", "Drywall closes the walls for good."),
+    ("insul_insp", "drywall_hang", FIX + ":any",
+     "Drywall is hung before the insulation inspection", "The inspector has to see the insulation. "
+     "Board hung first comes back down."),
+    ("roofing", "drywall_hang", FIX,
+     "Drywall is hung before the roof is on", "Drywall, insulation and wood floors are ruined by one wet night."),
+    ("windows", "drywall_hang", FIX,
+     "Drywall is hung before the windows are in", "The building is not dry until the openings are closed."),
+    ("drywall", "cabinets", FIX,
+     "Cabinets go in before the drywall is finished", "Cabinets are set against finished, primed walls."),
+    ("drywall_hang", "paint", FIX,
+     "Painting starts before the drywall is hung", "There is nothing to paint yet."),
+    ("cabinets", "countertops", FIX,
+     "Countertops start before the cabinets are set", "Tops are measured off the cabinets as installed."),
+    ("countertops", "plumbing_trim", FIX,
+     "Plumbing trim-out starts before the countertops are in", "Sinks and faucets mount in the tops."),
+    ("wet_proof", "tile", FIX,
+     "Tile starts before the wet areas are waterproofed", "The membrane and its flood test come first. "
+     "A leak found after tile means taking the tile out."),
+]
+
+
+def _key(title):
+    """A name for the rule that does not change when the dates do, so a finding
+    someone has looked at and set aside stays set aside."""
+    return re.sub(r"[^a-z]+", "-", re.sub(r"\(.*?\)|\d+", "", title.lower())).strip("-")[:60]
+
+
+def _lines(tasks, limit=6):
+    nums = [str(t["wbs"]) for t in sorted(tasks, key=lambda t: t["wbs"])]
+    return ", ".join(nums[:limit]) + (f" and {len(nums) - limit} more" if len(nums) > limit else "")
+
+
+def _d(d):
+    return d.strftime("%b %-d") if hasattr(d, "strftime") else str(d)
+
+
+def _weeks(a, b):
+    return max(0, round((b - a).days / 7))
+
+
+def check(rows, residential=True):
+    """Scheduled tasks (each with wbs, task, start, end) -> findings, worst first.
+    Each finding: {"level", "title", "why", "lines": [wbs, ...]}."""
+    rows = [t for t in rows or [] if t.get("start") and t.get("end") and t.get("task")]
+    if len(rows) < 8:
+        return []                                   # too little here to say anything about its order
+    hols = schedule.holiday_set(min(t["start"] for t in rows).year)
+    gap = lambda a, b: schedule.business_days_between(a, b, hols)
+    for t in rows:
+        t["_k"] = kinds_of(t["task"])
+    of = lambda k: [t for t in rows if k in t["_k"]]
+    out = []
+
+    def add(level, title, why, tasks):
+        if tasks and all(t.get("state") == "done" for t in tasks):
+            return                                  # all of it has happened: nothing left to change
+        out.append({"level": level, "title": title, "why": why, "key": _key(title),
+                    "lines": [t["wbs"] for t in sorted(tasks, key=lambda t: t["wbs"])]})
+
+    # ---- nothing but paperwork after the finals
+    finals = of("final")
+    if finals:
+        # a final for the site alone (civil, stormwater) can come before the inside is finished
+        inside = [t for t in finals if re.search(r"trade|building|occupancy|c\.o\.", t["task"], re.I)
+                  or not re.search(r"civil|storm|\bswm\b|site|erosion", t["task"], re.I)] or finals
+        bar = min(t["start"] for t in inside)
+        last = max(t["end"] for t in finals)
+        late = [t for t in rows if t["end"] >= bar and "inspection" not in t["_k"] and "closeout" not in t["_k"]
+                and "final" not in t["_k"] and ({"finish_work", "trim_out", "plumbing_trim"} & t["_k"])]
+        if late:
+            add(FIX, f"Finish work is still going when the final inspections start ({_d(bar)})",
+                f"Lines {_lines(late)} are not finished before the finals. An inspector fails a final with fixtures "
+                f"missing, and nobody moves in on a certificate that was not issued. Move the finals after the last "
+                f"of these, or move these up.", late + [min(inside, key=lambda t: t['start'])])
+        after = [t for t in rows if t["start"] > last and "closeout" not in t["_k"] and "final" not in t["_k"]
+                 and t not in late]
+        if after:
+            add(FIX, f"Work is scheduled after the last final inspection ({_d(last)})",
+                f"Lines {_lines(after)} start after the building has been finalled. Only handover, punch list and "
+                f"paperwork belong there.", after)
+
+    # ---- one thing before another
+    # A job in stages (walls then ceilings, one floor then the next) has several
+    # of each. ":last" holds the first kind to the LAST of the second (all the
+    # rough-ins in before the last rough inspection); ":any" is satisfied by one
+    # of the first kind being done (an inspection before the cover-up starts).
+    for a, b, level, title, why in _ORDER:
+        level, _, mode = level.partition(":")
+        firsts, thens = of(a), of(b)
+        if not firsts or not thens:
+            continue
+        then = max(thens, key=lambda t: t["start"]) if mode == "last" else min(thens, key=lambda t: t["start"])
+        early = [t for t in firsts if t["end"] >= then["start"] and t is not then]
+        if mode == "any" and len(early) < len(firsts):
+            early = []
+        if early:
+            add(level, title, f"{why} (Line {_lines(early)} is not finished when line {then['wbs']} starts on "
+                              f"{_d(then['start'])}.)", early + [then])
+
+    # ---- the house open to the weather
+    opens = of("opens_house")
+    dry = of("dry_in") or (of("roofing") + of("windows"))
+    if opens and dry and of("fnd_wall"):
+        gone = min(t["end"] for t in opens)
+        tight = max(t["end"] for t in dry)
+        covered = [t for t in of("temp_wall") if t["end"] <= gone]      # a temporary wall built first
+        if gap(gone, tight) > 10 and not covered:
+            add(CHECK, f"The existing house may be open to the weather for about {_weeks(gone, tight)} weeks",
+                f"Line {_lines(opens)} takes out wall on {_d(gone)}, and the new work is not weathertight until "
+                f"{_d(tight)}. If that is an outside wall of the house, leave it in place (or build an insulated "
+                f"temporary wall at the shoring) and open it up after the addition is dried in. If people are living "
+                f"there, this decides whether they can stay.", opens)
+
+    # ---- site controls and outside work
+    off = of("controls_off")
+    if off:
+        pulled = min(t["start"] for t in off)
+        still = [t for t in of("exterior_work") if t["end"] >= pulled and t not in off]
+        if still:
+            add(FIX, f"Erosion controls and tree protection come down ({_d(pulled)}) while outside work is still going",
+                f"Lines {_lines(still)} run past that date. The controls stay until the ground is stabilized and the "
+                f"county inspector releases them; pulling them early is a violation and a stop-work risk.", off + still)
+        seeds = [t for t in of("seeding") if t["end"] < pulled]
+        if seeds and not still and gap(max(t["end"] for t in seeds), pulled) < 10:
+            add(CHECK, "Erosion controls come down within days of seeding",
+                "Seed is not stabilization until it has grown in. Expect the inspector to want established cover, "
+                "which is weeks, before the silt fence comes out.", off + seeds)
+    for t in of("seeding"):
+        m, day = t["start"].month, t["start"].day
+        if (m == 6 and day >= 15) or m == 7 or (m == 8 and day < 15) or m in (12, 1, 2):
+            add(CHECK, f"Seeding or planting is set for {t['start'].strftime('%B')}",
+                "Seed sown in high summer or in winter rarely takes in this region. Plan on temporary cover (mulch or "
+                "matting) and a return visit in the fall or spring window, and tell the owner now.", [t])
+            break
+    drive = of("driveway")
+    heavy = of("masonry") + [t for t in rows if re.search(r"siding|\broof cover|\broofing", t["task"], re.I)
+                             and "inspection" not in t["_k"]]
+    if drive and heavy:
+        poured = min(t["end"] for t in drive)
+        later = [t for t in heavy if t["end"] > poured]
+        if later:
+            add(CHECK, f"The driveway is finished ({_d(poured)}) before the heavy outside trades are done",
+                f"Lines {_lines(later)} come after it. Brick and roofing deliveries, scaffolding and dumpsters will be "
+                f"on new concrete. Driveways and walks normally go in near the end, after the last heavy delivery.",
+                drive + later)
+    laid, painted = of("masonry"), of("paint_masonry")
+    if laid and painted:
+        done, coat = max(t["end"] for t in laid), min(t["start"] for t in painted)
+        if gap(done, coat) < 20:
+            add(CHECK, f"New masonry is painted {max(0, gap(done, coat))} working days after it is laid",
+                "Fresh mortar and brick hold water and are alkaline; most paint makers want about four weeks of cure "
+                "before coating. Confirm against the product data sheet, and move the painting if it says so.",
+                laid + painted)
+
+    # ---- concrete and cure
+    walls, fill = of("fnd_wall"), of("backfill")
+    if walls and fill:
+        done, start = max(t["end"] for t in walls), min(t["start"] for t in fill)
+        if 0 <= (start - done).days < 7:
+            add(CHECK, f"Backfill starts {(start - done).days} days after the foundation walls are poured",
+                "Green walls crack under backfill. Seven days is a common minimum; the structural notes govern.",
+                walls + fill)
+    floor = [t for t in of("floor_framing") if t not in fill]
+    if fill and floor and min(t["start"] for t in fill) < max(t["end"] for t in floor):
+        add(CHECK, "The foundation is backfilled before the first floor is framed",
+            "A wall holding back soil is braced by the floor on top of it. Many structural notes forbid backfilling "
+            "until the floor framing and subfloor are on, or call for temporary bracing. Read the general structural "
+            "notes and ask the engineer if they are silent.", fill + floor)
+    pins, dig = of("underpin"), of("bulk_dig")
+    if pins and dig and min(t["end"] for t in dig) < min(t["start"] for t in pins):
+        add(CHECK, "Excavation is finished before the existing footing is underpinned",
+            "Digging beside or below an existing footing before it is supported is how a house settles or cracks. "
+            "The usual order is to dig only as far as the pits need, underpin in the engineer's sequence, then take "
+            "the rest out. Confirm the sequence with the structural engineer in writing.", dig + pins)
+
+    # ---- trades on top of each other
+    roughs = [t for t in of("rough") if re.search(r"plumb|electr|hvac|mechanical|\bmep\b", t["task"], re.I)]
+    if len(roughs) >= 3:
+        first = min(t["start"] for t in roughs)
+        if all(gap(first, t["start"]) <= 1 for t in roughs):
+            add(CHECK, "Rough plumbing, HVAC and electrical all start together",
+                "Three trades in the same joist bays in the same week get in each other's way, and the last one in "
+                "works around the others. The usual order is HVAC (the biggest runs), then plumbing, then electrical, "
+                "each starting a few days after the one before.", roughs)
+    cabs, tops = of("cabinets"), of("countertops")
+    if cabs and tops:
+        if gap(max(t["end"] for t in cabs), max(t["end"] for t in tops)) < 7:
+            add(CHECK, "Countertops are installed within a week of the cabinets",
+                "Stone tops are measured after the cabinets are set, then fabricated: 7 to 10 working days from "
+                "template to install is usual. Confirm the fabricator's turnaround.", cabs + tops)
+
+    # ---- weather
+    cold = 0
+    for t in of("weather_work"):
+        d = t["start"]
+        while d <= t["end"]:
+            if d.weekday() < 5 and d not in hols and (d.month in (12, 1, 2) or (d.month == 3 and d.day <= 15)):
+                cold += 1
+            d += timedelta(days=1)
+    if cold >= 10 and not of("allowance"):
+        add(CHECK, f"About {cold} working days of excavation, concrete and masonry fall in winter, with no weather days",
+            "Frozen ground, rain and cold-weather concrete rules will take days out of this stretch. Carry an "
+            "allowance (one day in five is a common starting point for winter earthwork and concrete) or tell the "
+            "owner the finish date assumes none.", [t for t in of("weather_work") if t["start"].month in (12, 1, 2, 3)][:8])
+
+    # ---- things nearly every job with this work has
+    def missing(title, why, about=()):
+        add(MISSING, title, why, list(about))
+
+    if finals and not of("punch"):
+        missing("No punch list", "Allow a week or two between substantial completion and handover for the owner's "
+                                 "walk and the corrections. Without it the handover date is the day the list starts.")
+    if of("roofing") and not of("gutters"):
+        missing("No gutters and downspouts", "They follow the roofing and exterior trim, and on a job with stormwater "
+                                             "planters or tanks they have to be piped to them before the final.",
+                of("roofing"))
+    if of("garage") and not of("garage_door"):
+        missing("A garage, but no garage doors", "Overhead doors are a long-lead order and their own installer. They "
+                                                 "go in after the slab and exterior finish, before the final.",
+                of("garage")[:3])
+    if of("underpin") and not of("engineer_look"):
+        missing("No engineer's inspection of the underpinning", "The structural engineer normally has to see each pit "
+                                                                "before it is poured, and the county may want a "
+                                                                "letter. Book it with the engineer and show the hold.",
+                of("underpin"))
+    if of("stormwater") and not of("as_built"):
+        missing("No stormwater as-built or certification", "The county usually needs the tanks, planters and dry wells "
+                                                           "inspected before they are buried, and an as-built "
+                                                           "certified by the civil engineer before the final. It "
+                                                           "often trails the house by weeks.", of("stormwater")[:4])
+    if of("footing_pour") and not of("footing_insp"):
+        missing("No footing inspection", "Footings are inspected before concrete.", of("footing_pour"))
+    if of("drywall_hang") and of("rough") and not of("rough_insp"):
+        missing("No rough or framing inspection", "The rough-ins and framing are inspected before insulation.")
+    if of("drywall_hang") and of("insulation") and not of("insul_insp"):
+        missing("No insulation inspection", "Insulation is inspected before drywall.", of("insulation"))
+    if of("framing") and not of("long_lead"):
+        missing("No ordering or delivery of long-lead materials", "Trusses, steel, windows, exterior doors and cabinets "
+                                                                  "each need ordering weeks ahead of the work that "
+                                                                  "uses them. Show the order dates so a late one is seen.")
+    if residential:
+        if of("drywall_hang") and not of("owner_walk"):
+            missing("No owner walkthrough before drywall", "Walk the owner through the framed rooms to confirm outlet, "
+                                                           "switch and light locations and blocking before the walls "
+                                                           "close. It is the cheapest change they will ever make.")
+        if finals and not of("final_clean"):
+            missing("No final cleaning", "A professional clean before the owner's walk, not after.")
+
+    order = {FIX: 0, CHECK: 1, MISSING: 2}
+    out.sort(key=lambda f: (order[f["level"]], min(f["lines"]) if f["lines"] else 9999))
+    for t in rows:
+        t.pop("_k", None)
+    return out
+
+
+def counts(findings):
+    return {lv: sum(1 for f in findings if f["level"] == lv) for lv in (FIX, CHECK, MISSING)}
+
+
+def headline(findings):
+    """'3 to fix, 8 to check, 5 missing', or '' when there is nothing."""
+    c = counts(findings)
+    parts = [f"{c[FIX]} to fix" if c[FIX] else "", f"{c[CHECK]} to check" if c[CHECK] else "",
+             f"{c[MISSING]} missing" if c[MISSING] else ""]
+    return ", ".join(p for p in parts if p)
+
+
+RULES_FOR_AI = """
+SEQUENCE RULES. The schedule you write is checked against these and each breach is reported to the superintendent, so obey them:
+- Nothing but punch list, cleaning, handover and paperwork after the final inspections. Every trim-out (plumbing, electrical, mechanical), countertops, flooring, tile, glass, accessories and garage doors finish BEFORE the final trade inspections, and those before the final building inspection and certificate of occupancy.
+- Inspection holds in order: footing inspection before footings are poured; under-slab inspection before the slab; rough plumbing, mechanical, electrical and framing inspections after ALL rough-ins and before insulation; insulation inspection before drywall is hung.
+- Do not open the existing house to the weather early. On an addition, an exterior wall of the house comes out only after the new work is framed, roofed and has its windows in, or a temporary insulated wall is listed as its own task before the wall is removed.
+- Erosion and sediment controls and tree protection stay up until ALL outside work is finished and the ground is stabilized. Removing them is one of the last site tasks.
+- Driveways, walks and other flatwork go in after the last heavy deliveries (masonry, roofing, drywall), not before.
+- New brick or stucco is not painted until it has cured (allow about 20 working days unless the product says otherwise).
+- Seeding and planting go in spring or fall. If the work reaches that point in high summer or winter, show temporary stabilization and a later planting task.
+- Stagger the rough-ins: HVAC first, then plumbing, then electrical, each a few days behind the last. Do not start all three on the same day.
+- Cabinets after drywall is finished and primed; countertops 7 to 10 working days after cabinets are set (template, fabricate, install); plumbing trim-out after countertops; wet-area waterproofing and its flood test before tile.
+- Underpinning: excavate only to the pits, underpin in the engineer's alternating sequence with an engineer's inspection hold, then finish the excavation.
+- Backfill foundation walls only after they have cured and, where they retain soil, after the first floor framing is on or bracing is in.
+- Include, wherever the drawings call for the work: ordering and delivery of long-lead items (trusses, steel, windows, exterior doors, garage doors, cabinets) with realistic lead times; gutters and downspouts; garage doors; retaining walls and site drains; every stormwater facility shown and its as-built certification; replacement of existing windows and alterations inside the existing house; an owner walkthrough before drywall; a punch list period; final cleaning.
+- Where excavation, concrete or masonry falls between December and mid-March, add a line named "Weather allowance" after that stretch rather than assuming none.
+"""

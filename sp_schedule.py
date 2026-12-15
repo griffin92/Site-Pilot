@@ -448,6 +448,9 @@ def generate_timeline(file_bytes, pages, start_date, target_weeks=None, label_fn
             f"achievable schedule."
         )
 
+    import sp_schedcheck                              # it imports this module
+    user += "\n" + sp_schedcheck.RULES_FOR_AI
+
     # Overview images only: a schedule is built from scope, not fine print,
     # and this keeps a 100-sheet set to a handful of calls.
     parts, report = ai.scan(
@@ -462,7 +465,8 @@ def generate_timeline(file_bytes, pages, start_date, target_weeks=None, label_fn
         "These are partial construction timelines built from separate groups of sheets "
         "of ONE project. Merge them into a single chronological timeline in the same "
         "format: one sequence, grouped by phase, each task with a working-day duration "
-        "and its prerequisites. Remove duplicated tasks; never drop a unique one.")
+        "and its prerequisites. Remove duplicated tasks; never drop a unique one."
+        + "\n" + sp_schedcheck.RULES_FOR_AI)
     return text, report
 
 

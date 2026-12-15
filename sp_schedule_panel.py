@@ -33,6 +33,7 @@ import sp_lookahead as lookahead
 import sp_projects as projects
 import sp_schedule as schedule
 import sp_schedule_import as sched_import
+import sp_schedcheck as schedcheck
 
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 ORDER = ["#", "Task", "Standing", "Days", "After", "Start", "Finish", "Actual start", "Actual finish",
@@ -535,6 +536,43 @@ def _delete(proj, plan):
 
 # ------------------------------------------------------------------ the page
 
+_LEVEL = {schedcheck.FIX: ":red[**Fix**]", schedcheck.CHECK: ":orange[**Check**]", schedcheck.MISSING: ":blue[**Missing**]"}
+
+
+def _sequence_check(proj, rows):
+    """What the order and timing of the lines get wrong, in words (sp_schedcheck).
+    A check or a missing item the superintendent has looked into can be set
+    aside; a wrong order cannot, only corrected."""
+    findings = schedcheck.check(rows, jobtype.residential(proj))
+    aside = set(proj.get("sched_checked") or [])
+    shown = [f for f in findings if f["level"] == schedcheck.FIX or f["key"] not in aside]
+    hidden = len(findings) - len(shown)
+    if not findings:
+        return
+    label = schedcheck.headline(shown) or "nothing left to look at"
+    with st.expander(f"Sequence check: {label}", expanded=bool(st.session_state.get("_sch_chk_open"))):
+        st.caption("The order and timing of the lines, checked against how the work goes together. No AI: it reads "
+                   "the task names and compares the dates, so the same schedule always gets the same answer. It "
+                   "knows nothing of quantities, so it cannot say whether a duration is long enough.")
+        for i, f in enumerate(shown):
+            lines = ", ".join(str(n) for n in f["lines"][:10]) + (" ..." if len(f["lines"]) > 10 else "")
+            c_t, c_b = st.columns([6, 1.3], vertical_alignment="center")
+            c_t.markdown(f"{_LEVEL[f['level']]} · **{f['title']}**  \n{f['why']}"
+                         + (f"  \n*Lines {lines}*" if lines else ""))
+            if f["level"] != schedcheck.FIX and c_b.button("Looked into it", key=f"sch_chk_{f['key']}",
+                                                            help="Sets this one aside for this job. It can be brought back."):
+                projects.update_project(proj["id"], sched_checked=sorted(aside | {f["key"]}))
+                st.session_state["_sch_chk_open"] = True
+                st.rerun()
+        if hidden:
+            c_t, c_b = st.columns([6, 1.3], vertical_alignment="center")
+            c_t.caption(f"{hidden} set aside as looked into.")
+            if c_b.button("Show them again", key="sch_chk_back"):
+                projects.update_project(proj["id"], sched_checked=[])
+                st.session_state["_sch_chk_open"] = True
+                st.rerun()
+
+
 def render(proj, view=None):
     """view: in the grouped layout each of the two views is a page of its own
     and says which it is; without it, a switch at the top chooses."""
@@ -626,6 +664,7 @@ def render(proj, view=None):
                        "from the date you update through.")
         for n in (plan.get("notes") or [])[:6]:
             st.caption("• " + n)
+        _sequence_check(proj, found["rows"])
         if found["cycles"]:
             st.warning(f"{found['cycles']} task(s) follow each other in a loop; the link that closes each "
                        f"loop was ignored. Check their **After** numbers.")
@@ -760,4 +799,9 @@ def brief(pid, today):
         need.append(f"Last updated {_md(found['status'])}, {_days(found['stale'])} ago.")
     if found["moved"] and found["moved"] > 0:
         need.append(f"Finish is now {_mdy(found['finish'])}, {_days(found['moved'])} later than the baseline.")
+    wrong = [f for f in schedcheck.check(found["rows"]) if f["level"] == schedcheck.FIX]
+    if wrong:
+        need.append(f"The schedule has {len(wrong)} thing{'s' if len(wrong) != 1 else ''} in the wrong order: "
+                    f"{wrong[0]['title'][0].lower() + wrong[0]['title'][1:]}"
+                    + (f", and {len(wrong) - 1} more" if len(wrong) > 1 else "") + ". See the sequence check on the Schedule page.")
     return {"on": on, "need": need, "found": found}
