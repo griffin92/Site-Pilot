@@ -229,7 +229,7 @@ def _rows(found, today):
     out = []
     for t in found["rows"]:
         out.append({"id": t["id"], "#": t["wbs"], "Task": t["task"], "Days": int(t["work_days"]),
-                    "After": ", ".join(str(p) for p in t.get("predecessors") or []),
+                    "After": schedule.after_text(t),
                     "Start": t["start"], "Finish": t["end"],
                     "Actual start": schedule.as_date(t.get("actual_start")),
                     "Actual finish": schedule.as_date(t.get("actual_finish")),
@@ -466,7 +466,7 @@ def _import_box(proj, plan, today):
     for n in new.get("notes") or []:
         st.caption("• " + n)
     st.dataframe([{"#": t["wbs"], "Task": t["task"], "Start": t["start"], "Finish": t["end"],
-                   "Days": t["work_days"], "After": ", ".join(str(p) for p in t["predecessors"]),
+                   "Days": t["work_days"], "After": schedule.after_text(t),
                    "Trade": t.get("trade", "")} for t in found["rows"]],
                  hide_index=True, height=min(300, 40 + 35 * len(found["rows"])), **compat.stretch(),
                  column_config={"Start": st.column_config.DateColumn(format="MM/DD/YYYY"),
@@ -636,9 +636,28 @@ def _add_line(proj, plan, found, dirty, today):
     ver = st.session_state.get("_sch_ver", 0)
     k = lambda name: f"sch_add_{name}_{ver}"
     show = lambda n: f"{n} · {by[n]['task'][:70]}"
+    # Said in a sentence, the AI fills in the boxes below. They are still his to
+    # change, and nothing is added until he presses the button under them.
+    c1, c2 = st.columns([4, 1], vertical_alignment="bottom")
+    said = c1.text_input("Or say it in a sentence", key=k("said"), max_chars=400,
+                         placeholder="e.g. Add two days of driveway demolition after the water service, before seeding")
+    if c2.button("Fill in", key=k("fill"), disabled=not said.strip(), **compat.stretch()):
+        with st.spinner("Placing it..."):
+            line, why = schedule.line_from_sentence(said, rows)
+        st.session_state["_sch_add_open"] = True
+        if line:
+            st.session_state[k("name")], st.session_state[k("days")] = line["task"], line["work_days"]
+            st.session_state[k("follows")], st.session_state[k("then")] = line["follows"], line["then"]
+            st.session_state[k("trade")] = line["trade"]
+            st.session_state[k("note")] = "Filled in from your sentence. Check what it follows and what waits for it, then add it."
+        else:
+            st.session_state[k("note")] = why
+    if st.session_state.get(k("note")):
+        st.caption(st.session_state[k("note")])
+    st.session_state.setdefault(k("days"), 1)
     c1, c2 = st.columns([4, 1])
     name = c1.text_input("Task", key=k("name"), max_chars=120, placeholder="e.g. Temporary work-zone fencing and play yard")
-    days = c2.number_input("Working days", min_value=1, max_value=400, value=1, step=1, key=k("days"))
+    days = c2.number_input("Working days", min_value=1, max_value=400, step=1, key=k("days"))
     follows = st.multiselect("It follows", list(by), format_func=show, key=k("follows"),
                              help="The lines that have to be finished before this one starts. Leave empty for "
                                   "something that can start on day one, or use Not before.")
@@ -703,7 +722,8 @@ def _sequence_check(proj, plan, found, today):
     county = (proj.get("binder") or {}).get("jurisdiction")
     findings = (schedcheck.check(rows, jobtype.residential(proj), schedcheck.climate_for(county))
                 + schedcheck.county_holds(rows, (binder.JURISDICTIONS.get(county) or {}).get("inspections"))
-                + schedplan.coverage_findings(plan.get("scope"), rows))
+                + schedplan.coverage_findings(plan.get("scope"), rows)
+                + schedcheck.occupied(rows, schedplan.facts(proj)))
     aside = set(proj.get("sched_checked") or [])
     shown = [f for f in findings if f["level"] == schedcheck.FIX or f["key"] not in aside]
     # Lines waiting on the other half of the job are untangled TOGETHER. A
@@ -907,7 +927,10 @@ def render(proj, view=None):
             "Days": st.column_config.NumberColumn(min_value=1, max_value=400, step=1, width=62, default=1,
                                                   help="Working days: Monday to Friday, less the holidays."),
             "After": st.column_config.TextColumn(width=74, help="The numbers of the tasks this one follows, "
-                                                                 "like 3, 5. It starts the working day after the last of them finishes."),
+                                                                 "like 3, 5. It starts the working day after the last of them finishes. "
+                                                                 "To run alongside a task instead: 12SS starts when line 12 starts, "
+                                                                 "12SS+3 three working days into it. 12+2 waits two working days after "
+                                                                 "12 finishes (cure time); 12-2 starts two days before it finishes."),
             "Start": dcol(help="Worked out from what it follows. Type a date to fix it: that sets "
                                "“Not before”, and if the date is earlier than the tasks it follows allow, "
                                "it stops following them."),
@@ -985,7 +1008,7 @@ def render(proj, view=None):
         # form that folded shut at the first keystroke would be no use.
         _v = st.session_state.get("_sch_ver", 0)
         with st.expander("Add a line", expanded=any(st.session_state.get(f"sch_add_{n}_{_v}")
-                                                    for n in ("name", "follows", "then", "trade"))):
+                                                    for n in ("name", "follows", "then", "trade", "said", "note"))):
             _add_line(proj, plan, found, dirty, today)
     with st.expander("Import a schedule", expanded=not has):
         _import_box(proj, plan, today)

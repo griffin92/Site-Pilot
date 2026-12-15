@@ -870,7 +870,7 @@ def _plan_view(proj, plan, start, cal):
             "#": t["wbs"], "Task": t["task"],
             "Start": t["start"].strftime("%m/%d/%y"), "Finish": t["end"].strftime("%m/%d/%y"),
             "Days": t["work_days"],
-            "After": ", ".join(str(p) for p in t.get("predecessors") or []),
+            "After": schedule.after_text(t),
         } for t in rows]), hide_index=True, **compat.stretch())
     if str(plan.get("text") or "").strip():
         with st.expander("Narrative", expanded=False):

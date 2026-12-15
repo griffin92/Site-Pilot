@@ -195,6 +195,37 @@ def new_id():
     return uuid.uuid4().hex[:8]
 
 
+_LINK = re.compile(r"(\d+)\s*(FS|SS)?\s*([+-]\s*\d+)?")
+
+
+def link_of(t, p):
+    """(kind, lag) of the link from line p to task t. Plain is ("FS", 0):
+    starts the working day after p finishes. "SS" starts when p starts. The lag
+    is working days added to either (a negative lag on FS is an overlap)."""
+    k = (t.get("links") or {}).get(str(p))
+    k = k if isinstance(k, dict) else {}
+    return ("SS" if k.get("type") == "SS" else "FS"), int(k.get("lag") or 0)
+
+
+def after_text(t):
+    """A task's links as they are typed in the After column: "12, 14SS+3, 9+2"."""
+    out = []
+    for p in t.get("predecessors") or []:
+        kind, lag = link_of(t, p)
+        out.append(f"{p}{'SS' if kind == 'SS' else ''}{f'{lag:+d}' if lag else ''}")
+    return ", ".join(out)
+
+
+def shift_days(d, n, hols=frozenset()):
+    """d moved n working days later (or earlier, for a negative n)."""
+    step = timedelta(days=1 if n > 0 else -1)
+    for _ in range(abs(int(n))):
+        d += step
+        while not _is_workday(d, hols):
+            d += step
+    return d
+
+
 def normalize_tasks(raw):
     """Whatever the model returned -> a clean task list. Returns (tasks, notes).
 
@@ -227,6 +258,28 @@ def normalize_tasks(raw):
             return out
         return [int(n) for n in re.findall(r"\d+", str(value))]
 
+    def links(r):
+        """[(line, kind, lag)] from whatever was given: numbers, or text such as
+        "12, 14SS+3, 9+2" as typed in the After column, with any kinds and lags
+        already kept on the line laid over the plain numbers."""
+        value = r.get("predecessors")
+        kept = r.get("links") if isinstance(r.get("links"), dict) else {}
+        out = []
+        if isinstance(value, str):
+            for m in _LINK.finditer(value.upper()):
+                lag = int(m.group(3).replace(" ", "")) if m.group(3) else 0
+                out.append((int(m.group(1)), "SS" if m.group(2) == "SS" else "FS", max(-60, min(120, lag))))
+            return out
+        for p in ints(value):
+            k = kept.get(str(p))
+            k = k if isinstance(k, dict) else {}
+            try:
+                lag = max(-60, min(120, int(k.get("lag") or 0)))
+            except (TypeError, ValueError):
+                lag = 0
+            out.append((p, "SS" if str(k.get("type") or "").upper() == "SS" else "FS", lag))
+        return out
+
     for r in rows:
         if not isinstance(r, dict):
             continue
@@ -249,7 +302,7 @@ def normalize_tasks(raw):
         staged.append({"old": own[0] if own else None, "task": name[:120],
                        "work_days": max(1, int(math.ceil(days))),
                        "phase": str(r.get("phase") or "").strip()[:60],
-                       "preds_raw": ints(r.get("predecessors")),
+                       "preds_raw": links(r),
                        "more": {"id": str(r.get("id") or "").strip()[:16],
                                 "trade": str(r.get("trade") or "").strip()[:40],
                                 "not_before": iso(r.get("not_before")),
@@ -267,14 +320,18 @@ def normalize_tasks(raw):
             remap[t["old"]] = i
     tasks, dropped, seen = [], 0, set()
     for i, t in enumerate(staged, 1):
-        preds = []
-        for p in t["preds_raw"]:
+        preds, special = [], {}
+        for p, kind, lag in t["preds_raw"]:
             new = remap.get(p)
             if new is None or new == i:
                 dropped += 1
             elif new not in preds:
                 preds.append(new)
+                if kind == "SS" or lag:
+                    special[str(new)] = {"type": kind, "lag": lag}
         more = t["more"]
+        if special:
+            more = dict(more, links=special)
         if not more["id"] or more["id"] in seen:
             more["id"] = new_id()
         seen.add(more["id"])
@@ -319,16 +376,21 @@ def schedule_tasks(project_start, tasks, hols=None, calendar=CAL_STANDARD, statu
             if state.get(wbs) == "done":
                 return t[key]
             state[wbs] = "open"
-            pred_ends = []
+            earliest = []
             for p in t.get("predecessors") or []:
                 if p not in by_wbs or p == wbs:
                     continue
                 if state.get(p) == "open":          # closes a loop
                     t["_cycle"] = True
                     continue
-                pred_ends.append(resolve(p))
-            start = (next_business_day(max(pred_ends) + timedelta(days=1), hols)
-                     if pred_ends else project_start)
+                p_end = resolve(p)
+                kind, lag = link_of(t, p)
+                if kind == "SS":                    # starts with it, or so many working days into it
+                    at = next_business_day(by_wbs[p]["start" if forecast else "plan_start"], hols)
+                else:                               # starts the working day after it finishes
+                    at = next_business_day(p_end + timedelta(days=1), hols)
+                earliest.append(max(project_start, shift_days(at, lag, hols)) if lag else at)
+            start = max(earliest) if earliest else project_start
             hold = as_date(t.get("not_before"))
             if hold:
                 start = max(start, next_business_day(hold, hols))
@@ -486,13 +548,15 @@ def extract_tasks(timeline_text):
     can tell 'the AI call failed' from 'the timeline had no tasks in it'.
     """
     user = f"""Extract every task from this construction timeline into a JSON array.
-Each item must have exactly:
+Each item must have:
 - "wbs": sequential integer starting at 1
 - "task": short task name
 - "phase": the phase heading the task sits under, or ""
 - "trade": who does it, in one or two words (Framing, Plumbing, Electrical, HVAC, Masonry, Concrete, Excavation, Roofing, Drywall, Painting, Tile, Carpentry, Sitework, Inspection, General), or ""
 - "work_days": duration in working days (integer, min 1)
 - "predecessors": array of WBS integers it depends on (empty if none)
+And, only where needed:
+- "links": for a predecessor that is NOT a plain "starts after it finishes". An object keyed by that predecessor's WBS: {{"7": {{"type": "SS", "lag": 5}}}} means it starts 5 working days after task 7 STARTS (the timeline says it starts partway through, or alongside: lag 0). {{"7": {{"type": "FS", "lag": 3}}}} means it waits 3 working days after task 7 finishes (cure or drying time). Leave "links" out for every plain link.
 
 Keep the timeline's order. Where the timeline says a task follows another, or
 runs concurrently with one, encode that in predecessors -- a task with an empty
@@ -561,6 +625,58 @@ def insert_task(tasks, line, follows=(), then=(), list_after=None):
     tasks.insert(at, new)
     out, _ = normalize_tasks(tasks)
     return out, at + 1
+
+
+def line_from_sentence(sentence, rows):
+    """'Add two days of driveway demo after the water service' -> the pieces of
+    a new line: {"task", "work_days", "follows": [line numbers], "then": [line
+    numbers], "trade"}. The AI only reads the sentence against the list of
+    lines; nothing is added until the superintendent has seen where it lands.
+    Returns (line, error text). Line numbers that are not in the schedule are
+    thrown out here, not trusted."""
+    sentence = " ".join(str(sentence or "").split())[:400]
+    if len(sentence) < 6:
+        return None, "Say what the task is and where it goes."
+    listing = "\n".join(f"{t['wbs']}. {t['task']}" + (f" [{t.get('trade')}]" if t.get("trade") else "")
+                        for t in rows)[:14000]
+    user = f"""A superintendent wants to add one line to a construction schedule. His words:
+"{sentence}"
+
+The schedule's lines, by number:
+{listing}
+
+Return one JSON object:
+- "task": a short name for the new task, in schedule wording (e.g. "Demolish existing driveway")
+- "work_days": working days it takes, an integer (1 if he did not say)
+- "follows": numbers of the lines that must FINISH before it starts. Use the lines he named ("after the water service"). If he named none, the one or two lines a builder would put it after. [] only if it can start on day one.
+- "then": numbers of lines he said must WAIT for the new one ("before seeding", "ahead of drywall"). [] if he named none. Never a line that is also in "follows".
+- "trade": who does it, one or two words, or ""
+Use only line numbers from the list. Output only the JSON object."""
+    got, err = ai.generate_json([user], "You place one new task into an existing construction schedule.",
+                                default=None, with_error=True)
+    if err is not None or not isinstance(got, dict):
+        return None, f"The AI could not be reached ({str(err)[:120] if err else 'no usable answer'}). Fill the line in by hand below."
+    have = {t["wbs"] for t in rows}
+
+    def nums(value):
+        out = []
+        for v in value if isinstance(value, (list, tuple)) else [value]:
+            for n in re.findall(r"\d+", str(v)):
+                if int(n) in have and int(n) not in out:
+                    out.append(int(n))
+        return out
+
+    name = " ".join(str(got.get("task") or "").split())[:120]
+    if not name:
+        return None, "That did not come back as a task. Fill the line in by hand below."
+    try:
+        days = max(1, min(400, int(float(got.get("work_days") or 1))))
+    except (TypeError, ValueError):
+        days = 1
+    follows = nums(got.get("follows"))
+    then = [n for n in nums(got.get("then")) if n not in follows]
+    return {"task": name, "work_days": days, "follows": follows, "then": then,
+            "trade": " ".join(str(got.get("trade") or "").split())[:40]}, ""
 
 
 def revise(plan, **changes):
@@ -663,9 +779,15 @@ def slack(rows, hols=frozenset()):
     # latest start first meets every waiting line before the one it waits on.
     for t in sorted(rows, key=lambda t: (t["start"], t["end"]), reverse=True):
         late_finish = finish
+        length = business_days_between(t["start"], t["end"], hols)
         for s in after.get(t["wbs"], []):
-            if s in late_start:
-                late_finish = min(late_finish, back(late_start[s], 1))
+            if s not in late_start:
+                continue
+            kind, lag = link_of(by[s], t["wbs"])
+            if kind == "SS":                        # it must have STARTED in time, wherever it ends
+                late_finish = min(late_finish, shift_days(shift_days(late_start[s], -lag, hols), length, hols))
+            else:
+                late_finish = min(late_finish, shift_days(late_start[s], -(1 + lag), hols))
         late_finish = max(late_finish, t["end"])
         late_start[t["wbs"]] = back(late_finish, business_days_between(t["start"], t["end"], hols))
         if t.get("state") != "done":
@@ -874,17 +996,31 @@ def fill_gantt(project_start, tasks, calendar=CAL_STANDARD, project="", company=
     for i, t in enumerate(rows):
         r, x = R0 + i, R0 + i + 1                  # 0-based row, and the row number a formula uses
         # Only links the schedule actually honoured (a loop's closing link is not one of them)
+        by_no = {q["wbs"]: q for q in rows}
         preds = [p for p in (t.get("predecessors") or [])
-                 if p in row_of and p != t["wbs"] and next(q for q in rows if q["wbs"] == p)["end"] < t["start"]]
+                 if p in row_of and p != t["wbs"]
+                 and (by_no[p]["end"] < t["start"] if link_of(t, p) == ("FS", 0) else by_no[p]["start"] <= t["start"])]
         ws.write(r, C_WBS, t["wbs"], cell_c)
         ws.write(r, C_TASK, t["task"], cell)
-        ws.write(r, C_AFTER, ", ".join(str(p) for p in t.get("predecessors") or []), cell_c)
+        ws.write(r, C_AFTER, after_text(t), cell_c)
         days = max(1, int(t.get("work_days", 1)))
         share = 0
         if t["state"] == "todo":
-            if preds:
-                terms = [f"WORKDAY(MAX({','.join(f'E{row_of[p] + 1}' for p in preds)}),1,{hol_ref})"]
-            else:
+            plain = [p for p in preds if link_of(t, p) == ("FS", 0)]
+            terms = []
+            if plain:
+                terms.append(f"WORKDAY(MAX({','.join(f'E{row_of[p] + 1}' for p in plain)}),1,{hol_ref})")
+            for p in preds:
+                kind, lag = link_of(t, p)
+                if (kind, lag) == ("FS", 0):
+                    continue
+                if kind == "SS":                    # column D is that line's start, E its finish
+                    terms.append(f"WORKDAY(D{row_of[p] + 1},{lag},{hol_ref})" if lag else f"D{row_of[p] + 1}")
+                elif 1 + lag:
+                    terms.append(f"WORKDAY(E{row_of[p] + 1},{1 + lag},{hol_ref})")
+                else:
+                    terms.append(f"E{row_of[p] + 1}")
+            if not terms:
                 terms = [f"WORKDAY($D$3-1,1,{hol_ref})"]
             hold = as_date(t.get("not_before"))
             if hold:

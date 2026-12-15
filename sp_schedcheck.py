@@ -219,6 +219,85 @@ def weather_days(tasks, hols, climate):
     return len(days), sum(0.5 * climate["wet"][d.month - 1] / _MONTH_DAYS[d.month - 1] for d in days)
 
 
+_OCC = {
+    "dust": r"dust (wall|barrier|partition|control|protection)|zip ?wall|temporary (partition|wall|enclosure)|"
+            r"weather wall|temp\.? wall|plastic (wall|barrier)|containment",
+    "floors": r"(floor|finish|stair|furniture|interior|surface)s? protect|protect.*(floor|finish|stair|furniture|existing)|"
+              r"ram ?board|floor cover",
+    "fence": r"fenc|barricad|play (yard|area)|safe (path|access|route)|site separation|construction gate",
+    "outage": r"service (upgrade|change|cut[- ]?over)|panel (swap|upgrade|change|replace)|meter|cut[- ]?over|shut[- ]?(off|down)|"
+              r"water service|sewer (tie|connect|lateral)|gas (service|line|meter)|tie[- ]?in|switch[- ]?over|disconnect",
+    "inside": r"demo|remov|break[- ]?through|cut.*opening|open(ing)? (up |in |into )?(the )?existing|drywall|sand|"
+              r"floor (refinish|sand)|refinish",
+    "livable": r"kitchen|bath|hvac|furnace|air handler|condens|water heater",
+}
+
+
+def occupied(rows, facts):
+    """What a schedule owes the people living in the house while it is built.
+    facts: the superintendent's answers (sp_schedplan.facts). Nothing is said
+    unless he has answered that someone is there."""
+    facts = facts or {}
+    if not str(facts.get("occupied") or "").lower().startswith("yes"):
+        return []
+    rows = [t for t in rows or [] if t.get("start") and t.get("end") and t.get("task")]
+    if len(rows) < 8:
+        return []
+    has = lambda k: [t for t in rows if re.search(_OCC[k], re.sub(r"\[[^\]]*\]", "", t["task"]), re.I)]
+    out = []
+
+    def add(level, title, why, tasks=()):
+        out.append({"level": level, "title": title, "why": why, "key": _key(title),
+                    "lines": sorted(t["wbs"] for t in tasks)})
+
+    inside = [t for t in has("inside") if not re.search(r"driveway|site|tree|shed|fence|exterior|roof", t["task"], re.I)]
+    dust = has("dust")
+    if inside and not dust:
+        first = min(inside, key=lambda t: t["start"])
+        add(MISSING, "No dust or weather separation between the work and the rooms being lived in",
+            f"People are living in the house, and line {first['wbs']} ({first['task'][:50]}) is the first work that "
+            f"opens or makes dust inside it. A sealed temporary partition goes up before that, and comes down only "
+            f"when the dusty work behind it is done. Give it its own line so it is built, inspected daily and not forgotten.",
+            [first])
+    elif inside and dust:
+        first, wall = min(inside, key=lambda t: t["start"]), min(dust, key=lambda t: t["start"])
+        if wall["start"] > first["start"]:
+            add(FIX, "The dust separation goes up after the dusty work starts",
+                f"Line {wall['wbs']} ({wall['task'][:45]}) starts {_d(wall['start'])}, but line {first['wbs']} "
+                f"({first['task'][:45]}) starts {_d(first['start'])}. With the house lived in, the partition comes first.",
+                [wall, first])
+    if inside and not has("floors"):
+        add(MISSING, "No line for protecting the floors and finishes that stay",
+            "Crews will be walking through rooms the owners keep. Floor protection on the path in, and covering of what "
+            "stays, is a half-day task at the start that saves a claim at the end.")
+    who = str(facts.get("who") or "").lower()
+    if re.search(r"child|kid|toddler|baby|dog|pet|\bcat\b|elder", who) and not has("fence"):
+        add(MISSING, "Children or pets on site, and no separation fence or safe path in the schedule",
+            f"You said who is there: {str(facts.get('who'))[:110]}. Before excavation or demolition starts they need a "
+            f"fenced line between where they live and play and where the work is, and a way in and out of the house "
+            f"that does not cross it. Schedule it ahead of the first site work.")
+    outs = has("outage")
+    if outs:
+        add(CHECK, f"{len(outs)} line{'s' if len(outs) != 1 else ''} will cut off water, power, gas or sewer to a house people are living in",
+            "Each of these needs a day agreed with the owners, at least 48 hours of notice, and to be back on by evening. "
+            "Keep each outage to its own line of one day where you can, mid-week, and not the day before a holiday.",
+            outs)
+    for word in ("kitchen", "bath"):
+        mine = [t for t in rows if re.search(word, t["task"], re.I)]
+        gone = [t for t in mine if re.search(r"demo|remov|gut", t["task"], re.I)]
+        back = [t for t in mine if re.search(r"plumbing (trim|fixture)|fixture|appliance|countertop|final|complete", t["task"], re.I)]
+        if gone and back:
+            a, b = min(t["start"] for t in gone), max(t["end"] for t in back)
+            weeks = round((b - a).days / 7)
+            if weeks >= 3:
+                add(CHECK, f"The owners are without a {word} for about {weeks} weeks ({_d(a)} to {_d(b)})",
+                    f"That is from the first {word} demolition to the last line that puts it back in use. Tell them the dates "
+                    f"now, and agree what they use meanwhile" + (" (a temporary sink and counter)." if word == "kitchen" else
+                                                                 " (which bathroom stays working throughout)."),
+                    gone + back)
+    return out
+
+
 def county_holds(rows, inspections):
     """The county's own inspection list (sp_binder) held against the schedule:
     an inspection the list calls for, for work this schedule has, with no hold.
@@ -584,5 +663,6 @@ SEQUENCE RULES. The schedule you write is checked against these and each breach 
 - PARALLEL TRACKS. A job is not one line of tasks. Once the foundation is in, site and stormwater work can run beside the framing. Once the building is dried in (roof on, windows in) three tracks run AT THE SAME TIME: the exterior shell (masonry, siding, exterior trim, gutters), the interior (rough-ins through finishes), and site work that the heavy trades will not undo (stormwater structures, rough grading and soil preparation away from the access route). Give each task as its prerequisites ONLY the tasks that must physically be finished before it can start, and say "can run alongside" for the rest. Never make exterior or site work wait for interior work, or the reverse, unless one truly blocks the other.
 - Split grading: rough grading and soil preparation can follow backfill and dry-in; FINAL grading, seeding and planting wait for the masonry, exterior trim, gutters, driveway and the last heavy deliveries.
 - Include, wherever the drawings call for the work: ordering and delivery of long-lead items (trusses, steel, windows, exterior doors, garage doors, cabinets) with realistic lead times; gutters and downspouts; garage doors; retaining walls and site drains; every stormwater facility shown and its as-built certification; replacement of existing windows and alterations inside the existing house; an owner walkthrough before drywall; a punch list period; final cleaning.
+- Overlaps and waits, said in so many words: where a trade can start before the one ahead of it is finished (rough-ins once the framing of that floor is up, siding once the first elevation is wrapped), write "starts N working days after <task> starts". Where work must wait on cure or drying (slab before framing loads it, mud before paint), write "N working days after <task> finishes". Otherwise a task starts when its predecessor finishes.
 - Where excavation, concrete or masonry falls between December and mid-March, add a line named "Weather allowance" after that stretch rather than assuming none.
 """
