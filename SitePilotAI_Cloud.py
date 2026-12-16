@@ -50,7 +50,8 @@ _MODULES = ["sp_config", "sp_compat", "sp_firebase", "sp_ai", "sp_projects", "sp
             "sp_find", "sp_carry", "sp_lookahead", "sp_changes", "sp_plan", "sp_sheetread", "sp_jobtype", "sp_selections", "sp_billing", "sp_users", "sp_ui",
             "sp_meetings", "sp_subpay", "sp_budget", "sp_update", "sp_favorites",
             "sp_playbook", "sp_conditions", "sp_binder", "sp_owner", "sp_site",
-            "sp_tomorrow", "sp_photowalk", "sp_phone", "sp_keep", "sp_ocr", "sp_backup"]
+            "sp_tomorrow", "sp_photowalk", "sp_phone", "sp_keep", "sp_ocr", "sp_backup",
+            "sp_review", "sp_logistics", "sp_precon"]
 _IMPORT_LOCK = sys.__dict__.setdefault("_sitepilot_import_lock", threading.RLock())
 
 
@@ -125,6 +126,10 @@ photowalk, phone = _m["sp_photowalk"], _m["sp_phone"]
 keep = _m["sp_keep"]
 ocr = _m["sp_ocr"]
 backup = _m["sp_backup"]
+review, logistics, precon = _m["sp_review"], _m["sp_logistics"], _m["sp_precon"]
+# A pin on the drawing can be a punch item, a question or a logistics item.
+punch.PIN_KINDS.update(question=review.question_form, logistics=logistics.pin_form)
+punch.PIN_OPENERS.update(Q=review.question_dialog, L=logistics.pin_dialog)
 
 st.markdown(THEME_CSS + ui.theme_css(), unsafe_allow_html=True)
 
@@ -1449,7 +1454,10 @@ def _reload_saved():
     open: how one window picks up what another has saved."""
     pid = (st.session_state.get("active_project") or {}).get("id")
     keep = set(projects.KEEP_ON_SWITCH) | {"file_bytes", "main_tab", "_tabs_tracked", "_pop", "_user", "_authed",
-                                           "_autoload_tried", "sch_view", "chg_view", "main_group", "_ai_open"}
+                                           "_autoload_tried", "sch_view", "chg_view", "main_group", "_ai_open",
+                                           # the drawing viewer's last message has been dealt with: forgetting that
+                                           # replays it, and a pin dropped earlier opens its box again
+                                           "_viewer_seq", "plan_viewer"}
     for k in list(st.session_state.keys()):
         if k not in keep and not k.startswith("sub_"):
             st.session_state.pop(k, None)
@@ -1789,11 +1797,15 @@ def _plan_room():
     if active:
         viewer.render(proj, file_bytes, active,
                       drawing_index.get(str(active), f"Page {active}"), drawing_index,
-                      pins=punch.pins_for(proj["id"], proj.get("pdf_sig", ""), active),
+                      pins=punch.pins_for(proj["id"], proj.get("pdf_sig", ""), active) + (
+                          [] if ui.CLASSIC else review.pins_for(proj["id"], proj.get("pdf_sig", ""), active)
+                          + logistics.pins_for(proj["id"], proj.get("pdf_sig", ""), active)),
                       marks=(blocking.marks_for(proj["id"], proj.get("pdf_sig", ""), active)
                              if "Blocking" in TABS else None),
                       track={"gate": inspect_.cover_gate(proj["id"]),
                              "photo_ids": progress.photo_ids(proj["id"], proj.get("pdf_sig", ""), active)})
+        if "Review" in TABS and not ui.CLASSIC:
+            _section("The review bar", review.sheet_bar, proj, active, drawing_index.get(str(active), f"Page {active}"))
         progress.photo_panel(proj, active)
         markup.panel(proj, file_bytes, active, drawing_index.get(str(active), f"Page {active}"))
         carry.sheet_note(proj, active)
@@ -1813,6 +1825,9 @@ SECTIONS = {
     "Conditions": ("Conditions", lambda: conditions.render(proj)),
     "Binder": ("The binder", lambda: binder.render(proj)),
     "Photo Walk": ("The photo walk", lambda: photowalk.render(proj)),
+    "Review": ("The drawing review", lambda: review.render(proj, drawing_index, file_bytes)),
+    "Logistics": ("The logistics plan", lambda: logistics.render(proj, drawing_index, file_bytes)),
+    "Precon": ("Preconstruction", lambda: precon.render(proj, drawing_index)),
     "Tomorrow": ("Tomorrow's call list", lambda: tomorrow.render(proj)),
     "Deliveries": ("Deliveries", lambda: site.render_deliveries(proj)),
     "Rentals": ("Rentals", lambda: site.render_rentals(proj)),

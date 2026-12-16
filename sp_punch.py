@@ -33,6 +33,12 @@ STATUSES = ["Open", "Ready for review", "Closed"]
 PRIORITIES = ["Normal", "High", "Low"]
 
 
+# Other things a pin on the drawing can be. The pages that own them register
+# here (SitePilotAI_Cloud does it once both are loaded), so this module does
+# not have to know about them.
+PIN_KINDS = {}        # "question" / "logistics" -> form(proj, drawing_index, req) for a new pin
+PIN_OPENERS = {}      # id prefix ("Q", "L") -> dialog body(proj, drawing_index, id) for an existing pin
+
 # ------------------------------------------------------------------- store
 
 def _items(pid):
@@ -114,9 +120,24 @@ def _editor(proj, drawing_index, req):
     page = req.get("page") if new else base.get("page")
     sheet = str(drawing_index.get(str(page), "")) if page else ""
 
+    # A pin dropped on the drawing is not always a punch item. Before the job
+    # starts it is far more often a question about the sheet, or where the
+    # dumpster goes. The same click serves all three.
+    if new and page and req.get("x") is not None and not ui.CLASSIC:
+        kinds = ["Punch item", "Question about the drawings"] + (["Site logistics"] if PIN_KINDS.get("logistics") else [])
+        kind = st.radio("What is this pin", kinds, horizontal=True, key="pin_kind", label_visibility="collapsed")
+        if kind == kinds[1]:
+            st.caption(f"Pinned on {sheet}")
+            PIN_KINDS["question"](proj, drawing_index, req)
+            return
+        if kind == "Site logistics":
+            st.caption(f"Pinned on {sheet}")
+            PIN_KINDS["logistics"](proj, drawing_index, req)
+            return
+
     if new:
         st.caption(f"Pinned on {sheet}" if page else "Not pinned to a drawing. To pin one, use "
-                   "Punch in the Plan Room toolbar and click the spot.")
+                   "Pin in the Plan Room toolbar and click the spot.")
     else:
         opened = str(base.get("created", ""))[:10]
         st.caption(f"#{base['n']} · opened {opened}" + (f" · {sheet}" if sheet else " · not pinned"))
@@ -211,8 +232,16 @@ def maybe_dialog(proj, drawing_index):
     req = st.session_state.pop("_punch_req", None)
     if not req:
         return
+    other = next((fn for prefix, fn in PIN_OPENERS.items() if str(req.get("id") or "").startswith(prefix)), None)
+    if other and hasattr(st, "dialog"):                # a question's or a logistics item's pin, not a punch item's
+        @st.dialog("On the drawing", width="large")
+        def _other():
+            other(proj, drawing_index, str(req.get("id")))
+        _other()
+        return
     if hasattr(st, "dialog"):
-        title = "New punch item" if req.get("new") else f"Punch item #{req.get('id')}"
+        title = ("New pin" if req.get("page") and not ui.CLASSIC else "New punch item") if req.get("new") \
+            else f"Punch item #{req.get('id')}"
 
         @st.dialog(title, width="large")
         def _dlg():
@@ -335,7 +364,7 @@ def render(proj, drawing_index):
             st.rerun()
 
     if not items:
-        st.info("Two ways to add an item: **Punch** in the Plan Room toolbar, then click the "
+        st.info("Two ways to add an item: **Pin** in the Plan Room toolbar, then click the "
                 "spot on the drawing — or **Add item** here for something that isn't tied "
                 "to a location on a sheet.")
         return

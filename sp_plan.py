@@ -37,7 +37,8 @@ ALL_TABS = ["Today", "Plan Room", "Schedule", "Progress", "Inspections", "Submit
             "Daily Report", "Notes", "Punch List", "Blocking", "Photos", "RFIs", "Changes",
             "Closeout", "Directory", "Estimator", "Selections",
             "Meetings", "Sub Pay", "Budget", "Client Update", "Playbook", "Conditions", "Binder", "Owner Log",
-            "Tomorrow", "Deliveries", "Rentals", "Lock-up", "Photo Walk"]
+            "Tomorrow", "Deliveries", "Rentals", "Lock-up", "Photo Walk",
+            "Review", "Logistics", "Precon"]
 
 # Tabs a superintendent's plan leaves out. Everything else is in every plan.
 PRO_TABS = ("Submittals", "Blocking", "Changes", "Closeout", "Estimator", "Sub Pay", "Budget")

@@ -15,12 +15,12 @@ CLASSIC = os.environ.get("SP_CLASSIC", "0") == "1"
 # The order a job is worked in, not the order the tabs were built in.
 GROUPS = [
     ("Today", ["Today"]),
-    ("Drawings", ["Plan Room", "Revisions", "Progress", "Blocking"]),
+    ("Drawings", ["Plan Room", "Review", "Revisions", "Progress", "Blocking"]),
     ("Schedule", ["Schedule", "Look-ahead", "Inspections"]),
     ("Field", ["Daily Report", "Playbook", "Conditions", "Notes", "Photos", "Photo Walk", "Punch List",
                "Binder"]),
-    ("Site", ["Tomorrow", "Deliveries", "Rentals", "Lock-up"]),
-    ("Office", ["RFIs", "Submittals", "Changes", "Billing", "Sub Pay", "Budget", "Selections", "Closeout",
+    ("Site", ["Tomorrow", "Logistics", "Deliveries", "Rentals", "Lock-up"]),
+    ("Office", ["Precon", "RFIs", "Submittals", "Changes", "Billing", "Sub Pay", "Budget", "Selections", "Closeout",
                 "Estimator"]),
     ("Team", ["Directory", "Meetings", "Owner Log", "Client Update"]),
 ]
@@ -28,7 +28,7 @@ GROUPS = [
 SPLIT_OUT = {"Look-ahead": "Schedule", "Billing": "Changes"}
 # Pages added after the tidy-up. The old single row of tabs does not have them.
 TIDY_ONLY = ("Meetings", "Sub Pay", "Budget", "Client Update", "Playbook", "Conditions", "Binder", "Owner Log",
-             "Tomorrow", "Deliveries", "Rentals", "Lock-up", "Photo Walk")
+             "Tomorrow", "Deliveries", "Rentals", "Lock-up", "Photo Walk", "Review", "Logistics", "Precon")
 # Pages that are only for house jobs.
 HOUSE_ONLY = ("Selections", "Playbook", "Binder")
 # Where the AI panel has something to work on. Elsewhere it starts closed.

@@ -266,6 +266,21 @@ def gather(proj, today=None):
         out.append({"title": "Emails to send", "tab": "Directory", "tone": "watch",
                     "count": len(e_lines), "lines": e_lines, "clear": ""})
 
+    # ---- before the job starts ---------------------------------------------------
+    try:
+        import sp_precon as precon
+        import sp_review as review
+        late, soon, started = precon.brief_lines(proj, proj.get("drawing_index") or {}, today)
+        asked = review.open_questions(pid)
+        if started or asked:
+            lines = late + soon
+            if asked and not lines:
+                lines = [f"{len(asked)} question{'s' if len(asked) != 1 else ''} about the drawings still open"]
+            out.append({"title": "Preconstruction", "tab": "Precon", "tone": "act" if late else "watch" if lines else "info",
+                        "count": len(late) or len(lines), "lines": lines, "clear": "Nothing late on the checklist."})
+    except Exception:
+        pass
+
     # ---- punch ---------------------------------------------------------------
     items = punch._items(pid)
     review = [i for i in items if i.get("status") == "Ready for review"]

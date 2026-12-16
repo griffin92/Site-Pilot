@@ -26,12 +26,32 @@ STAGES = [("insulation", "Before insulation (walls and ceilings open)"),
           ("underslab", "Before the slab (under-slab pipes and conduit)"),
           ("marks", "Layout marks on the floor"),
           ("drywall", "Before paint (finished drywall)"),
-          ("final", "Finished, at turnover")]
+          ("final", "Finished, at turnover"),
+          ("existing", "Before work starts (existing conditions)")]
 SHOTS = ["Wall 1 (the wall with the door)", "Wall 2 (to its right)", "Wall 3 (opposite the door)",
          "Wall 4", "Ceiling", "Floor"]
 ROOMS = ["Kitchen", "Dining room", "Living room", "Hall", "Primary bedroom", "Primary bath", "Bedroom 2",
          "Bath 2", "Laundry", "Stairs", "Basement or crawl space", "Attic"]
 SKIP = "skipped"
+# The walk before anything is touched goes round the lot, not room by room:
+# what is there now, and what condition it is in, on the day before the job.
+# It is the only answer to "your truck cracked my driveway" six months later.
+EXISTING = [
+    ("Street in front", ["Looking one way", "Looking the other way", "Kerb, gutter and apron at the driveway"]),
+    ("Driveway and walks", ["Whole driveway", "Walks and steps", "Close-up of every crack and stain already there"]),
+    ("Front of the house", ["Whole elevation", "Close-up of anything already damaged"]),
+    ("Left side of the house", ["Whole elevation", "Close-up of anything already damaged"]),
+    ("Right side of the house", ["Whole elevation", "Close-up of anything already damaged"]),
+    ("Rear of the house", ["Whole elevation", "Where the new work ties in"]),
+    ("Roof and gutters", ["From the ground, each side you can see"]),
+    ("Left neighbour", ["Fence or line between the lots", "Their driveway, walls and planting near the line"]),
+    ("Right neighbour", ["Fence or line between the lots", "Their driveway, walls and planting near the line"]),
+    ("Rear neighbour", ["Fence or line between the lots"]),
+    ("Trees and planting to remain", ["Each tree to be protected", "Lawn and beds on the way in"]),
+    ("Utilities", ["Meters", "Where each service enters the house", "Locate marks on the ground"]),
+    ("Inside, next to the work", ["Floors on the way through", "Walls and ceilings of each room that stays",
+                                  "Close-up of every crack and stain already there"]),
+]
 
 
 def rooms(proj):
@@ -61,14 +81,26 @@ def key(room, shot):
     return f"{room}|{shot}"
 
 
-def todo(room_list, shots_done):
+def pairs(room_list, stage=None):
+    """Every (place, shot) of a walk, in walking order."""
+    if stage == "existing":
+        return [(place, s) for place, shots in EXISTING for s in shots]
+    return [(r, s) for r in room_list for s in SHOTS]
+
+
+def todo(room_list, shots_done, stage=None):
     """[(room, shot)] still to take, in walking order."""
-    return [(r, s) for r in room_list for s in SHOTS if key(r, s) not in shots_done]
+    return [(r, s) for r, s in pairs(room_list, stage) if key(r, s) not in shots_done]
 
 
-def progress(room_list, shots_done):
+def progress_for(proj, stage):
+    """(taken, skipped, total) for one walk of a job."""
+    return progress(rooms(proj), _rec(proj["id"], stage).get("shots") or {}, stage)
+
+
+def progress(room_list, shots_done, stage=None):
     """(taken, skipped, total)."""
-    want = {key(r, s) for r in room_list for s in SHOTS}
+    want = {key(r, s) for r, s in pairs(room_list, stage)}
     taken = sum(1 for k, v in shots_done.items() if k in want and v != SKIP)
     skipped = sum(1 for k, v in shots_done.items() if k in want and v == SKIP)
     return taken, skipped, len(want)
@@ -91,8 +123,9 @@ def render(proj, compact=False):
     room_list = rooms(proj)
     rec = _rec(pid, stage)
     shots = rec.setdefault("shots", {})
-    taken, skipped, total = progress(room_list, shots)
-    left = todo(room_list, shots)
+    taken, skipped, total = progress(room_list, shots, stage)
+    left = todo(room_list, shots, stage)
+    walk = pairs(room_list, stage)
     st.progress((taken + skipped) / total if total else 0.0,
                 text=f"{taken} of {total} taken" + (f", {skipped} skipped" if skipped else ""))
 
@@ -101,7 +134,10 @@ def render(proj, compact=False):
         with st.container(border=True):
             st.markdown(f"**Next: {room}**")
             st.markdown(f"### {shot}")
-            st.caption("Stand back far enough to get the whole surface, floor to ceiling. Then one close-up of "
+            st.caption("Wide enough to show where it is, then close enough to show its condition. Anything already "
+                       "cracked, stained, leaning or broken gets its own close-up, with something for scale."
+                       if stage == "existing" else
+                       "Stand back far enough to get the whole surface, floor to ceiling. Then one close-up of "
                        "anything worth finding later: a valve, a junction box, a splice.")
             ver = st.session_state.get("_pw_up", 0)
             files = st.file_uploader("Take or choose the photograph", type=["jpg", "jpeg", "png", "heic", "webp"],
@@ -127,8 +163,9 @@ def render(proj, compact=False):
                 _save(pid, stage)
                 st.rerun()
             if c2.button(f"Skip the rest of {room}", key=f"pw_skiproom_{stage}", **compat.stretch()):
-                for s in SHOTS:
-                    shots.setdefault(key(room, s), SKIP)
+                for r, s in walk:
+                    if r == room:
+                        shots.setdefault(key(r, s), SKIP)
                 _save(pid, stage)
                 st.rerun()
     elif total:
@@ -139,8 +176,12 @@ def render(proj, compact=False):
         return
     st.markdown('<div class="module-tag">Where it stands</div>', unsafe_allow_html=True)
     mark = lambda v: "—" if v == SKIP else ("✓" if v else "")
-    st.dataframe([{"Room": r, **{s.split(" (")[0]: mark(shots.get(key(r, s))) for s in SHOTS}} for r in room_list],
-                 hide_index=True, **compat.stretch(), height=min(520, 40 + 35 * len(room_list)))
+    if stage == "existing":
+        st.dataframe([{"Where": r, "Shot": s, "": mark(shots.get(key(r, s)))} for r, s in walk],
+                     hide_index=True, **compat.stretch(), height=min(520, 40 + 35 * len(walk)))
+    else:
+        st.dataframe([{"Room": r, **{s.split(" (")[0]: mark(shots.get(key(r, s))) for s in SHOTS}} for r in room_list],
+                     hide_index=True, **compat.stretch(), height=min(520, 40 + 35 * len(room_list)))
     c1, c2 = st.columns(2)
     with c1.expander("The rooms on this job"):
         with st.form("pw_rooms", border=False):
@@ -152,7 +193,7 @@ def render(proj, compact=False):
                 st.session_state.setdefault("_pw_msgs", []).append(("warning", note) if note else ("success", "Rooms saved."))
                 st.rerun()
     with c2.expander("Take one again, or start this walk over"):
-        done = [k for k, v in shots.items() if k in {key(r, s) for r in room_list for s in SHOTS}]
+        done = [k for k, v in shots.items() if k in {key(r, s) for r, s in walk}]
         if done:
             pick = st.selectbox("Shot", done, format_func=lambda k: k.replace("|", ", "), key=f"pw_redo_{stage}")
             if st.button("Take this one again", key=f"pw_redo_go_{stage}"):
