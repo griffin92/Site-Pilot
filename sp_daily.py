@@ -551,6 +551,13 @@ def render(proj):
     # back tomorrow, and re-typing them is the part everyone skips.
     crew = base.get("manpower")
     if crew is None:
+        # Whoever signed in at the gate that day is the day's manpower, already counted.
+        try:
+            import sp_posts as posts
+            crew = posts.manpower(pid, iso) or None
+        except Exception:
+            crew = None
+    if crew is None:
         earlier = sorted(d for d in reports if d < iso)
         crew = [dict(r, workers=r.get("workers", 0)) for r in
                 (reports[earlier[-1]].get("manpower") or [])] if earlier else []

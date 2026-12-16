@@ -66,6 +66,7 @@ def settings(proj):
 
 
 def _save(proj, s):
+    s = {k: v for k, v in s.items() if not k.startswith("_")}
     proj["signs"] = s
     return projects.update_project(proj["id"], signs=s)
 
@@ -88,22 +89,39 @@ def room_records(proj, s):
 
 # ------------------------------------------------------------------- link
 
-def make_link(proj, s):
-    """A new link for the job. Any earlier one stops working at once."""
-    if s.get("token"):
-        firebase.doc_set(COL_SIGNLINKS, _hash(s["token"]), {"on": False, "ended": datetime.now().isoformat()})
-    s["token"] = secrets.token_urlsafe(24)
-    s["made"] = datetime.now().isoformat()
-    s["on"] = True
-    firebase.doc_set(COL_SIGNLINKS, _hash(s["token"]), {"project_id": proj["id"], "on": True,
-                                                        "expires": s.get("expires") or "", "made": s["made"], "opens": 0})
+# THREE LINKS, BY WHO IS HOLDING THE PHONE. A code handed to a neighbour must
+# never open a room's drawings, and a code inside the owners' panel door must
+# outlive the crew's. So a job has up to three links, each good only for its
+# own kinds of page:
+SCOPES = {"crew": "the people building the job", "owner": "the owners", "neigh": "the neighbours"}
+KIND_SCOPE = {"room": "crew", "gate": "crew", "deliver": "crew", "hold": "crew", "hazard": "crew", "shutoff": "crew",
+              "punch": "owner", "house": "owner", "notice": "neigh"}
+
+
+def lk(s, scope="crew"):
+    """The record of one link: {"token", "on", "expires", "made"}. The crew's
+    is kept at the top of the settings, where it has always been."""
+    return s if scope == "crew" else s.setdefault("links", {}).setdefault(scope, {})
+
+
+def make_link(proj, s, scope="crew"):
+    """A new link for the job. Any earlier one of the same kind stops working at once."""
+    L = lk(s, scope)
+    if L.get("token"):
+        firebase.doc_set(COL_SIGNLINKS, _hash(L["token"]), {"on": False, "ended": datetime.now().isoformat()})
+    L["token"] = secrets.token_urlsafe(24)
+    L["made"] = datetime.now().isoformat()
+    L["on"] = True
+    firebase.doc_set(COL_SIGNLINKS, _hash(L["token"]), {"project_id": proj["id"], "on": True, "scope": scope,
+                                                        "expires": L.get("expires") or "", "made": L["made"], "opens": 0})
     return s
 
 
-def sync_link(proj, s):
-    if s.get("token"):
-        firebase.doc_set(COL_SIGNLINKS, _hash(s["token"]), {"project_id": proj["id"], "on": bool(s.get("on")),
-                                                            "expires": s.get("expires") or ""})
+def sync_link(proj, s, scope="crew"):
+    L = lk(s, scope)
+    if L.get("token"):
+        firebase.doc_set(COL_SIGNLINKS, _hash(L["token"]), {"project_id": proj["id"], "on": bool(L.get("on")),
+                                                            "scope": scope, "expires": L.get("expires") or ""})
 
 
 def base_url(s):
@@ -118,6 +136,14 @@ def base_url(s):
 
 def room_url(s, rid):
     return f"{base_url(s)}/?sign={s.get('token', '')}&r={int(rid)}"
+
+
+def code_url(s, kind, rid=None):
+    """What a posted code of any kind points at, or '' when its link has not been made."""
+    token = lk(s, KIND_SCOPE[kind]).get("token")
+    if not token:
+        return ""
+    return f"{base_url(s)}/?sign={token}&k={kind}" + (f"&r={int(rid)}" if rid is not None else "")
 
 
 def resolve(token, today=None):
@@ -136,8 +162,11 @@ def resolve(token, today=None):
         pass
     proj = firebase.doc_get(COL_PROJECTS, link.get("project_id") or "")
     s = settings(proj) if proj else {}
-    if not proj or not secrets.compare_digest(str(s.get("token") or ""), token) or not s.get("on"):
+    scope = link.get("scope") if link.get("scope") in SCOPES else "crew"
+    L = lk(s, scope) if proj else {}
+    if not proj or not secrets.compare_digest(str(L.get("token") or ""), token) or not L.get("on"):
         return None, "stale"
+    s["_scope"], s["_link"] = scope, _hash(token)        # which door was used; never saved
     return proj, s
 
 
@@ -169,45 +198,47 @@ def qr_image(url, px):
     return Image.open(io.BytesIO(buf.getvalue())).convert("RGB").resize((px, px), Image.NEAREST)
 
 
-def sign_image(proj, s, room, url, dpi=150):
-    """One letter-size sign as a picture. Black on white, to print on anything."""
+def poster(band, sub, kicker, head, fields, list_title, items, url, caption, foot, band_fill=(17, 17, 19),
+           numbered=True, dpi=150):
+    """One letter-size sheet as a picture, black on white, to print on anything.
+    band: the words across the top; kicker and head: what this sheet is about;
+    fields: [(label, value)] down the left; items: the list under them; url:
+    what its code opens ('' leaves an empty box)."""
     W, H = round(8.5 * dpi), round(11 * dpi)
     u = dpi / 150.0
     img = Image.new("RGB", (W, H), (255, 255, 255))
     d = ImageDraw.Draw(img)
     m = round(60 * u)
-    # the company across the top
-    d.rectangle([0, 0, W, round(190 * u)], fill=(17, 17, 19))
-    company = str(s.get("company") or "").strip() or "Company name"
+    d.rectangle([0, 0, W, round(190 * u)], fill=band_fill)
     f = _font(round(64 * u))
-    while d.textlength(company, font=f) > W - 2 * m and f.size > 28 * u:
+    while d.textlength(band, font=f) > W - 2 * m and f.size > 28 * u:
         f = _font(f.size - 4)
-    d.text((m, round(52 * u)), company, fill=(255, 255, 255), font=f, stroke_width=1, stroke_fill=(255, 255, 255))
-    d.text((m, round(134 * u)), str(proj.get("name", ""))[:70], fill=(205, 205, 208), font=_font(round(26 * u)))
+    d.text((m, round(52 * u)), band, fill=(255, 255, 255), font=f, stroke_width=1, stroke_fill=(255, 255, 255))
+    d.text((m, round(134 * u)), str(sub)[:70], fill=(225, 225, 228), font=_font(round(26 * u)))
     y = round(220 * u)
-    # the room
-    d.text((m, y), "THIS ROOM", fill=(110, 110, 115), font=_font(round(20 * u)))
+    d.text((m, y), str(kicker).upper(), fill=(110, 110, 115), font=_font(round(20 * u)))
     y += round(30 * u)
     f = _font(round(92 * u))
-    name = str(room or "Site entrance")
-    while d.textlength(name, font=f) > W - 2 * m and f.size > 40 * u:
+    head_rows = _wrap(d, head, f, W - 2 * m)
+    while (len(head_rows) > 2 or any(d.textlength(r, font=f) > W - 2 * m for r in head_rows)) and f.size > 40 * u:
         f = _font(f.size - 6)
-    d.text((m, y), name, fill=(17, 17, 19), font=f, stroke_width=1, stroke_fill=(17, 17, 19))
-    y += f.size + round(38 * u)
+        head_rows = _wrap(d, head, f, W - 2 * m)
+    for row in head_rows[:2]:
+        d.text((m, y), row, fill=(17, 17, 19), font=f, stroke_width=1, stroke_fill=(17, 17, 19))
+        y += round(f.size * 1.08)
+    y += round(30 * u)
     d.line([(m, y), (W - m, y)], fill=(17, 17, 19), width=max(2, round(3 * u)))
     y += round(30 * u)
-    # left: who and the rules. right: the code.
     qr = round(470 * u)
     left_w = W - 3 * m - qr
     lab, val, body = _font(round(19 * u)), _font(round(30 * u)), _font(round(24 * u))
     top = y
-    for label, value in (("PERMIT", s.get("permit")), ("SUPERINTENDENT", s.get("super")), ("CALL OR TEXT", s.get("phone")),
-                         ("ADDRESS", s.get("address"))):
+    for label, value in fields:
         if not str(value or "").strip():
             continue
-        d.text((m, y), label, fill=(110, 110, 115), font=lab)
+        d.text((m, y), str(label).upper(), fill=(110, 110, 115), font=lab)
         y += round(25 * u)
-        for row in _wrap(d, value, val, left_w)[:2]:
+        for row in _wrap(d, value, val, left_w)[:3]:
             d.text((m, y), row, fill=(17, 17, 19), font=val)
             y += round(38 * u)
         y += round(12 * u)
@@ -218,40 +249,54 @@ def sign_image(proj, s, room, url, dpi=150):
         d.rectangle([x, top, x + qr, top + qr], outline=(17, 17, 19), width=3)
         d.text((x + round(40 * u), top + qr // 2), "The code goes here", fill=(110, 110, 115), font=body)
     cy = top + qr + round(14 * u)
-    for row in _wrap(d, "Scan for this room's drawings, finishes and fixtures", body, qr):
+    for row in _wrap(d, caption, body, qr):
         d.text((x, cy), row, fill=(17, 17, 19), font=body)
         cy += round(31 * u)
     d.text((x, cy + round(6 * u)), "No app, no sign-in.", fill=(110, 110, 115), font=_font(round(20 * u)))
     y = max(y, top) + round(14 * u)
-    d.text((m, y), "SITE RULES", fill=(110, 110, 115), font=lab)
-    y += round(36 * u)
+    listed = [r for r in items or [] if str(r).strip()]
+    if listed:
+        d.text((m, y), str(list_title).upper(), fill=(110, 110, 115), font=lab)
+        y += round(36 * u)
     limit = H - round(120 * u)
-    listed = [r for r in s.get("rules") or [] if str(r).strip()]
-    body = _font(round((30 if len(listed) <= 9 else 24) * u))          # few rules: let them be read from the doorway
+    body = _font(round((30 if len(listed) <= 9 else 24) * u))          # few lines: let them be read from the doorway
     step = round(body.size * 1.3)
     for k, rule in enumerate(listed, 1):
         width = left_w if y < cy + round(60 * u) else W - 2 * m
         rows = _wrap(d, rule, body, width - round(50 * u))
         if y + len(rows) * step > limit:
             break
-        d.text((m, y), f"{k}.", fill=(17, 17, 19), font=body)
+        d.text((m, y), f"{k}." if numbered else "-", fill=(17, 17, 19), font=body)
         for row in rows:
             d.text((m + round(50 * u), y), row, fill=(17, 17, 19), font=body)
             y += step
         y += round(12 * u)
     d.line([(m, H - round(92 * u)), (W - m, H - round(92 * u))], fill=(190, 190, 194), width=max(1, round(2 * u)))
-    d.text((m, H - round(76 * u)), "Questions about this room go to the superintendent. This code is for people working on "
-                                   "this job. Do not post it or pass it on.", fill=(110, 110, 115), font=_font(round(17 * u)))
+    d.text((m, H - round(76 * u)), str(foot)[:150], fill=(110, 110, 115), font=_font(round(17 * u)))
     d.text((m, H - round(50 * u)), "Site Pilot", fill=(110, 110, 115), font=_font(round(17 * u)))
     return img
 
 
-def signs_pdf(proj, s, rooms, dpi=150):
-    """Every room's sign, one to a page."""
-    pages = [sign_image(proj, s, r["room"], room_url(s, r["id"]) if s.get("token") else "", dpi) for r in rooms]
+def pdf_of(pages, dpi=150):
     buf = io.BytesIO()
     pages[0].save(buf, format="PDF", resolution=dpi, save_all=True, append_images=pages[1:])
     return buf.getvalue()
+
+
+def sign_image(proj, s, room, url, dpi=150):
+    """A room's sign."""
+    return poster(str(s.get("company") or "").strip() or "Company name", proj.get("name", ""), "This room",
+                  str(room or "Site entrance"),
+                  [("Permit", s.get("permit")), ("Superintendent", s.get("super")), ("Call or text", s.get("phone")),
+                   ("Address", s.get("address"))], "Site rules", s.get("rules"), url,
+                  "Scan for this room's drawings, finishes and fixtures",
+                  "Questions about this room go to the superintendent. This code is for people working on this job. "
+                  "Do not post it or pass it on.", dpi=dpi)
+
+
+def signs_pdf(proj, s, rooms, dpi=150):
+    """Every room's sign, one to a page."""
+    return pdf_of([sign_image(proj, s, r["room"], room_url(s, r["id"]) if s.get("token") else "", dpi) for r in rooms], dpi)
 
 
 # --------------------------------------------------------- the room's page
@@ -328,6 +373,15 @@ def take_question(proj, link_id, room, who, text, today=None):
     return True, "Sent to the superintendent."
 
 
+def go(label, href):
+    """A link from one page behind a code to another, opened in the SAME tab (a
+    phone that scans a sign should not end up with six tabs)."""
+    safe = str(label).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    st.markdown(f'<a href="{href}" target="_self" style="display:block;text-align:center;padding:11px 14px;margin:0 0 8px;'
+                f'border:1px solid var(--sp-line-2);border-radius:8px;color:var(--text-color);text-decoration:none;'
+                f'font-weight:500">{safe}</a>', unsafe_allow_html=True)
+
+
 def arriving():
     try:
         return bool(st.query_params.get("sign"))
@@ -344,6 +398,12 @@ def public_page():
         st.markdown('<div class="hero-title" style="font-size:1.6em;margin-top:18vh;text-align:center">This code is not active</div>'
                     '<div class="hero-sub">Ask the superintendent for a current sign.</div>', unsafe_allow_html=True)
         return
+    kind = st.query_params.get("k") or "room"
+    if KIND_SCOPE.get(kind) != s["_scope"]:               # a neighbour's code asking for a room, say: the same answer as no code
+        time.sleep(0.8)
+        st.markdown('<div class="hero-title" style="font-size:1.6em;margin-top:18vh;text-align:center">This code is not active</div>'
+                    '<div class="hero-sub">Ask the superintendent for a current sign.</div>', unsafe_allow_html=True)
+        return
     link_id = _hash(token)
     if not st.session_state.get("_sign_seen"):           # counted once a visit, so he can see the signs are used
         st.session_state["_sign_seen"] = True
@@ -353,6 +413,10 @@ def public_page():
                                                       "last": datetime.now().isoformat()})
         except Exception:
             pass
+    if kind != "room":
+        import sp_posts as posts
+        posts.PAGES[kind](proj, s, rid)
+        return
     rooms = room_records(proj, s)
     rec = next((r for r in rooms if str(r["id"]) == str(rid)), None)
     esc = lambda v: str(v).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
@@ -361,7 +425,7 @@ def public_page():
     if rec is None:
         st.markdown('<div class="section-title">Which room?</div>', unsafe_allow_html=True)
         for r in rooms:
-            st.link_button(r["room"], f"?sign={token}&r={r['id']}", **compat.stretch())
+            go(r["room"], f"?sign={token}&r={r['id']}")
         return
     st.markdown(f'<div class="section-title" style="font-size:2em">{esc(rec["room"])}</div>', unsafe_allow_html=True)
     phone = re.sub(r"[^\d+]", "", str(s.get("phone") or ""))
@@ -419,11 +483,14 @@ def public_page():
             ok, said = take_question(proj, link_id, rec["room"], name, text)
             st.session_state["_sign_msg"] = [("success" if ok else "warning", said)]
             st.rerun()
+    import sp_posts as posts
+    posts.checkout_form(proj, s, rec["room"])
     others = [r for r in rooms if r["id"] != rec["id"]]
     if others:
         with st.expander("Another room"):
             for r in others:
-                st.link_button(r["room"], f"?sign={token}&r={r['id']}", **compat.stretch())
+                go(r["room"], f"?sign={token}&r={r['id']}")
+    go("Report a hazard or a near miss", f"?sign={token}&k=hazard")
 
 
 # ------------------------------------------------------------ making signs
@@ -434,11 +501,17 @@ def _say(level, text):
 
 def render(proj, drawing_index):
     pid = proj["id"]
-    ui.title("Signs", "A sign for every room, with a code that opens that room's drawings, finishes and notes on a "
-                      "phone. No app and no sign-in for the person scanning.", modern="Room signs")
+    ui.title("Signs", "Codes posted where the question gets asked: a sign in every room, one at the gate, tags on work "
+                      "that must not be covered, a manual for the owners, a notice for the neighbours. No app and no "
+                      "sign-in for the person scanning.", modern="Signs and codes")
     for level, text in st.session_state.pop("_sign_msgs", []):
         getattr(st, level, st.info)(text)
     s = settings(proj)
+    import sp_posts as posts
+    view = st.radio("View", posts.VIEWS, horizontal=True, key="sign_view", label_visibility="collapsed")
+    if view != "Room signs":
+        posts.VIEW_FN[view](proj, s, drawing_index)
+        return
     rooms = room_records(proj, s)
     if s.get("token") and s.get("rooms") != rooms:        # a room added since: give it its number now, for good
         s["rooms"] = rooms

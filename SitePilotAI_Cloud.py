@@ -51,7 +51,7 @@ _MODULES = ["sp_config", "sp_compat", "sp_firebase", "sp_ai", "sp_projects", "sp
             "sp_meetings", "sp_subpay", "sp_budget", "sp_update", "sp_favorites",
             "sp_playbook", "sp_conditions", "sp_binder", "sp_owner", "sp_site",
             "sp_tomorrow", "sp_photowalk", "sp_phone", "sp_keep", "sp_ocr", "sp_backup",
-            "sp_review", "sp_logistics", "sp_precon", "sp_signs"]
+            "sp_review", "sp_logistics", "sp_precon", "sp_signs", "sp_posts"]
 _IMPORT_LOCK = sys.__dict__.setdefault("_sitepilot_import_lock", threading.RLock())
 
 

@@ -266,6 +266,16 @@ def gather(proj, today=None):
         out.append({"title": "Emails to send", "tab": "Directory", "tone": "watch",
                     "count": len(e_lines), "lines": e_lines, "clear": ""})
 
+    # ---- hazards reported through a posted code -------------------------------------
+    try:
+        import sp_posts as posts
+        haz = posts.brief(pid)
+        if haz:
+            out.append({"title": "Hazards reported", "tab": "Signs", "tone": "act", "count": len(haz), "lines": haz,
+                        "clear": ""})
+    except Exception:
+        pass
+
     # ---- before the job starts ---------------------------------------------------
     try:
         import sp_precon as precon
