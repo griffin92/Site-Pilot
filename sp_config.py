@@ -126,6 +126,7 @@ COL_NOTICES = "notices"            # notices written for the owner or the neighb
 COL_PRECON = "precon"                # one record a job: sheets reviewed, job facts, schedules, findings, checklist, buyout
 COL_QUESTIONS = "questions"          # questions raised while reviewing the drawings, pinned to sheets
 COL_LOGISTICS = "logistics"          # what goes where on site, by phase, pinned to the site plan
+COL_SIGNLINKS = "signlinks"          # the link behind a job's room signs: which job, whether it is on, when it ends
 COL_PLAYBOOK = "playbook"          # ticks, own checks and notes for each phase of a house job
 COL_SURVEY = "condition_survey"   # the existing house, room by room, before work began
 COL_DISCOVERIES = "discoveries"   # hidden conditions found once the house was opened

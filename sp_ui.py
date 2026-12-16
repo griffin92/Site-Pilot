@@ -19,7 +19,7 @@ GROUPS = [
     ("Schedule", ["Schedule", "Look-ahead", "Inspections"]),
     ("Field", ["Daily Report", "Playbook", "Conditions", "Notes", "Photos", "Photo Walk", "Punch List",
                "Binder"]),
-    ("Site", ["Tomorrow", "Logistics", "Deliveries", "Rentals", "Lock-up"]),
+    ("Site", ["Tomorrow", "Logistics", "Signs", "Deliveries", "Rentals", "Lock-up"]),
     ("Office", ["Precon", "RFIs", "Submittals", "Changes", "Billing", "Sub Pay", "Budget", "Selections", "Closeout",
                 "Estimator"]),
     ("Team", ["Directory", "Meetings", "Owner Log", "Client Update"]),
@@ -28,7 +28,7 @@ GROUPS = [
 SPLIT_OUT = {"Look-ahead": "Schedule", "Billing": "Changes"}
 # Pages added after the tidy-up. The old single row of tabs does not have them.
 TIDY_ONLY = ("Meetings", "Sub Pay", "Budget", "Client Update", "Playbook", "Conditions", "Binder", "Owner Log",
-             "Tomorrow", "Deliveries", "Rentals", "Lock-up", "Photo Walk", "Review", "Logistics", "Precon")
+             "Tomorrow", "Deliveries", "Rentals", "Lock-up", "Photo Walk", "Review", "Logistics", "Precon", "Signs")
 # Pages that are only for house jobs.
 HOUSE_ONLY = ("Selections", "Playbook", "Binder")
 # Where the AI panel has something to work on. Elsewhere it starts closed.

@@ -31,7 +31,7 @@ ENABLED = os.environ.get("SP_BACKUP", "1") != "0"     # the weekly one; on reque
 EVERY_DAYS = 7
 KEEP = 8
 PER_COLLECTION = 20000
-_LEFT_OUT = {"users", "signins", "keeps", "license"}
+_LEFT_OUT = {"users", "signins", "keeps", "license", "signlinks"}     # who can get in, by any door
 _WHERE = ("license", "backups")           # the record of what has been kept
 
 

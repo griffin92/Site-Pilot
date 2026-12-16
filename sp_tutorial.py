@@ -539,6 +539,26 @@ LESSONS = {
                          "**Photo Walk** tiene un recorrido llamado **Before work starts**: la calle, las cercas de los vecinos, la casa como está. Hazlo antes de tocar nada.",
                          "**Precon** (en Office) contiene la lista, las contrataciones por oficio y el **Job brief**: la obra en una página, armada con todo lo anterior."]},
     },
+    "signs": {
+        "tab": "Signs",
+        "title": {"en": "A sign in every room", "es": "Un letrero en cada cuarto"},
+        "why": {"en": "Most of what you are asked in a day is on a drawing or a selection sheet, and the person asking is standing in the room with a phone. A sign on the wall answers it there.",
+                "es": "Casi todo lo que te preguntan en un día está en un plano o en una hoja de selecciones, y quien pregunta está parado en el cuarto con un teléfono. Un letrero en la pared lo contesta ahí."},
+        "steps": {"en": ["Open **Signs** (in Site). Fill in **On every sign**: company, permit number, your name and phone, and the site rules.",
+                         "Under **What a scan can open**, tick only the sheets people build from. Anyone who scans a sign, or a photo of one, sees these without signing in.",
+                         "Press **Make the link**. Give it an end date under **Stops working after**.",
+                         "Under **Each room**, type that room's finishes and fixtures, one to a line (\"Floor: 5 in. white oak\"), and anything else you would be asked.",
+                         "Press **Make signs**, download the PDF, print, and post one by each door.",
+                         "A question sent from a sign lands in **Review**, **Questions**, with who asked and which room.",
+                         "If a sign gets passed around or a sub leaves the job, use **Replace the link**. Every old sign stops working and you print new ones."],
+                  "es": ["Abre **Signs** (en Site). Llena **On every sign**: empresa, número de permiso, tu nombre y teléfono, y las reglas del sitio.",
+                         "En **What a scan can open**, marca solo las hojas con las que se construye. Cualquiera que escanee un letrero, o una foto de uno, las ve sin iniciar sesión.",
+                         "Presiona **Make the link**. Ponle fecha de término en **Stops working after**.",
+                         "En **Each room**, escribe los acabados y accesorios de ese cuarto, uno por renglón (\"Floor: 5 in. white oak\"), y cualquier otra cosa que te preguntarían.",
+                         "Presiona **Make signs**, descarga el PDF, imprime y coloca uno junto a cada puerta.",
+                         "Una pregunta enviada desde un letrero llega a **Review**, **Questions**, con quién preguntó y en qué cuarto.",
+                         "Si un letrero se comparte de más o un subcontratista deja la obra, usa **Replace the link**. Todos los letreros viejos dejan de funcionar e imprimes nuevos."]},
+    },
     "notes": {
         "tab": "Notes",
         "title": {"en": "Notes and photos", "es": "Notas y fotos"},
@@ -560,7 +580,7 @@ LESSONS = {
 # The lessons each role lives in, in the order that suits them. Anything not
 # listed is still offered at the end, marked extra.
 CORE = {
-    "super": ["start", "planroom", "precon", "sets", "today", "schedule", "schedcheck", "lookahead", "track", "punch", "inspect", "daily", "changes", "markup", "blocking",
+    "super": ["start", "planroom", "precon", "signs", "sets", "today", "schedule", "schedcheck", "lookahead", "track", "punch", "inspect", "daily", "changes", "markup", "blocking",
               "directory", "notes"],
     "pm": ["start", "planroom", "precon", "today", "schedule", "schedcheck", "lookahead", "submittals", "rfi", "changes", "directory", "markup", "revisions", "ai",
            "money", "closeout"],

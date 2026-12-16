@@ -51,7 +51,7 @@ _MODULES = ["sp_config", "sp_compat", "sp_firebase", "sp_ai", "sp_projects", "sp
             "sp_meetings", "sp_subpay", "sp_budget", "sp_update", "sp_favorites",
             "sp_playbook", "sp_conditions", "sp_binder", "sp_owner", "sp_site",
             "sp_tomorrow", "sp_photowalk", "sp_phone", "sp_keep", "sp_ocr", "sp_backup",
-            "sp_review", "sp_logistics", "sp_precon"]
+            "sp_review", "sp_logistics", "sp_precon", "sp_signs"]
 _IMPORT_LOCK = sys.__dict__.setdefault("_sitepilot_import_lock", threading.RLock())
 
 
@@ -132,6 +132,18 @@ punch.PIN_KINDS.update(question=review.question_form, logistics=logistics.pin_fo
 punch.PIN_OPENERS.update(Q=review.question_dialog, L=logistics.pin_dialog)
 
 st.markdown(THEME_CSS + ui.theme_css(), unsafe_allow_html=True)
+
+# A SCANNED ROOM SIGN. This is the one way in that asks for no password, so it
+# is taken here, before anything else in the program has run, and the script
+# stops when its one page is drawn. Nothing below this line is reachable from
+# a sign's code. See sp_signs for what that page may show.
+signs = _m["sp_signs"]
+if signs.arriving():
+    try:
+        signs.public_page()
+    except Exception:
+        st.error("This page could not be opened. Ask the superintendent.")
+    st.stop()
 
 
 # ------------------------------------------------------------------ helpers
@@ -1828,6 +1840,7 @@ SECTIONS = {
     "Review": ("The drawing review", lambda: review.render(proj, drawing_index, file_bytes)),
     "Logistics": ("The logistics plan", lambda: logistics.render(proj, drawing_index, file_bytes)),
     "Precon": ("Preconstruction", lambda: precon.render(proj, drawing_index)),
+    "Signs": ("The room signs", lambda: signs.render(proj, drawing_index)),
     "Tomorrow": ("Tomorrow's call list", lambda: tomorrow.render(proj)),
     "Deliveries": ("Deliveries", lambda: site.render_deliveries(proj)),
     "Rentals": ("Rentals", lambda: site.render_rentals(proj)),
