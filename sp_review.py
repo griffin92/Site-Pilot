@@ -358,10 +358,21 @@ Do not record general boilerplate, drafting notes, or anything you cannot read c
 _NUM = re.compile(r"\d+(?:[./-]\d+)*")
 
 
+def sheet_text(file_bytes, page):
+    """A sheet's words as one string. (ai.page_text gives the words one by one,
+    each with where it sits; the checks here only need what they say.)"""
+    try:
+        return " ".join(str(w[0]) for w in ai.page_text(file_bytes, int(page)) or [])
+    except Exception:
+        return ""
+
+
 def figures_found(fact, sheet_text):
     """Are the figures in a fact in the sheet's own text? True, False, or None
     when there are no figures to check or no text to check them in."""
     nums = [n for n in _NUM.findall(str(fact)) if len(n.replace(".", "").replace("/", "").replace("-", "")) >= 1]
+    if not isinstance(sheet_text, str):                 # words, not a string: say what they say
+        sheet_text = " ".join(str(w[0] if isinstance(w, (list, tuple)) else w) for w in sheet_text or [])
     if not nums or not sheet_text or len(sheet_text) < 200:
         return None
     flat = re.sub(r"\s+", " ", sheet_text)
@@ -389,7 +400,10 @@ def clean_facts(records, drawing_index, text_of):
         seen.add(key)
         page, label = hit
         topic = next((t for t in TOPICS if t.lower() == str(r.get("topic") or "").strip().lower()), "Other")
-        found = figures_found(fact, text_of(page))
+        try:                                            # a check that cannot be made is not a reason to lose the fact
+            found = figures_found(fact, text_of(page))
+        except Exception:
+            found = None
         out.append({"topic": topic, "fact": fact, "sheet": label, "page": page,
                     "where": " ".join(str(r.get("where") or "").split())[:80],
                     "check": "figures on sheet" if found else ("check the sheet" if found is False else ""),
@@ -423,7 +437,7 @@ def _facts(proj, drawing_index, file_bytes):
             if report["ok"] == 0:
                 _say("error", "**The sheets could not be read.** The facts below are unchanged.")
             else:
-                new, dropped = clean_facts(records, drawing_index, lambda p: ai.page_text(file_bytes, p))
+                new, dropped = clean_facts(records, drawing_index, lambda p: sheet_text(file_bytes, p))
                 facts, added = merge_facts(facts, new)
                 save(pid, facts=facts, facts_read=sorted(set(record(pid).get("facts_read") or [])
                                                          | {short(label_fn(p)) for p in which}))
@@ -525,7 +539,7 @@ def schedule_sheets(file_bytes, drawing_index):
     out = []
     for k, v in sorted(drawing_index.items(), key=lambda kv: int(kv[0])):
         try:
-            if _SCHED_WORD.search(v) or _SCHED_WORD.search(ai.page_text(file_bytes, int(k)) or ""):
+            if _SCHED_WORD.search(v) or _SCHED_WORD.search(sheet_text(file_bytes, int(k))):
                 out.append(int(k))
         except Exception:
             continue

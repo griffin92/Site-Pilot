@@ -15,6 +15,13 @@ ok(R.short("A-101 - FIRST FLOOR PLAN") == "A-101" and R.short("") == "", "a shee
 text = "FOOTINGS 24 IN WIDE X 12 IN DEEP 3000 PSI CONCRETE " * 8
 ok(R.figures_found("Footings 24 in. wide, 12 in. deep, 3000 psi", text) is True and R.figures_found("Footings 30 in. wide", text) is False
    and R.figures_found("Slab on grade", text) is None and R.figures_found("Footings 24 in.", "short") is None, "a fact's figures are looked for in the sheet's own text")
+real = open(f"{S}/testset.pdf", "rb").read()
+ok(isinstance(R.sheet_text(real, 1), str) and "GENERAL NOTE" in R.sheet_text(real, 1) and R.figures_found("Type X GWB 5/8", ai.page_text(real, 1)) is True
+   and R.schedule_sheets(real, {"1": "A-101 - FLOOR PLAN"}) == [], "a real sheet's words are read as text, whichever way they are handed over")
+got, _ = R.clean_facts([{"topic": "Finishes", "fact": "Provide 5/8 in. type X GWB at all rated partitions", "sheet": "A-101"}], {"1": "A-101 - FLOOR PLAN"}, lambda p: R.sheet_text(real, p))
+ok(len(got) == 1 and got[0]["check"] == "figures on sheet", "and a fact is checked against them")
+boom, _ = R.clean_facts([{"topic": "Finishes", "fact": "Ceiling at 9 ft", "sheet": "A-101"}], {"1": "A-101 - FLOOR PLAN"}, lambda p: 1 / 0)
+ok(len(boom) == 1 and boom[0]["check"] == "", "a check that cannot be made does not lose the fact")
 facts, dropped = R.clean_facts([
     {"topic": "foundation", "fact": "Footings 24 in. wide x 12 in. deep, 3000 psi", "sheet": "S.1A", "where": "note 3"},
     {"topic": "nonsense", "fact": "Ceiling height 9 ft 1 in. at first floor", "sheet": "a-101"},
