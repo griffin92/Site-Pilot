@@ -3,7 +3,7 @@
 WHY. Where the dumpster sits, which gate the concrete truck uses and where
 the owners' children can still play are decided in the first week and then
 live in one person's head. On a tight residential lot they are also what the
-neighbours, the inspector and every delivery driver ask about. This page
+neighbors, the inspector and every delivery driver ask about. This page
 puts them on the site plan, by phase, as a sheet that can be printed and
 handed out at the preconstruction meeting.
 
@@ -30,7 +30,7 @@ import sp_projects as projects
 import sp_ui as ui
 from sp_config import COL_LOGISTICS
 
-# kind -> (code on the pin, colour on the printed plan, is it a line)
+# kind -> (code on the pin, color on the printed plan, is it a line)
 KINDS = {
     "Gate or site entrance": ("G", (20, 110, 60), False),
     "Dumpster": ("D", (120, 80, 30), False),
@@ -233,7 +233,7 @@ def draw(img, w_in, placed):
 
 
 def legend_lines(placed):
-    """[(code, colour, text)] for the legend: one line a kind, with its notes."""
+    """[(code, color, text)] for the legend: one line a kind, with its notes."""
     out, seen = [], {}
     for i in placed:
         seen.setdefault(i["kind"], []).append(i.get("note") or "")

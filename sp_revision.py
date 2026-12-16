@@ -347,7 +347,7 @@ def _overlay(old_key, old_page, new_key, new_page, shift, regions_json, _old, _n
     a, b = np.asarray(old), np.asarray(new)
     # Ink counts as "only on one issue" when the other has none within a
     # pixel -- the same test the comparison uses -- so a line that merely
-    # rendered half a pixel over stays grey instead of growing a coloured edge.
+    # rendered half a pixel over stays grey instead of growing a colored edge.
     a_near = np.asarray(old.filter(ImageFilter.MinFilter(3))) < 170
     b_near = np.asarray(new.filter(ImageFilter.MinFilter(3))) < 170
     gone, came = (a < 128) & ~b_near, (b < 128) & ~a_near

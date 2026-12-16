@@ -500,7 +500,7 @@ _CELL = 0.6     # inches; a marker's parts are always closer together than this
 
 def _grid(words):
     """Bucket words by position so 'what is next to this word' looks at a
-    handful of neighbours instead of every word on the sheet. A busy sheet
+    handful of neighbors instead of every word on the sheet. A busy sheet
     has ten thousand words; comparing each marker against all of them on
     every click is what this replaces."""
     g = {}

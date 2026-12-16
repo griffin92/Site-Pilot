@@ -76,7 +76,7 @@ with sync_playwright() as p:
     sel = p2.locator('[data-testid="stSelectbox"] input').first.input_value()
     ok(p2.locator('[data-testid="stImage"] img').count() == 1 and "A-101" in sel and "A-501" not in sel + txt, "with the shared sheet, and no sheet that was not shared")
     ok(p2.get_by_role("tab").count() == 0 and "Settings" not in txt and "Schedule" not in txt and p2.get_by_role("button", name="Menu", exact=True).count() == 0, "and nothing else of the program on it")
-    p2.get_by_label("Your name and company").first.fill("Lee, Carter Electric"); p2.get_by_label("Your question about this room").fill("Is the island pendant box centred on the sink?")
+    p2.get_by_label("Your name and company").first.fill("Lee, Carter Electric"); p2.get_by_label("Your question about this room").fill("Is the island pendant box centered on the sink?")
     p2.get_by_role("button", name="Send").click(); settle(p2, 4)
     qs = rows("questions")
     ok(len(qs) == 1 and "island pendant" in qs[0]["text"] and "Lee, Carter Electric, Kitchen" in qs[0]["text"] and qs[0]["source"] == "room sign" and "Sent to the superintendent" in p2.locator("body").inner_text(),

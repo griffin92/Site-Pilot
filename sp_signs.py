@@ -89,11 +89,11 @@ def room_records(proj, s):
 
 # ------------------------------------------------------------------- link
 
-# THREE LINKS, BY WHO IS HOLDING THE PHONE. A code handed to a neighbour must
+# THREE LINKS, BY WHO IS HOLDING THE PHONE. A code handed to a neighbor must
 # never open a room's drawings, and a code inside the owners' panel door must
 # outlive the crew's. So a job has up to three links, each good only for its
 # own kinds of page:
-SCOPES = {"crew": "the people building the job", "owner": "the owners", "neigh": "the neighbours"}
+SCOPES = {"crew": "the people building the job", "owner": "the owners", "neigh": "the neighbors"}
 KIND_SCOPE = {"room": "crew", "gate": "crew", "deliver": "crew", "hold": "crew", "hazard": "crew", "shutoff": "crew",
               "punch": "owner", "house": "owner", "notice": "neigh"}
 
@@ -307,11 +307,18 @@ def chosen(pid, room):
         import sp_selections as selections
         items = selections._items(pid)
     except Exception:
-        return []
+        items = []
     low = str(room).lower()
     areas = {a for a, words in _AREA_WORDS.items() if any(w in low for w in words)}
-    return [(i.get("item", ""), i.get("choice", "")) for i in items
-            if i.get("area") in areas and i.get("status") in DONE and str(i.get("choice") or "").strip()]
+    try:                                                 # the finish schedule's own lines for this room come first
+        import sp_finishes as finishes
+        mine = finishes.for_room(pid, room)
+    except Exception:
+        mine = []
+    said = {b.lower() for _, b in mine}
+    return mine + [(i.get("item", ""), i.get("choice", "")) for i in items
+                   if i.get("area") in areas and i.get("status") in DONE and str(i.get("choice") or "").strip()
+                   and str(i.get("choice")).strip().lower() not in said]
 
 
 def pairs(text):
@@ -399,7 +406,7 @@ def public_page():
                     '<div class="hero-sub">Ask the superintendent for a current sign.</div>', unsafe_allow_html=True)
         return
     kind = st.query_params.get("k") or "room"
-    if KIND_SCOPE.get(kind) != s["_scope"]:               # a neighbour's code asking for a room, say: the same answer as no code
+    if KIND_SCOPE.get(kind) != s["_scope"]:               # a neighbor's code asking for a room, say: the same answer as no code
         time.sleep(0.8)
         st.markdown('<div class="hero-title" style="font-size:1.6em;margin-top:18vh;text-align:center">This code is not active</div>'
                     '<div class="hero-sub">Ask the superintendent for a current sign.</div>', unsafe_allow_html=True)
@@ -502,7 +509,7 @@ def _say(level, text):
 def render(proj, drawing_index):
     pid = proj["id"]
     ui.title("Signs", "Codes posted where the question gets asked: a sign in every room, one at the gate, tags on work "
-                      "that must not be covered, a manual for the owners, a notice for the neighbours. No app and no "
+                      "that must not be covered, a manual for the owners, a notice for the neighbors. No app and no "
                       "sign-in for the person scanning.", modern="Signs and codes")
     for level, text in st.session_state.pop("_sign_msgs", []):
         getattr(st, level, st.info)(text)
@@ -618,7 +625,7 @@ def render(proj, drawing_index):
             with st.form(f"sign_room_{r['id']}", border=False):
                 fin = st.text_area("Finishes and fixtures, one to a line", value=r.get("finishes", ""), height=140,
                                    placeholder="Floor: 5 in. white oak, natural\nWalls: SW 7008 Alabaster, eggshell\n"
-                                               "Ceiling fan: by owner, blocking at centre of room")
+                                               "Ceiling fan: by owner, blocking at center of room")
                 notes = st.text_area("Notes for this room, one to a line", value=r.get("notes", ""), height=100,
                                      placeholder="Ceiling 9 ft 1 in.\nExisting oak floor stays: keep it covered")
                 own = st.multiselect("Sheets for this room (leave empty for every shared sheet)", s.get("sheets") or [],

@@ -47,7 +47,7 @@ START_LIST = [
     ("Site", "Fence and gates up; dumpster and portable toilet ordered", "Superintendent", ""),
     ("People", "Preconstruction meeting held with the owner", "Project manager", ""),
     ("People", "Owners walked through the logistics plan: where they come and go, what is off limits", "Superintendent", ""),
-    ("People", "Neighbours told what is coming and who to call", "Superintendent", ""),
+    ("People", "Neighbors told what is coming and who to call", "Superintendent", ""),
     ("People", "First-phase subcontractors given a start date and the site rules", "Superintendent", ""),
 ]
 TRADES = ["Surveyor", "Demolition", "Excavation and sitework", "Concrete and foundations", "Waterproofing",

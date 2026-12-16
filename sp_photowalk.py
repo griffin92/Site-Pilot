@@ -37,16 +37,16 @@ SKIP = "skipped"
 # what is there now, and what condition it is in, on the day before the job.
 # It is the only answer to "your truck cracked my driveway" six months later.
 EXISTING = [
-    ("Street in front", ["Looking one way", "Looking the other way", "Kerb, gutter and apron at the driveway"]),
+    ("Street in front", ["Looking one way", "Looking the other way", "Curb, gutter and apron at the driveway"]),
     ("Driveway and walks", ["Whole driveway", "Walks and steps", "Close-up of every crack and stain already there"]),
     ("Front of the house", ["Whole elevation", "Close-up of anything already damaged"]),
     ("Left side of the house", ["Whole elevation", "Close-up of anything already damaged"]),
     ("Right side of the house", ["Whole elevation", "Close-up of anything already damaged"]),
     ("Rear of the house", ["Whole elevation", "Where the new work ties in"]),
     ("Roof and gutters", ["From the ground, each side you can see"]),
-    ("Left neighbour", ["Fence or line between the lots", "Their driveway, walls and planting near the line"]),
-    ("Right neighbour", ["Fence or line between the lots", "Their driveway, walls and planting near the line"]),
-    ("Rear neighbour", ["Fence or line between the lots"]),
+    ("Left neighbor", ["Fence or line between the lots", "Their driveway, walls and planting near the line"]),
+    ("Right neighbor", ["Fence or line between the lots", "Their driveway, walls and planting near the line"]),
+    ("Rear neighbor", ["Fence or line between the lots"]),
     ("Trees and planting to remain", ["Each tree to be protected", "Lawn and beds on the way in"]),
     ("Utilities", ["Meters", "Where each service enters the house", "Locate marks on the ground"]),
     ("Inside, next to the work", ["Floors on the way through", "Walls and ceilings of each room that stays",
@@ -67,7 +67,13 @@ def _state(pid):
 
 
 def _rec(pid, stage):
-    return _state(pid).setdefault(stage, {"project_id": pid, "stage": stage, "shots": {}})
+    rec = _state(pid).setdefault(stage, {"project_id": pid, "stage": stage, "shots": {}})
+    # Shots are filed under the place's name. Four places were respelled
+    # (kerb, neighbour); a shot taken under the old spelling is still that shot.
+    shots = rec.get("shots") or {}
+    if any("Kerb," in k or "neighbour|" in k for k in shots):
+        rec["shots"] = {k.replace("Kerb,", "Curb,").replace("neighbour|", "neighbor|"): v for k, v in shots.items()}
+    return rec
 
 
 def _save(pid, stage):

@@ -17,7 +17,7 @@ where they are asked, and takes a record where it is made:
     punch     at the walkthrough, add an item to a room's punch list.
     house     the house manual: finishes, equipment, warranties, shutoffs and
               what is inside the walls. It is meant to stay after the job.
-  FOR THE NEIGHBOURS (their own link)
+  FOR THE NEIGHBORS (their own link)
     notice    what is coming on the street, and who to call.
 
 Each link opens only its own kinds of page (sp_signs.KIND_SCOPE). Everything
@@ -41,7 +41,7 @@ from sp_config import COL_PROJECTS, COL_PUNCH, COL_SIGNLINKS, COL_SITELOG
 LIMITS = {"signin": (3, 250), "checkout": (6, 120), "delivery": (4, 40), "hazard": (4, 30), "punch": (60, 150)}
 NOISY = re.compile(r"demol|excavat|concrete|\bpour|crane|truss|dumpster|paving|asphalt|roofing|deliver|saw ?cut|"
                    r"jackhammer|utility|water service|sewer|street", re.I)
-VIEWS = ["Room signs", "Gate", "Hold tags", "Shutoffs", "Owners", "Neighbours", "Site log"]
+VIEWS = ["Room signs", "Gate", "Hold tags", "Shutoffs", "Owners", "Neighbors", "Site log"]
 
 
 def _esc(v):
@@ -512,7 +512,7 @@ def sheet(proj, s, kind, item=None, dpi=150):
                             signs.code_url(s, "house"), "Scan to open your house manual",
                             "Post inside the electrical panel door or the mechanical room.", numbered=False, dpi=dpi)
     N = s.get("notice") or {}
-    return signs.poster(co, str(s.get("address") or job), "To our neighbours", "Construction next door",
+    return signs.poster(co, str(s.get("address") or job), "To our neighbors", "Construction next door",
                         [("Work hours", N.get("hours")), ("Who to call", N.get("contact") or s.get("super")),
                          ("Phone", N.get("phone") or s.get("phone"))], "", [], signs.code_url(s, "notice"),
                         "Scan to see what is coming on the street and when",
@@ -587,7 +587,7 @@ def view_gate(proj, s, drawing_index):
     G = dict(s.get("gate") or {})
     with st.form("post_gate", border=False):
         drop = st.text_area("Where deliveries go, one instruction to a line", value=G.get("drop", ""), height=110,
-                            placeholder="Back in from 24th Street; do not block the neighbour's drive\nLumber on the "
+                            placeholder="Back in from 24th Street; do not block the neighbor's drive\nLumber on the "
                                         "driveway pad, off the grass\nCall before you unload anything by crane or boom")
         if st.form_submit_button("Save"):
             G["drop"] = "\n".join(x.strip()[:160] for x in drop.split("\n") if x.strip())[:1200]
@@ -719,7 +719,7 @@ def view_owners(proj, s, drawing_index):
 
 
 def suggest_notices(pid, today):
-    """Lines from the schedule a neighbour would want warning of, in the next eight weeks: [{"date", "what"}]."""
+    """Lines from the schedule a neighbor would want warning of, in the next eight weeks: [{"date", "what"}]."""
     try:
         import sp_schedule_panel as schedule_panel
         rows = ((schedule_panel.brief(pid, today) or {}).get("found") or {}).get("rows") or []
@@ -729,13 +729,13 @@ def suggest_notices(pid, today):
             if today <= t["start"] <= today + timedelta(days=56) and NOISY.search(t.get("task", ""))][:15]
 
 
-def view_neighbours(proj, s, drawing_index):
+def view_neighbors(proj, s, drawing_index):
     st.caption("A letter for the houses either side and across the street, with a code that shows what is coming and "
-               "who to call. It has its own link: a neighbour's code opens this page and nothing else.")
-    made = link_controls(proj, s, "neigh", "neighbours'")
+               "who to call. It has its own link: a neighbor's code opens this page and nothing else.")
+    made = link_controls(proj, s, "neigh", "neighbors'")
     N = dict(s.get("notice") or {})
     with st.form("post_notice", border=False):
-        intro = st.text_area("A word to the neighbours", value=N.get("intro", "") or "We are building an addition next door and "
+        intro = st.text_area("A word to the neighbors", value=N.get("intro", "") or "We are building an addition next door and "
                              "will do our best to keep the disruption down. This page shows what is coming.", height=80, max_chars=500)
         c1, c2, c3 = st.columns(3)
         hours = c1.text_input("Work hours", value=N.get("hours", "") or "7:00 am to 5:00 pm, Monday to Friday", max_chars=80)
@@ -759,19 +759,19 @@ def view_neighbours(proj, s, drawing_index):
                        "what": _clean(e.get("What"), 140)} for e in edited if _clean(e.get("What"), 140)]
         s["notice"] = N
         signs._save(proj, s)
-        _say("success", "Saved. Dates that have passed drop off the neighbours' page by themselves.")
+        _say("success", "Saved. Dates that have passed drop off the neighbors' page by themselves.")
         st.rerun()
     offer = [o for o in suggest_notices(proj["id"], datetime.now().date()) if o["what"] not in {i.get("what") for i in items}]
     if offer and c2.button(f"Add {len(offer)} from the schedule", key="post_notice_sugg", **compat.stretch(),
-                           help="Lines in the next eight weeks a neighbour would notice: concrete, cranes, demolition, "
-                                "street work. Reword them for a neighbour before you save."):
+                           help="Lines in the next eight weeks a neighbor would notice: concrete, cranes, demolition, "
+                                "street work. Reword them for a neighbor before you save."):
         N["items"] = items + offer
         s["notice"] = N
         signs._save(proj, s)
         _say("success", f"Added {len(offer)} lines from the schedule. Reword them in plain terms.")
         st.rerun()
     if made:
-        _print(proj, s, "notice", None, "notice", "Make the neighbours' letter", "neighbour-notice.pdf")
+        _print(proj, s, "notice", None, "notice", "Make the neighbors' letter", "neighbor-notice.pdf")
 
 
 def _d(value):
@@ -834,4 +834,4 @@ def view_log(proj, s, drawing_index):
 
 
 VIEW_FN = {"Gate": view_gate, "Hold tags": view_holds, "Shutoffs": view_shutoffs, "Owners": view_owners,
-           "Neighbours": view_neighbours, "Site log": view_log}
+           "Neighbors": view_neighbors, "Site log": view_log}

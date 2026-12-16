@@ -50,7 +50,7 @@ with sync_playwright() as p:
             if broken(pg): ok(False, f"{gname} > {subs[si]} draws without a fault")
     ok(seen["Drawings"] == ["Plan Room", "Review", "Revisions", "Progress", "Blocking"] and seen["Schedule"] == ["Schedule", "Look-ahead", "Inspections"]
        and seen["Field"] == ["Daily Report", "Conditions", "Notes", "Photos", "Photo Walk", "Punch List"]
-       and seen["Office"] == ["Precon", "RFIs", "Submittals", "Changes", "Billing", "Sub Pay", "Budget", "Closeout", "Estimator"] and seen["Today"] == [] and seen["Site"] == ["Tomorrow", "Logistics", "Signs", "Deliveries", "Rentals", "Lock-up"]
+       and seen["Office"] == ["Precon", "RFIs", "Submittals", "Changes", "Billing", "Sub Pay", "Budget", "Finishes", "Closeout", "Estimator"] and seen["Today"] == [] and seen["Site"] == ["Tomorrow", "Logistics", "Signs", "Deliveries", "Rentals", "Lock-up"]
        and seen["Team"] == ["Directory", "Meetings", "Owner Log", "Client Update"],
        f"each group holds its pages ({seen})")
     ok(broken(pg) == 0, "every page draws without a fault")

@@ -1,5 +1,5 @@
 """Posted codes: the gate, deliveries, hold tags, hazards, shutoffs and check-out for the crew; the walkthrough and the
-house manual for the owners; the notice for the neighbours. Three links, each good only for its own pages.
+house manual for the owners; the notice for the neighbors. Three links, each good only for its own pages.
 Start the server with APP_PASSWORD = "walnut-ridge-timber-9" in its secrets and SP_CLASSIC=0."""
 from tidy import *
 import re
@@ -88,10 +88,10 @@ with sync_playwright() as p:
     w.goto(f"{URL}/?sign={'N' * 32}&r=1"); settle(w, 5); t1b = body(w).lower()
     w.goto(U("C", "house")); settle(w, 5); t2 = body(w).lower()
     w.goto(U("O", "gate")); settle(w, 5); t3 = body(w).lower()
-    ok(all("this code is not active" in t and "kitchen" not in t and "white oak" not in t for t in (t1, t1b, t2, t3)), "a neighbour's code opens no room, the crew's opens no house manual, the owners' opens no gate")
-    # ---- the neighbours
+    ok(all("this code is not active" in t and "kitchen" not in t and "white oak" not in t for t in (t1, t1b, t2, t3)), "a neighbor's code opens no room, the crew's opens no house manual, the owners' opens no gate")
+    # ---- the neighbors
     w.goto(U("N", "notice")); settle(w, 5)
-    ok("Concrete trucks on the street" in body(w) and "Dumpster swap" not in body(w) and "7 to 5, weekdays" in body(w) and "Sam Carter" in body(w), "the neighbours' page shows what is coming, not what has passed, and who to call")
+    ok("Concrete trucks on the street" in body(w) and "Dumpster swap" not in body(w) and "7 to 5, weekdays" in body(w) and "Sam Carter" in body(w), "the neighbors' page shows what is coming, not what has passed, and who to call")
     # ---- the owners
     w.goto(U("O", "punch")); settle(w, 5)
     w.get_by_role("link", name="Kitchen").click(); settle(w, 5)

@@ -51,7 +51,7 @@ _MODULES = ["sp_config", "sp_compat", "sp_firebase", "sp_ai", "sp_projects", "sp
             "sp_meetings", "sp_subpay", "sp_budget", "sp_update", "sp_favorites",
             "sp_playbook", "sp_conditions", "sp_binder", "sp_owner", "sp_site",
             "sp_tomorrow", "sp_photowalk", "sp_phone", "sp_keep", "sp_ocr", "sp_backup",
-            "sp_review", "sp_logistics", "sp_precon", "sp_signs", "sp_posts"]
+            "sp_review", "sp_logistics", "sp_precon", "sp_signs", "sp_posts", "sp_finishes"]
 _IMPORT_LOCK = sys.__dict__.setdefault("_sitepilot_import_lock", threading.RLock())
 
 
@@ -1841,6 +1841,7 @@ SECTIONS = {
     "Logistics": ("The logistics plan", lambda: logistics.render(proj, drawing_index, file_bytes)),
     "Precon": ("Preconstruction", lambda: precon.render(proj, drawing_index)),
     "Signs": ("The room signs", lambda: signs.render(proj, drawing_index)),
+    "Finishes": ("The finish schedule", lambda: _m["sp_finishes"].render(proj)),
     "Tomorrow": ("Tomorrow's call list", lambda: tomorrow.render(proj)),
     "Deliveries": ("Deliveries", lambda: site.render_deliveries(proj)),
     "Rentals": ("Rentals", lambda: site.render_rentals(proj)),

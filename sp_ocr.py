@@ -112,7 +112,7 @@ _SIZES = ((0.13, 0.045), (0.28, 0.10), (0.45, 0.28), (BIGGEST, 0.62))
 def _pieces(clean, dpi):
     """Short runs of lettering: (x, y, w, h) in pixels. Worked out one size of
     lettering at a time, so a title block's large sheet number comes out as
-    one piece and a note's small text is not run together with its neighbour."""
+    one piece and a note's small text is not run together with its neighbor."""
     import cv2
     import numpy as np
     ink = (clean < 128).astype(np.uint8)
@@ -145,7 +145,7 @@ LONG = 9                        # a piece wider than this many times its height 
 def _read_grid(clean, pieces):
     """The short pieces, where sheet references live: each alone in its own
     wide cell of a grid, because set close together the reader runs
-    neighbours into each other (S.2 beside S.3A comes back S22)."""
+    neighbors into each other (S.2 beside S.3A comes back S22)."""
     import cv2
     import numpy as np
     import pytesseract
@@ -338,7 +338,7 @@ def _with_faint_number(gray, dpi, words):
 
 def _grey(file_bytes, page_num, dpi):
     """The sheet as a grey picture, straight from the renderer's file into one
-    array. Going by way of a colour picture, or of the renderer's output held
+    array. Going by way of a color picture, or of the renderer's output held
     in memory and then copied twice, costs three to six times the room."""
     import cv2
     import glob

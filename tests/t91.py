@@ -1,5 +1,5 @@
 """Drawings round: several PDFs chosen together are joined into one set; a sheet number that lost its
-letters is given them back from its neighbours; a scrap is not taken for a title; a sheet number read
+letters is given them back from its neighbors; a scrap is not taken for a title; a sheet number read
 in two pieces still links."""
 from drive import *
 bad = 0

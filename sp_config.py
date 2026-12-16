@@ -156,7 +156,7 @@ COL_TRACK_PHOTOS = "track_photos"   # photos attached to tracked items (pre-cove
 # What can be tracked on the sheets, and the stages each kind of thing goes
 # through. A marker is tapped from one stage to the next. To track something
 # new (a layer for fire alarm devices, say), add an entry: nothing else in
-# the app needs to change. Colours are the same for every layer on purpose --
+# the app needs to change. Colors are the same for every layer on purpose --
 # yellow is always "in but not finished", green is always "done".
 _YELLOW, _ORANGE, _BLUE, _GREEN = "#FAB005", "#F76707", "#1C7ED6", "#2F9E44"
 # What a finish outline can be. "code" is the short mark drawn on the sheet
@@ -225,7 +225,7 @@ TRACK_LAYERS = [
                 {"name": "Protected and done", "color": _GREEN}]},
     # Finishes are outlined on ELEVATIONS (or plans) one material at a time.
     # "types" is what each outline can be: the outline is drawn in its type's
-    # colour and labelled, the fill shows its stage. FINISH_TYPES is the list
+    # color and labelled, the fill shows its stage. FINISH_TYPES is the list
     # to add to; anything not on it can be named on the spot ("Other").
     {"id": "paint", "name": "Finishes (tile, paint, millwork, wallcovering...)", "unit": "SF",
      "shape": "circle", "kind": "area", "types": FINISH_TYPES,
@@ -250,7 +250,7 @@ THEME_CSS = """
 @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap');
 
 /* THE LOOK. Greyscale: ink on white by day, white on near-black by night, and
-   nothing else. Colour is kept for one job only -- saying how something
+   nothing else. Color is kept for one job only -- saying how something
    stands (late, coming up, done) -- so that when red does appear it is read.
    Light and dark follow the device (or Streamlit's own Settings), and every
    rule below is written against the theme's own variables so it holds in both. */
@@ -329,7 +329,7 @@ input::placeholder, textarea::placeholder { color: var(--sp-dim) !important; opa
 [data-testid="stVerticalBlockBorderWrapper"], [data-testid="stForm"] { border-color: var(--sp-line) !important; border-radius: 12px !important; }
 [data-testid="stPopoverBody"] { border-radius: 14px; border: 1px solid var(--sp-line); }
 hr { border-color: var(--sp-line) !important; }
-/* Notices keep their colour as a thin edge, not a slab */
+/* Notices keep their color as a thin edge, not a slab */
 [data-testid="stAlertContainer"] { border-radius: 10px; background: var(--sp-wash) !important; border: 1px solid var(--sp-line); border-left-width: 3px; color: var(--text-color) !important; }
 [data-testid="stAlertContainer"] p, [data-testid="stAlertContainer"] li { color: var(--text-color) !important; }
 [data-testid="stAlertContentError"] { } 
@@ -436,7 +436,7 @@ div[data-testid="stTabs"] [role="tablist"] { border-bottom-color: var(--sp-line)
 .tb-brand { background-color: var(--text-color); justify-content: center; align-items: center; min-width: 58px; border-right: 1px solid var(--sp-line-2); }
 .tb-brand .tb-value { color: var(--background-color); font-size: 1em; letter-spacing: 0.08em; }
 
-/* ---- How something stands: the only colour on the page ---- */
+/* ---- How something stands: the only color on the page ---- */
 .pill { display: inline-block; font-size: 0.64em; font-weight: 500; letter-spacing: 0.1em; text-transform: uppercase; padding: 3px 9px; border-radius: 999px; margin-right: 6px; border: 1px solid var(--sp-line-2); color: var(--sp-dim); }
 .pill::before { content: ""; display: inline-block; width: 6px; height: 6px; border-radius: 50%; margin-right: 6px; vertical-align: 1px; background: var(--sp-dim); }
 .pill-live::before { background: var(--sp-good); }

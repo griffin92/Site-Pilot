@@ -435,7 +435,7 @@ _BARE = re.compile(r"[-.\u2013\u2014]?(\d{2,3})")
 def _fill_gaps(file_bytes, total, numbers):
     """A sheet between two named ones whose own number lost its letters when
     read from a picture ('-102' between A-101 and A-103): give the letters back.
-    Only when the digits sit where the neighbour's number sits and the result
+    Only when the digits sit where the neighbor's number sits and the result
     is a number no other sheet has. Adds to numbers in place; a filled entry
     carries a sixth field so it can be told from one that was read whole."""
     if not ai.read_pages(ai.doc_key(file_bytes)):

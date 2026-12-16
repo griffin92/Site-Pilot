@@ -442,7 +442,7 @@ def build_report(proj, company, rows, by_page, file_bytes, drawing_index, today=
         pdf.ln(1.5)
         line(f"{L['name']}: {_n(done)} of {_n(t['total'])}{u} {L['stages'][-1]['name'].lower()} "
              f"({round(100 * done / t['total'])}%)", bold=True)
-        # a bar: each stage's share, in its colour
+        # a bar: each stage's share, in its color
         x, y, w = 16, pdf.get_y() + 0.8, 184
         pdf.set_fill_color(225, 228, 232)
         pdf.rect(x, y, w, 3.2, style="F")
