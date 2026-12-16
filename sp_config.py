@@ -382,9 +382,16 @@ div[data-testid="stTabs"] [role="tablist"] { border-bottom-color: var(--sp-line)
 .st-key-main_group > div > [role="tablist"] > [role="tab"] > [data-testid="stMarkdownContainer"] {
     position: absolute; left: 50px; top: 50%; transform: translateY(-50%); white-space: nowrap; pointer-events: none;
     background: var(--text-color); padding: 4px 10px; border-radius: 6px; opacity: 0; z-index: 60;
+    width: max-content; max-width: none; overflow: visible;      /* as wide as its word, not as wide as the icon */
 }
-.st-key-main_group > div > [role="tablist"] > [role="tab"] > [data-testid="stMarkdownContainer"] p { color: var(--background-color); font-size: 12px; font-weight: 500; margin: 0; }
+.st-key-main_group > div > [role="tablist"] > [role="tab"] > [data-testid="stMarkdownContainer"] p { color: var(--background-color); font-size: 12px; font-weight: 500; margin: 0; overflow: visible; text-overflow: clip; white-space: nowrap; max-width: none; }
 .st-key-main_group > div > [role="tablist"] > [role="tab"]:hover > [data-testid="stMarkdownContainer"] { opacity: 1; }
+/* A finger has no hover: on a touch screen the name would stay up over the page after a tap.
+   There it shows only while the icon is being pressed. */
+@media (hover: none) {
+    .st-key-main_group > div > [role="tablist"] > [role="tab"]:hover > [data-testid="stMarkdownContainer"] { opacity: 0; }
+    .st-key-main_group > div > [role="tablist"] > [role="tab"]:active > [data-testid="stMarkdownContainer"] { opacity: 1; }
+}
 @media (max-width: 640px) {
     .st-key-main_group > div { display: block; }
     .st-key-main_group > div > [role="tablist"] {

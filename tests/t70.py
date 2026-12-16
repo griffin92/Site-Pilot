@@ -54,6 +54,10 @@ with sync_playwright() as p:
        and seen["Team"] == ["Directory", "Meetings", "Owner Log", "Client Update"],
        f"each group holds its pages ({seen})")
     ok(broken(pg) == 0, "every page draws without a fault")
+    fit = pg.evaluate("""() => [...document.querySelectorAll('.st-key-main_group > div > [role=tablist] > [role=tab]')].map(t => {
+        const m = t.querySelector('[data-testid=stMarkdownContainer]'), p = m.querySelector('p');
+        return [p.textContent, m.getBoundingClientRect().width >= p.scrollWidth + 12]; })""")
+    ok(len(fit) == 7 and all(f[1] for f in fit), f"each icon's name fits in its label, none cut short ({[f[0] for f in fit if not f[1]]})")
 
     # the AI panel follows the page until its switch is pressed
     group(pg, "Drawings"); ok(sidebar(pg) == 1, "the AI panel opens by itself on the drawings")
