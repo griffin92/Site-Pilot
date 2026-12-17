@@ -51,7 +51,7 @@ _MODULES = ["sp_config", "sp_compat", "sp_firebase", "sp_ai", "sp_projects", "sp
             "sp_meetings", "sp_subpay", "sp_budget", "sp_update", "sp_favorites",
             "sp_playbook", "sp_conditions", "sp_binder", "sp_owner", "sp_site",
             "sp_tomorrow", "sp_photowalk", "sp_phone", "sp_keep", "sp_ocr", "sp_backup",
-            "sp_review", "sp_logistics", "sp_precon", "sp_signs", "sp_posts", "sp_finishes"]
+            "sp_review", "sp_logistics", "sp_precon", "sp_signs", "sp_posts", "sp_finishes", "sp_setup"]
 _IMPORT_LOCK = sys.__dict__.setdefault("_sitepilot_import_lock", threading.RLock())
 
 
@@ -1625,6 +1625,10 @@ else:
                 _license_settings()
             else:
                 _settings_project()
+                if proj.get("setup_hidden") and st.button("Show the job setup list on Today again", key="setup_show"):
+                    proj["setup_hidden"] = False
+                    projects.update_project(proj["id"], setup_hidden=False)
+                    st.rerun()
     with c_menu:
         with st.popover("Menu", **compat.stretch()):
             if st.button("Projects", key="switch", help="Close this project and open another",
@@ -1802,6 +1806,12 @@ def _draw_grouped():
                     _section(SECTIONS[page][0], SECTIONS[page][1])
 
 
+def _today():
+    if not ui.CLASSIC:
+        _section("The job setup list", _m["sp_setup"].render, proj, drawing_index, TABS)
+    brief.render(proj)
+
+
 def _plan_room():
     active = viewer.sheet_picker(
         drawing_index, favorites=favorites.pages(proj, drawing_index),
@@ -1828,7 +1838,7 @@ def _plan_room():
 
 # Every tab: what to call it when it fails, and what draws it.
 SECTIONS = {
-    "Today": ("Today's brief", lambda: brief.render(proj)),
+    "Today": ("Today's brief", lambda: _today()),
     "Plan Room": ("The plan room", _plan_room),
     "Schedule": ("The schedule", lambda: schedule_panel.render(proj)),
     "Look-ahead": ("The look-ahead", lambda: schedule_panel.render(proj, view="Look-ahead")),
