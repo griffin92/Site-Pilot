@@ -709,6 +709,96 @@ def _add_line(proj, plan, found, dirty, today):
         st.rerun()
 
 
+def _try(plan, moves, today):
+    """The schedule as it would stand with some lines re-linked: (plan, standing)."""
+    tasks = [dict(t) for t in plan["tasks"]]
+    for s in moves:
+        for t in tasks:
+            if t["wbs"] == s["wbs"]:
+                t["predecessors"] = [q for q in t.get("predecessors") or [] if q not in s["drop"]] + \
+                                    [q for q in s["add"] if q not in (t.get("predecessors") or [])]
+    new = schedule.revise(plan, tasks=tasks, edited=True)
+    return new, schedule.standing(new, today)
+
+
+def _target(proj, plan, found, today, after_relink, n_moves, aside):
+    """The date the job has to hit, how far off the schedule is, and what
+    would bring it in. The program does not shorten anything to make a date:
+    it shows where the time is and what each real option buys."""
+    pid = proj["id"]
+    try:
+        target = date.fromisoformat(str(proj.get("sched_target") or "")[:10])
+    except ValueError:
+        target = None
+    c1, c2 = st.columns([4, 1.2], vertical_alignment="center")
+    with c2.popover("Target finish" if not target else f"Target: {_md(target)}", **compat.stretch()):
+        pick = st.date_input("The date the job has to be finished by", value=target, key="sch_target", format="MM/DD/YYYY")
+        b1, b2 = st.columns(2)
+        if b1.button("Save", key="sch_target_save", type="primary", **compat.stretch()):
+            proj["sched_target"] = pick.isoformat() if pick else ""
+            projects.update_project(pid, sched_target=proj["sched_target"])
+            st.rerun()
+        if target and b2.button("Clear", key="sch_target_clear", **compat.stretch()):
+            proj["sched_target"] = ""
+            projects.update_project(pid, sched_target="")
+            st.rerun()
+        st.caption("The AI is told this date when it drafts. It overlaps work to meet it; it does not shorten "
+                   "durations to fit.")
+    if not target:
+        c1.caption("No target finish set. Set one to see how far the schedule is from it and what would close the gap.")
+        return
+    finish = found["finish"]
+    over = schedule.business_days_between(target, finish, found["hols"]) if finish > target else 0
+    if not over:
+        early = schedule.business_days_between(finish, target, found["hols"]) if target > finish else 0
+        c1.markdown(f":green[**On target.**] The schedule finishes {_mdy(finish)}"
+                    + (f", {_days(early)} ahead of {_mdy(target)}." if early else ", the target date."))
+        return
+    lines = [f":red[**{_days(over)} past the target.**] The schedule finishes **{_mdy(finish)}**; the target is "
+             f"**{_mdy(target)}** (about {round((finish - target).days / 7)} weeks)."]
+    best = finish
+    if after_relink:
+        got = schedule.business_days_between(after_relink["finish"], finish, found["hols"]) if after_relink["finish"] < finish else 0
+        lines.append(f"• **Re-link the {n_moves} line{'s' if n_moves != 1 else ''} that could start sooner** (in the Sequence check, below): "
+                     + (f"finish {_mdy(after_relink['finish'])}, {_days(got)} sooner." if got else
+                        "the finish does not move; other lines drive it."))
+        best = min(best, after_relink["finish"])
+    together = [s for s in schedcheck.roughs_together(found["rows"]) if s["key"] not in aside]
+    t_plan = t_after = None
+    if together:
+        t_plan, t_after = _try(plan, together, today)
+        if t_after and t_after["cycles"] <= found["cycles"] and t_after["finish"] < finish:
+            got = schedule.business_days_between(t_after["finish"], finish, found["hols"])
+            lines.append(f"• **Run the rough-ins of different trades in the same weeks** (lines "
+                         f"{', '.join(str(s['wbs']) for s in together)}): on its own, finish {_mdy(t_after['finish'])}, "
+                         f"{_days(got)} sooner. That is a choice about crowding the house, not a correction.")
+        else:
+            t_plan = None
+    drivers = sorted([t for t in found["rows"] if t.get("slack") == 0 and t.get("state") != "done"],
+                     key=lambda t: -int(t.get("work_days") or 0))
+    if drivers:
+        days = sum(int(t.get("work_days") or 0) for t in drivers)
+        soft = sum(1 for t in drivers if (t.get("basis") or "estimate") == "estimate")
+        lines.append(f"• **Where the time is:** {len(drivers)} lines drive the finish, {days} working days between them. "
+                     f"The longest: " + "; ".join(f"line {t['wbs']} {t['task'][:38]} ({t['work_days']} d)" for t in drivers[:5])
+                     + f". {soft} of the {len(drivers)} are estimates, not a sub's committed duration.")
+    still = schedule.business_days_between(target, best, found["hols"]) if best > target else 0
+    if after_relink and not still:
+        lines.append("**Re-linking alone brings it inside the target.** Nothing has to be shortened.")
+    else:
+        lines.append((f"**Re-linking alone still leaves {_days(still)}.** " if after_relink else "")
+                     + "What is left has to come from the driving lines: a sub committing to fewer days, a second crew, "
+                       "two trades sharing the space, or moving the target. Shortening a line on paper does not build it faster.")
+    c1.markdown("  \n".join(lines))
+    if t_plan and c1.button(f"Run the {len(together)} rough-in{'s' if len(together) != 1 else ''} together", key="sch_together_go",
+                            help="Each of these lines stops waiting for another trade's rough-in and follows what that "
+                                 "trade was waiting for. The schedule as it is now is kept under Earlier versions."):
+        _saved(store_plan(pid, t_plan, plan_label(t_plan, f"{len(together)} rough-ins run together")),
+               f"**{len(together)} rough-in{'s' if len(together) != 1 else ''} now run together.** The finish is {_mdy(t_after['finish'])}.")
+        st.session_state["_sch_chk_open"] = True
+        st.rerun()
+
+
 _LEVEL = {schedcheck.FIX: ":red[**Fix**]", schedcheck.CHECK: ":orange[**Check**]", schedcheck.MISSING: ":blue[**Missing**]"}
 
 
@@ -733,7 +823,11 @@ def _sequence_check(proj, plan, found, today):
     # link is replaced at once, the result is tried, and it is offered only if
     # something really starts sooner.
     moves, relinked, after_all = [], None, None
-    cross = [s for s in schedcheck.sooner(rows) if s["key"] not in aside]
+    cross, taken = [], set()
+    for s in schedcheck.sooner(rows) + schedcheck.site_sooner(rows):
+        if s["key"] not in aside and s["wbs"] not in taken:
+            cross.append(s)
+            taken.add(s["wbs"])
     if cross:
         tasks = [dict(t) for t in plan["tasks"]]
         for s in cross:
@@ -751,6 +845,7 @@ def _sequence_check(proj, plan, found, today):
                 moves.append((s, gain, now))
         if not any(g >= 3 for _, g, _ in moves):
             moves = []
+    _target(proj, plan, found, today, after_all if moves else None, len(moves), aside)
     hidden = len(findings) - len(shown)
     if not findings and not moves:
         return
@@ -767,9 +862,11 @@ def _sequence_check(proj, plan, found, today):
                        if f["level"] == schedcheck.FIX and f["key"] not in was_bad]
             c_t, c_b = st.columns([6, 1.3], vertical_alignment="center")
             c_t.markdown(":green[**Sooner**] · **" + (f"{len(moves)} lines are" if len(moves) != 1 else "1 line is")
-                         + " waiting on work in the other half of the job**  \nOnce the building is dried in, the "
+                         + " waiting on work that does not hold it up**  \nOnce the building is dried in, the "
                          "outside (masonry, siding, gutters, stormwater, rough grading) and the inside (rough-ins "
-                         "through finishes) do not depend on each other. Re-linked so each waits only for its own:"
+                         "through finishes) do not depend on each other, and the yard (soil, final grading, seeding) "
+                         "follows the outside of the building, not the inside. Re-linked so each waits only for "
+                         "what it needs:"
                          + "".join(f"  \n• Line {s['wbs']} {s['task'] if 'task' in s else ''}".rstrip()
                                    + f" starts **{_md(now['start'])}**, "
                                    + (f"{_days(gain)} sooner" if gain > 0 else f"{_days(-gain)} later, behind the work it "

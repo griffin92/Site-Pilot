@@ -63,9 +63,15 @@ def facts(proj):
 def facts_text(proj):
     """The superintendent's answers as a block for the AI, or ''."""
     got = facts(proj)
-    if not got:
+    if not got and not proj.get("sched_target"):
         return ""
     lines = [f"- {q} {got[k]}" for k, q, _, _ in QUESTIONS if got.get(k)]
+    if proj.get("sched_target"):
+        lines.append(f"- The job has to be finished by {proj['sched_target']}. Meet it by overlapping work wherever the "
+                     f"building allows: inside and outside work side by side once it is dried in, the yard as soon as "
+                     f"the exterior is finished, different trades' rough-ins in the same weeks. Do NOT shorten any "
+                     f"duration below what the work takes. If the date cannot be met that way, build the realistic "
+                     f"schedule and let it run past the date.")
     return ("\n\nFACTS FROM THE SUPERINTENDENT. These are true of this job and the drawings do not show them. "
             "The schedule must reflect every one: add the tasks they call for (protection, separation fencing, "
             "temporary weather walls, safe access), keep to the dates and durations given, and sequence around "

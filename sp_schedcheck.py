@@ -635,6 +635,128 @@ def sooner(rows):
     return out
 
 
+_SITE_FINISH = re.compile(r"soil (re-?build|profile|prep|remediat|amend|restor)|top ?soil|(final|fine|finish|finished|exterior|"
+                          r"site|lot|yard) grad|re-?grad|grading|\bseed|\bsod\b|hydroseed|landscap|planting|"
+                          r"lawn|site restor|restor.*(yard|lawn|site)", re.I)
+_NOT_SITE_FINISH = re.compile(r"rough grad|excavat|temporary|inspect|permit|plan\b|erosion|sediment|silt|protect|"
+                              r"under[- ]?slab|sub[- ]?grade|subgrade|backfill|order|procure|submittal", re.I)
+_ENVELOPE = re.compile(r"siding|exterior (trim|paint|stain|door|finish|clad)|clad|brick|veneer|stucco|masonry|gutter|"
+                       r"downspout|\broofing|shingle|window|scaffold|soffit|fascia|(porch|deck|stoop)[ ,&a-z]*(fram|rail|"
+                       r"stair|finish|floor)|stormwater|\bswm\b|dry ?well|planter box|retaining wall|garage door|"
+                       r"overhead door|exterior (light|electrical)|condens|house ?wrap|weather barrier|flashing", re.I)
+_TRADE = [("plumbing", r"plumb|gas pip|water (pip|line|supply)|drain|waste|vent pip"), ("hvac", r"hvac|mechanic|duct|air handl|heat pump"),
+          ("electrical", r"electric|wiring|low[- ]?volt|data|security|audio"), ("sprinkler", r"sprinkler|fire suppress")]
+
+
+def _is_site_finish(name):
+    bare = re.sub(r"\([^)]*\)", " ", str(name or ""))
+    return bool(_SITE_FINISH.search(bare)) and not _NOT_SITE_FINISH.search(bare)
+
+
+def site_sooner(rows):
+    """The yard waiting on the inside of the house.
+
+    Rebuilding the soil, final grading and seeding need the OUTSIDE of the
+    building finished: siding and masonry done, gutters on, scaffold down.
+    They do not need paint, cabinets or the punch list. A draft puts them
+    last because they are last on every list, and the job runs weeks longer
+    than it has to. This finds site work that follows anything later than the
+    last exterior line, and says what it really waits for.
+
+    Same shape as sooner(): [{"wbs", "task", "key", "title", "why", "drop", "add"}].
+    Removing the erosion controls and the final site inspection are left at the
+    end, where they belong: they need the ground stabilised."""
+    rows = [t for t in rows or [] if t.get("start") and t.get("end") and t.get("task")]
+    if len(rows) < 8:
+        return []
+    by = {t["wbs"]: t for t in rows}
+    kinds = {t["wbs"]: kinds_of(t["task"]) for t in rows}
+    dry = [t for t in rows if kinds[t["wbs"]] & {"dry_in", "roofing", "windows"}]
+    if not dry:
+        return []
+    dried = max(t["end"] for t in dry)
+    site = {t["wbs"] for t in rows if _is_site_finish(t["task"]) and t["start"] > dried
+            and not kinds[t["wbs"]] & {"controls_off", "final", "inspection", "long_lead"}}
+    if not site:
+        return []
+    first_site = min(by[w]["start"] for w in site)
+    shell = [t for t in rows if t["wbs"] not in site and _ENVELOPE.search(re.sub(r"\([^)]*\)", " ", t["task"]))
+             and not kinds[t["wbs"]] & {"inspection", "long_lead", "final"} and t["end"] < first_site]
+    if not shell:
+        return []
+    gate = max(shell, key=lambda t: (t["end"], t["wbs"]))
+    ok = site | {t["wbs"] for t in shell}
+    out = []
+    for w in sorted(site):
+        t = by[w]
+        if t.get("state") in ("done", "started"):
+            continue
+        preds = [p for p in t.get("predecessors") or [] if p in by]
+        bad = [p for p in preds if p not in ok and by[p]["end"] > gate["end"]]
+        if not bad:
+            continue
+        rest = [p for p in preds if p not in bad]
+        add = [] if rest else [gate["wbs"]]
+        names = ", ".join(f"{p} {by[p]['task'][:36]}" for p in bad[:3])
+        out.append({"wbs": w, "task": t["task"][:60], "key": "site-" + _key(t["task"]), "drop": bad, "add": add,
+                    "title": f"Line {w} {t['task'][:60]} is waiting on work inside the house",
+                    "why": f"It follows line {names}. Site work needs the outside of the building finished, which is "
+                           f"line {gate['wbs']} {gate['task'][:40]} ({_d(gate['end'])}); it does not need the inside. "
+                           f"Keep the delivery path and the dumpster pad out of the finished grade until the last "
+                           f"load is in, and seed that strip last."})
+    return out
+
+
+def roughs_together(rows):
+    """Rough-ins of different trades chained one behind the other.
+
+    The plumber, the HVAC installer and the electrician can rough the same
+    house in the same weeks if the space is managed. A draft that runs them
+    end to end is safe and slow. This is a way to buy time, not a mistake to
+    fix, so it is offered only when the job is trying to make a date.
+    -> the same shape as sooner()."""
+    rows = [t for t in rows or [] if t.get("start") and t.get("end") and t.get("task")]
+    by = {t["wbs"]: t for t in rows}
+
+    def trade(t):
+        k = kinds_of(t["task"])
+        if "rough" not in k or k & {"inspection", "rough_insp", "long_lead"}:
+            return None
+        return next((name for name, rx in _TRADE if re.search(rx, t["task"], re.I)), None)
+
+    out = []
+    for t in rows:
+        mine = trade(t)
+        if not mine or t.get("state") in ("done", "started"):
+            continue
+        preds = [p for p in t.get("predecessors") or [] if p in by]
+        behind = [p for p in preds if trade(by[p]) and trade(by[p]) != mine]
+        if not behind:
+            continue
+        rest = [p for p in preds if p not in behind]
+        add, seen = [], set()
+
+        def waited_for(p):                               # what the trades ahead of it were themselves waiting for
+            for q in by[p].get("predecessors") or []:
+                if q not in by or q in seen:
+                    continue
+                seen.add(q)
+                if trade(by[q]):
+                    waited_for(q)
+                elif q not in rest and q not in add:
+                    add.append(q)
+        for p in behind:
+            waited_for(p)
+        if not rest and not add:
+            continue
+        out.append({"wbs": t["wbs"], "task": t["task"][:60], "key": "together-" + _key(t["task"]), "drop": behind, "add": add,
+                    "title": f"Line {t['wbs']} {t['task'][:60]} waits for another trade's rough-in to finish",
+                    "why": "It follows line " + ", ".join(f"{p} {by[p]['task'][:36]}" for p in behind[:2]) + ". "
+                           f"Different trades can rough in the same weeks if you manage the space and the order "
+                           f"they take the walls in."})
+    return out
+
+
 def counts(findings):
     return {lv: sum(1 for f in findings if f["level"] == lv) for lv in (FIX, CHECK, MISSING)}
 
@@ -664,5 +786,6 @@ SEQUENCE RULES. The schedule you write is checked against these and each breach 
 - Split grading: rough grading and soil preparation can follow backfill and dry-in; FINAL grading, seeding and planting wait for the masonry, exterior trim, gutters, driveway and the last heavy deliveries.
 - Include, wherever the drawings call for the work: ordering and delivery of long-lead items (trusses, steel, windows, exterior doors, garage doors, cabinets) with realistic lead times; gutters and downspouts; garage doors; retaining walls and site drains; every stormwater facility shown and its as-built certification; replacement of existing windows and alterations inside the existing house; an owner walkthrough before drywall; a punch list period; final cleaning.
 - Overlaps and waits, said in so many words: where a trade can start before the one ahead of it is finished (rough-ins once the framing of that floor is up, siding once the first elevation is wrapped), write "starts N working days after <task> starts". Where work must wait on cure or drying (slab before framing loads it, mud before paint), write "N working days after <task> finishes". Otherwise a task starts when its predecessor finishes.
+- The yard follows the OUTSIDE of the building, not the inside. Rebuilding the soil, final grading, topsoil and seeding start as soon as the last exterior work is done (siding and masonry finished, gutters on, scaffold down). They do not wait for paint, cabinets, trim or the punch list. Only removing the erosion controls and the final site inspection wait for the end.
 - Where excavation, concrete or masonry falls between December and mid-March, add a line named "Weather allowance" after that stretch rather than assuming none.
 """

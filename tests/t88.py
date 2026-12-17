@@ -107,7 +107,7 @@ with sync_playwright() as p:
     head.click(); settle(pg, 1.5)
     box = pn.locator('[data-testid="stExpander"]').filter(has_text="Sequence check:").first
     bt = box.inner_text()
-    ok("2 lines are waiting on work in the other half of the job" in bt and "Line 8 Exterior Brick Veneer starts" in bt and "sooner" in bt and "The finish comes in by" in bt,
+    ok("2 lines are waiting on work that does not hold it up" in bt and "Line 8 Exterior Brick Veneer starts" in bt and "sooner" in bt and "The finish comes in by" in bt,
        "each with where it would start, and what the whole change does to the finish")
     box.get_by_role("button", name="Re-link them").click(); settle(pg, 5)
     plan1 = [r for r in rows("artifacts") if r.get("kind") == "timeline"][-1]["payload"]
