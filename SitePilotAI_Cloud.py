@@ -46,7 +46,7 @@ _MODULES = ["sp_config", "sp_compat", "sp_firebase", "sp_ai", "sp_projects", "sp
             "sp_viewer", "sp_ai_panel", "sp_estimator", "sp_daily", "sp_photos", "sp_punch",
             "sp_rfi_panel", "sp_notes", "sp_blocking", "sp_brief", "sp_revision",
             "sp_progress", "sp_inspect", "sp_markup", "sp_submittals", "sp_closeout", "sp_directory",
-            "sp_license", "sp_tutorial", "sp_schedule", "sp_schedule_import", "sp_schedcheck", "sp_schedplan", "sp_scheddays", "sp_schedule_panel",
+            "sp_license", "sp_tutorial", "sp_schedule", "sp_schedule_import", "sp_schedcheck", "sp_schedplan", "sp_schedpace", "sp_scheddays", "sp_schedule_panel",
             "sp_find", "sp_carry", "sp_lookahead", "sp_changes", "sp_plan", "sp_sheetread", "sp_jobtype", "sp_selections", "sp_billing", "sp_users", "sp_ui",
             "sp_meetings", "sp_subpay", "sp_budget", "sp_update", "sp_favorites",
             "sp_playbook", "sp_conditions", "sp_binder", "sp_owner", "sp_site",

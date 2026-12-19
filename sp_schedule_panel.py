@@ -37,6 +37,7 @@ import sp_schedcheck as schedcheck
 import sp_scheddays as scheddays
 import sp_binder as binder
 import sp_schedplan as schedplan
+import sp_schedpace as schedpace
 
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 ORDER = ["#", "Task", "Standing", "Days", "After", "Start", "Finish", "Slack", "Actual start", "Actual finish",
@@ -799,6 +800,64 @@ def _target(proj, plan, found, today, after_relink, n_moves, aside):
         st.rerun()
 
 
+def _pace(proj, plan, found, today):
+    """Pace the schedule the way a builder lays one out (sp_schedpace): what it
+    would change, what that does to the finish, and one button. -> True when
+    there is something on offer, so the smaller re-link offers below stand down."""
+    done = st.session_state.pop("_pace_done", None)
+    if done:
+        with st.expander(f"Pace: the {len(done)} changes just made", expanded=False):
+            st.markdown("  \n".join(f"• Line {c['wbs']} {c['task']}: {c['what']}" for c in done))
+    aside = set(proj.get("sched_checked") or [])
+    try:
+        start = schedule.plan_start(plan)
+        with_days, rep_days = schedpace.pace(plan["tasks"], start, plan.get("calendar") or schedule.CAL_STANDARD,
+                                             jobtype.residential(proj), durations=True)
+        links_only, rep_links = schedpace.pace(plan["tasks"], start, plan.get("calendar") or schedule.CAL_STANDARD,
+                                               jobtype.residential(proj), durations=False)
+    except Exception:
+        return False
+    if not rep_days.get("changes") or "pace" in aside:
+        return False
+    both = st.session_state.get("sch_pace_days", True)
+    tasks, rep = (with_days, rep_days) if both or not rep_links.get("changes") else (links_only, rep_links)
+    new = schedule.revise(plan, tasks=tasks, edited=True)
+    after = schedule.standing(new, today)
+    if not after or after["cycles"] > found["cycles"]:
+        return False
+    got = schedule.business_days_between(after["finish"], found["finish"], found["hols"]) if after["finish"] < found["finish"] else 0
+    n = len({c["wbs"] for c in rep["changes"]})
+    weeks = lambda f: f"{(f - start).days / 7:.0f} weeks"
+    c_t, c_b = st.columns([6, 1.3], vertical_alignment="center")
+    c_t.markdown(":green[**Pace**] · **Laid out the way a builder runs it, this schedule finishes "
+                 + (f"{_mdy(after['finish'])}, {_days(got)} sooner** ({weeks(found['finish'])} down to {weeks(after['finish'])})."
+                    if got else f"the same day**, with {n} line{'s' if n != 1 else ''} free to start sooner.")
+                 + f"  \n{n} line{'s' if n != 1 else ''} would change. Each waits only for what physically has to be "
+                   "finished first, trades that can share the house start two days apart, and the outside, the inside "
+                   "and the yard run side by side. Nothing is shortened below the usual for the work.")
+    if rep_links.get("changes") and len(rep_days["changes"]) > len(rep_links["changes"]):
+        c_t.checkbox(f"Also bring {len(rep_days['changes']) - len(rep_links['changes'])} long duration"
+                     f"{'s' if len(rep_days['changes']) - len(rep_links['changes']) != 1 else ''} back to the usual",
+                     value=True, key="sch_pace_days",
+                     help="A line running well past the usual for that work on a job this size is brought to the top of "
+                          "the usual range. A sub's figure and days worked out from quantities are never touched.")
+    if c_b.button("Pace it", key="sch_pace_go", type="primary",
+                  help="Makes the changes listed. The schedule as it is now is kept under Earlier versions."):
+        _saved(store_plan(proj["id"], new, plan_label(new, f"paced, {n} lines")),
+               f"**Paced: {n} line{'s' if n != 1 else ''} changed.** The finish is now {_mdy(after['finish'])}.")
+        st.session_state["_pace_done"] = rep["changes"]
+        st.rerun()
+    if c_b.button("Leave it", key="sch_pace_no"):
+        projects.update_project(proj["id"], sched_checked=sorted(aside | {"pace"}))
+        st.rerun()
+    with st.expander(f"What pacing would change ({len(rep['changes'])})", expanded=False):
+        st.markdown("  \n".join(f"• Line {c['wbs']} {c['task']}: {c['what']}" for c in rep["changes"]))
+        if rep.get("held_back"):
+            st.caption("Left alone because the change would have put work in a wrong order: line"
+                       f"{'s' if len(rep['held_back']) != 1 else ''} {', '.join(map(str, rep['held_back']))}.")
+    return True
+
+
 _LEVEL = {schedcheck.FIX: ":red[**Fix**]", schedcheck.CHECK: ":orange[**Check**]", schedcheck.MISSING: ":blue[**Missing**]"}
 
 
@@ -1004,6 +1063,7 @@ def render(proj, view=None):
         how = scheddays.basis_counts(found["rows"])
         st.caption(f"Durations still to do: **{how['sub']}** confirmed by a sub, **{how['quantity']}** worked out "
                    f"from quantities, **{how['']}** estimates. Set **Days from** on a line when a sub commits to it.")
+        _pace(proj, plan, found, today)
         _sequence_check(proj, plan, found, today)
         if found["cycles"]:
             st.warning(f"{found['cycles']} task(s) follow each other in a loop; the link that closes each "

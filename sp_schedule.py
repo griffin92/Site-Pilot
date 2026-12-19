@@ -515,7 +515,8 @@ def generate_timeline(file_bytes, pages, start_date, target_weeks=None, label_fn
         )
 
     import sp_schedcheck                              # it imports this module
-    user += "\n" + sp_schedcheck.RULES_FOR_AI
+    import sp_schedpace                               # so does this one
+    user += "\n" + sp_schedcheck.RULES_FOR_AI + sp_schedpace.PACE_FOR_AI
     # What the superintendent told it, what the sheets say in words, and the
     # scope list the draft must open with (sp_schedplan).
     user += extra or ""
@@ -537,7 +538,7 @@ def generate_timeline(file_bytes, pages, start_date, target_weeks=None, label_fn
         "and its prerequisites. Remove duplicated tasks; never drop a unique one. Where the parts "
         "begin with a section headed 'SCOPE FOUND ON THE DRAWINGS', merge those lists into one such "
         "section at the top, each item once, and keep every item."
-        + "\n" + sp_schedcheck.RULES_FOR_AI + (extra or ""))
+        + "\n" + sp_schedcheck.RULES_FOR_AI + sp_schedpace.PACE_FOR_AI + (extra or ""))
     return text, report
 
 

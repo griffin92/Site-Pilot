@@ -26,6 +26,7 @@ import sp_rfi_panel as rfi_panel
 import sp_schedule as schedule
 import sp_schedule_panel as schedule_panel
 import sp_schedplan as schedplan
+import sp_schedpace as schedpace
 import sp_scheddays as scheddays
 import sp_jobtype as jobtype
 import sp_suggestions as suggestions
@@ -719,6 +720,20 @@ def _plan_tab(proj, file_bytes, scope, label_fn):
                         found_scope = schedplan.extract_scope(text)
                         tasks, fixed = schedplan.repair(tasks, start, cal, found_scope, jobtype.residential(proj))
                     notes = list(notes or []) + fixed
+                    # Then lay it out the way a builder would: trades overlapped where
+                    # the building allows, durations held to the usual. The draft as
+                    # first written is saved first, so it is there under Earlier versions.
+                    try:
+                        paced, rep = schedpace.pace(tasks, start, cal, jobtype.residential(proj))
+                    except Exception:
+                        rep = {}
+                    if rep.get("changes"):
+                        first = schedule.build_plan(text, tasks, start, cal, target_weeks, notes)
+                        first["scope"] = found_scope
+                        _store_plan(pid, first, _plan_label(first) + " · as first drafted")
+                        tasks = paced
+                        notes = notes + [schedpace.note(rep)]
+                        st.session_state["_pace_done"] = rep["changes"]
                 if tasks:
                     # Quantities it could read go in beside any typed by hand, never over them.
                     try:
